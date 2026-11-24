@@ -1,0 +1,148 @@
+// Package app 负责服务端启动装配：配置 → 数据库 → 迁移 → 引导 → HTTP 服务 → 优雅退出。
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/auth"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/bootstrap"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/db"
+	"gitea.f.lijiang.cn/ushow/dutymgr/migrations"
+)
+
+// Run 启动服务并阻塞，收到 SIGINT/SIGTERM 后优雅退出。
+func Run(cfg *config.Config) error {
+	handle, err := db.Open(cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer handle.Close()
+
+	if err := db.Migrate(handle, migrations.FS); err != nil {
+		return fmt.Errorf("执行数据库迁移: %w", err)
+	}
+
+	created, initialPassword, err := bootstrap.Run(handle, cfg)
+	if err != nil {
+		return fmt.Errorf("执行启动引导: %w", err)
+	}
+	if created {
+		fmt.Printf(`
+========================================
+ 首次启动引导完成
+ 初始管理员账号: admin
+ 初始密码: %s
+ 请立即登录并修改密码！
+========================================
+`, initialPassword)
+	}
+
+	// 后台定期清理过期会话
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go cleanupLoop(ctx, handle)
+
+	handler := newRouter(cfg, handle)
+
+	srv := &http.Server{
+		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)),
+		Handler:           handler,
+		ReadTimeout:       cfg.Server.ReadTimeout,
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+		WriteTimeout:      cfg.Server.WriteTimeout,
+		IdleTimeout:       cfg.Server.IdleTimeout,
+		MaxHeaderBytes:    cfg.Server.MaxHeaderBytes,
+	}
+	if cfg.TLS.Enabled {
+		srv.TLSConfig = &tls.Config{MinVersion: parseTLSVersion(cfg.TLS.MinVersion)}
+	}
+
+	if cfg.HTTPRedirect.Enabled {
+		go runRedirectServer(cfg)
+	}
+
+	serveErr := make(chan error, 1)
+	go func() {
+		ln, err := net.Listen("tcp", srv.Addr)
+		if err != nil {
+			serveErr <- err
+			return
+		}
+		log.Printf("DutyMgr 监听 %s（TLS=%v）", srv.Addr, cfg.TLS.Enabled)
+		if cfg.TLS.Enabled {
+			serveErr <- srv.ServeTLS(ln, cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		} else {
+			serveErr <- srv.Serve(ln)
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Println("收到退出信号，正在优雅关闭……")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("关闭服务: %w", err)
+		}
+		return nil
+	case err := <-serveErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func cleanupLoop(ctx context.Context, handle *sql.DB) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := auth.CleanupSessions(handle); err != nil {
+				log.Printf("清理过期会话失败: %v", err)
+			}
+		}
+	}
+}
+
+// runRedirectServer 把 HTTP 请求 308 重定向到 HTTPS。
+func runRedirectServer(cfg *config.Config) {
+	target := fmt.Sprintf("https://%s", net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+r.RequestURI, cfg.HTTPRedirect.StatusCode)
+	})
+	srv := &http.Server{
+		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.HTTPRedirect.Port)),
+		Handler:           handler,
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+	}
+	log.Printf("HTTP 重定向服务监听 %s -> %s", srv.Addr, target)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("HTTP 重定向服务退出: %v", err)
+	}
+}
+
+func parseTLSVersion(s string) uint16 {
+	switch s {
+	case "TLS1.3":
+		return tls.VersionTLS13
+	default:
+		return tls.VersionTLS12
+	}
+}

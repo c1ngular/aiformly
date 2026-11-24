@@ -1,0 +1,204 @@
+package api
+
+import (
+	"database/sql"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+)
+
+// Registry 登记类型接口。
+type Registry struct {
+	cfg    *config.Config
+	handle *sql.DB
+}
+
+func NewRegistry(cfg *config.Config, handle *sql.DB) *Registry {
+	return &Registry{cfg: cfg, handle: handle}
+}
+
+type RegistryType struct {
+	ID          int64  `json:"id"`
+	Code        string `json:"code"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	SortOrder   int    `json:"sort_order"`
+	Enabled     bool   `json:"enabled"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+	FieldsCount int    `json:"fields_count"`
+}
+
+// List GET /api/registry-types
+func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.handle.Query(`
+		SELECT rt.id, rt.code, rt.name, rt.description, rt.sort_order, rt.enabled,
+		       rt.created_at, rt.updated_at, COUNT(f.id)
+		FROM registry_types rt
+		LEFT JOIN fields f ON f.registry_type_id = rt.id
+		GROUP BY rt.id
+		ORDER BY rt.sort_order, rt.id`)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询登记类型失败")
+		return
+	}
+	defer rows.Close()
+
+	list := []RegistryType{}
+	for rows.Next() {
+		var t RegistryType
+		var enabled int
+		if err := rows.Scan(&t.ID, &t.Code, &t.Name, &t.Description,
+			&t.SortOrder, &enabled, &t.CreatedAt, &t.UpdatedAt, &t.FieldsCount); err != nil {
+			Error(w, http.StatusInternalServerError, "读取登记类型失败")
+			return
+		}
+		t.Enabled = enabled == 1
+		list = append(list, t)
+	}
+	if err := rows.Err(); err != nil {
+		Error(w, http.StatusInternalServerError, "读取登记类型失败")
+		return
+	}
+	JSON(w, http.StatusOK, list)
+}
+
+// Create POST /api/registry-types
+func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Code        string `json:"code"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		SortOrder   *int   `json:"sort_order"`
+		Enabled     *bool  `json:"enabled"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.Code = strings.TrimSpace(body.Code)
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Code == "" || body.Name == "" {
+		Error(w, http.StatusBadRequest, "编码和名称不能为空")
+		return
+	}
+
+	sortOrder := 0
+	if body.SortOrder == nil {
+		_ = h.handle.QueryRow(`
+			SELECT COALESCE(MAX(sort_order) + 1, 0) FROM registry_types`).Scan(&sortOrder)
+	} else {
+		sortOrder = *body.SortOrder
+	}
+	enabled := true
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+
+	res, err := h.handle.Exec(`
+		INSERT INTO registry_types (code, name, description, sort_order, enabled)
+		VALUES (?, ?, ?, ?, ?)`,
+		body.Code, body.Name, body.Description, sortOrder, boolToInt(enabled))
+	if isUniqueViolation(err) {
+		Error(w, http.StatusConflict, "登记类型编码已存在")
+		return
+	}
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "创建登记类型失败")
+		return
+	}
+	id, _ := res.LastInsertId()
+
+	created, updated := "", ""
+	_ = h.handle.QueryRow(
+		`SELECT created_at, updated_at FROM registry_types WHERE id = ?`, id).
+		Scan(&created, &updated)
+
+	h.audit(r, "registry_type:create", strconv.FormatInt(id, 10), body.Code)
+	JSON(w, http.StatusOK, RegistryType{
+		ID: id, Code: body.Code, Name: body.Name, Description: body.Description,
+		SortOrder: sortOrder, Enabled: enabled, CreatedAt: created, UpdatedAt: updated,
+	})
+}
+
+// Update PUT /api/registry-types/{id}（code 不可改）
+func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		return
+	}
+	var body struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		SortOrder   int    `json:"sort_order"`
+		Enabled     bool   `json:"enabled"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		Error(w, http.StatusBadRequest, "名称不能为空")
+		return
+	}
+
+	res, err := h.handle.Exec(`
+		UPDATE registry_types SET name = ?, description = ?, sort_order = ?, enabled = ?,
+		                          updated_at = datetime('now')
+		WHERE id = ?`,
+		strings.TrimSpace(body.Name), body.Description, body.SortOrder, boolToInt(body.Enabled), id)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "更新登记类型失败")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		Error(w, http.StatusNotFound, "登记类型不存在")
+		return
+	}
+
+	h.audit(r, "registry_type:update", strconv.FormatInt(id, 10), body.Name)
+	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// Delete DELETE /api/registry-types/{id}
+func (h *Registry) Delete(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		return
+	}
+	var n int
+	if err := h.handle.QueryRow(
+		`SELECT COUNT(*) FROM entries WHERE registry_type_id = ?`, id).Scan(&n); err != nil {
+		Error(w, http.StatusInternalServerError, "检查登记记录失败")
+		return
+	}
+	if n > 0 {
+		Error(w, http.StatusConflict, "该登记类型下已有登记记录，无法删除")
+		return
+	}
+
+	res, err := h.handle.Exec(`DELETE FROM registry_types WHERE id = ?`, id)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "删除登记类型失败")
+		return
+	}
+	if cnt, _ := res.RowsAffected(); cnt == 0 {
+		Error(w, http.StatusNotFound, "登记类型不存在")
+		return
+	}
+
+	h.audit(r, "registry_type:delete", strconv.FormatInt(id, 10), "")
+	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Registry) audit(r *http.Request, action, objectID, detail string) {
+	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
+		u := currentUser(r)
+		WriteAudit(h.handle, u.ID, u.Username, action, "registry_type", objectID, detail,
+			clientIP(r), r.UserAgent())
+	}
+}
