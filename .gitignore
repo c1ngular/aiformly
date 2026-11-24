@@ -3,6 +3,7 @@ certs/
 
 # 构建产物
 bin/
+installer/
 
 # go:embed 构建期拷贝的 CA 证书（由 scripts/build_windows_clients.sh 生成）
 cmd/ca-windows-client-installer/ca.crt

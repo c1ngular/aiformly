@@ -36,3 +36,16 @@ paths:
   server_cert: "certs/https/server.crt"
   server_key: "certs/https/server.key"
   server_csr: "certs/https/server.csr"
+
+windows_client:
+  installer:
+    source: "cmd/ca-windows-client-installer"
+    output: "installer/windows/ca-windows-client-installer.exe"
+
+  uninstaller:
+    source: "cmd/ca-windows-client-uninstaller"
+    output: "installer/windows/ca-windows-client-uninstaller.exe"
+
+  architecture:
+    - amd64
+    - arm64
