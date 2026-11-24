@@ -1,20 +1,38 @@
+# 服务器 SSH 配置
 server:
   host: "192.168.1.100"
   port: 22
   user: "dutymgr"
   ssh_key: "~/.ssh/dutymgr_server"
 
+# 证书配置
 certificate:
-  organization: "Dutymgr"
+  organization: "DutyMgr"
   common_name: "dutymgr-server"
   ip_san:
     - "192.168.1.100"
-  ca_validity_years: 20
-  server_validity_years: 10
-  ca_key_bits: 4096
-  server_key_bits: 3072
 
+  ca:
+    key_bits: 4096
+    validity_years: 20
+
+  https:
+    key_bits: 3072
+    validity_years: 10
+
+# 部署配置
 deployment:
   app_name: "dutymgr"
   install_dir: "/opt/dutymgr"
+  config_dir: "/etc/dutymgr"
+  data_dir: "/var/lib/dutymgr"
+  log_dir: "/var/log/dutymgr"
   service_name: "dutymgr"
+
+# 本地证书文件
+paths:
+  ca_cert: "certs/ca/ca.crt"
+  ca_key: "certs/ca/ca.key"
+  server_cert: "certs/https/server.crt"
+  server_key: "certs/https/server.key"
+  server_csr: "certs/https/server.csr"

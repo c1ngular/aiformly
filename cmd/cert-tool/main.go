@@ -23,13 +23,13 @@ CA 证书:
   cert-tool https create   生成服务端私钥与 CSR（server.key + server.csr）
   cert-tool https recreate 归档旧文件后重新生成
   cert-tool https sign     使用本地 CA 签发服务端证书（server.crt）
-  cert-tool https verify   校验服务端证书链与 SAN
+  cert-tool https verify   校验服务端证书链、SAN 与私钥匹配
 
 选项:
   --config <路径>   配置文件路径，默认 config/certConfig.yaml
-  --certs  <目录>   证书输出目录，默认 certs
+  --certs  <目录>   默认证书输出目录（config 中 paths 段的未配置项回退到此目录），默认 certs
 
-文件布局:
+文件布局（可在 config 的 paths 段覆盖）:
   <certs>/ca/ca.key ca.crt archive/<时间戳>/
   <certs>/https/server.key server.csr server.crt archive/<时间戳>/
 `
@@ -43,7 +43,7 @@ func main() {
 
 	fs := flag.NewFlagSet(group+" "+action, flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath, "配置文件路径")
-	certsDir := fs.String("certs", "certs", "证书输出目录")
+	certsDir := fs.String("certs", "certs", "默认证书输出目录")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	fs.Parse(os.Args[3:])
 
@@ -51,18 +51,21 @@ func main() {
 	if err != nil {
 		fatal("%v", err)
 	}
+	loc := cfg.ResolvePaths(*certsDir)
 
 	actions := map[string]func() error{
-		"ca create":    func() error { return certificate.CreateCA(cfg, *certsDir) },
-		"ca recreate":  func() error { return certificate.RecreateCA(cfg, *certsDir) },
-		"ca info":      func() error { return certificate.CAInfo(*certsDir) },
-		"ca verify":    func() error { return certificate.CAVerify(*certsDir) },
-		"https create": func() error { return certificate.CreateServerCSR(cfg, *certsDir) },
-		"https recreate": func() error {
-			return certificate.RecreateServerCSR(cfg, *certsDir)
+		"ca create":   func() error { return certificate.CreateCA(cfg, loc) },
+		"ca recreate": func() error { return certificate.RecreateCA(cfg, loc) },
+		"ca info":     func() error { return certificate.CAInfo(loc) },
+		"ca verify":   func() error { return certificate.CAVerify(loc) },
+		"https create": func() error {
+			return certificate.CreateServerCSR(cfg, loc)
 		},
-		"https sign":   func() error { return certificate.SignServerCert(cfg, *certsDir) },
-		"https verify": func() error { return certificate.VerifyServerCert(cfg, *certsDir) },
+		"https recreate": func() error {
+			return certificate.RecreateServerCSR(cfg, loc)
+		},
+		"https sign":   func() error { return certificate.SignServerCert(cfg, loc) },
+		"https verify": func() error { return certificate.VerifyServerCert(cfg, loc) },
 	}
 
 	fn, ok := actions[group+" "+action]

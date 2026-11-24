@@ -13,36 +13,30 @@ import (
 	"time"
 )
 
-func caDir(certsDir string) string {
-	return filepath.Join(certsDir, "ca")
-}
-
 // CreateCA 创建新的根 CA。若已存在则报错，提示使用 ca recreate。
-func CreateCA(cfg *Config, certsDir string) error {
-	dir := caDir(certsDir)
-	if fileExists(filepath.Join(dir, "ca.crt")) || fileExists(filepath.Join(dir, "ca.key")) {
-		return fmt.Errorf("CA 已存在于 %s，如需重建请使用: cert-tool ca recreate", dir)
+func CreateCA(cfg *Config, loc Locations) error {
+	if fileExists(loc.CACert) || fileExists(loc.CAKey) {
+		return fmt.Errorf("CA 已存在 (%s / %s)，如需重建请使用: cert-tool ca recreate", loc.CACert, loc.CAKey)
 	}
-	return buildCA(cfg, dir)
+	return buildCA(cfg, loc)
 }
 
 // RecreateCA 归档旧 CA 后重新创建。
-func RecreateCA(cfg *Config, certsDir string) error {
-	dir := caDir(certsDir)
-	arch, err := archiveExisting(dir, "ca.key", "ca.crt")
+func RecreateCA(cfg *Config, loc Locations) error {
+	arch, err := archiveFiles(loc.CAKey, loc.CACert)
 	if err != nil {
 		return err
 	}
 	if arch != "" {
 		fmt.Printf("旧 CA 已归档到 %s\n", arch)
 	}
-	return buildCA(cfg, dir)
+	return buildCA(cfg, loc)
 }
 
-func buildCA(cfg *Config, dir string) error {
+func buildCA(cfg *Config, loc Locations) error {
 	c := cfg.Certificate
 
-	key, err := rsa.GenerateKey(rand.Reader, c.CAKeyBits)
+	key, err := rsa.GenerateKey(rand.Reader, c.CA.KeyBits)
 	if err != nil {
 		return fmt.Errorf("生成 CA 私钥: %w", err)
 	}
@@ -60,7 +54,7 @@ func buildCA(cfg *Config, dir string) error {
 			CommonName:   c.CommonName + " Root CA",
 		},
 		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.AddDate(c.CAValidityYears, 0, 0),
+		NotAfter:              now.AddDate(c.CA.ValidityYears, 0, 0),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -72,30 +66,31 @@ func buildCA(cfg *Config, dir string) error {
 		return fmt.Errorf("自签 CA 证书: %w", err)
 	}
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建目录 %s: %w", dir, err)
+	if err := os.MkdirAll(filepath.Dir(loc.CACert), 0o755); err != nil {
+		return fmt.Errorf("创建目录 %s: %w", filepath.Dir(loc.CACert), err)
 	}
-	if err := writeFilePEM(filepath.Join(dir, "ca.key"), "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o600); err != nil {
+	if err := writeFilePEM(loc.CAKey, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(key), 0o600); err != nil {
 		return err
 	}
-	if err := writeFilePEM(filepath.Join(dir, "ca.crt"), "CERTIFICATE", der, 0o644); err != nil {
+	if err := writeFilePEM(loc.CACert, "CERTIFICATE", der, 0o644); err != nil {
 		return err
 	}
 
-	fmt.Printf("CA 已创建于 %s\n  Subject: %s\n  有效期: %s ~ %s\n",
-		dir, tmpl.Subject.String(),
+	fmt.Printf("CA 已创建: %s\n  Subject: %s\n  有效期: %s ~ %s\n",
+		loc.CACert, tmpl.Subject.String(),
 		tmpl.NotBefore.Format("2006-01-02"), tmpl.NotAfter.Format("2006-01-02"))
 	return nil
 }
 
 // CAInfo 打印 CA 证书信息。
-func CAInfo(certsDir string) error {
-	cert, err := readCert(filepath.Join(caDir(certsDir), "ca.crt"))
+func CAInfo(loc Locations) error {
+	cert, err := readCert(loc.CACert)
 	if err != nil {
 		return err
 	}
 	fingerprint := sha256.Sum256(cert.Raw)
-	fmt.Printf("Subject:     %s\nIssuer:      %s\n序列号:       %s\n有效期:      %s ~ %s\nSHA256 指纹: %s\n密钥位数:     %d\n",
+	fmt.Printf("文件:        %s\nSubject:     %s\nIssuer:      %s\n序列号:       %s\n有效期:      %s ~ %s\nSHA256 指纹: %s\n密钥位数:     %d\n",
+		loc.CACert,
 		cert.Subject.String(),
 		cert.Issuer.String(),
 		cert.SerialNumber,
@@ -106,13 +101,12 @@ func CAInfo(certsDir string) error {
 }
 
 // CAVerify 校验 CA 私钥与证书匹配、自签链有效且在有效期内。
-func CAVerify(certsDir string) error {
-	dir := caDir(certsDir)
-	cert, err := readCert(filepath.Join(dir, "ca.crt"))
+func CAVerify(loc Locations) error {
+	cert, err := readCert(loc.CACert)
 	if err != nil {
 		return err
 	}
-	key, err := readRSAKey(filepath.Join(dir, "ca.key"))
+	key, err := readRSAKey(loc.CAKey)
 	if err != nil {
 		return err
 	}

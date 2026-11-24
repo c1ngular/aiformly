@@ -68,25 +68,25 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-// archiveExisting 将 dir 下已存在的指定文件移动到 dir/archive/<时间戳>/ 中，
+// archiveFiles 将已存在的文件移动到 <首个文件所在目录>/archive/<时间戳>/ 中，
 // 返回归档目录；若无文件需要归档则返回空字符串。
-func archiveExisting(dir string, names ...string) (string, error) {
-	var moved []string
-	for _, n := range names {
-		if fileExists(filepath.Join(dir, n)) {
-			moved = append(moved, n)
+func archiveFiles(paths ...string) (string, error) {
+	var existing []string
+	for _, p := range paths {
+		if fileExists(p) {
+			existing = append(existing, p)
 		}
 	}
-	if len(moved) == 0 {
+	if len(existing) == 0 {
 		return "", nil
 	}
-	arch := filepath.Join(dir, "archive", time.Now().Format("20060102_150405"))
+	arch := filepath.Join(filepath.Dir(existing[0]), "archive", time.Now().Format("20060102_150405"))
 	if err := os.MkdirAll(arch, 0o755); err != nil {
 		return "", fmt.Errorf("创建归档目录 %s: %w", arch, err)
 	}
-	for _, n := range moved {
-		if err := os.Rename(filepath.Join(dir, n), filepath.Join(arch, n)); err != nil {
-			return "", fmt.Errorf("归档 %s: %w", n, err)
+	for _, p := range existing {
+		if err := os.Rename(p, filepath.Join(arch, filepath.Base(p))); err != nil {
+			return "", fmt.Errorf("归档 %s: %w", p, err)
 		}
 	}
 	return arch, nil
