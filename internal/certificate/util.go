@@ -3,14 +3,29 @@ package certificate
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
+
+// ReadCertificateFile 读取并解析 X.509 证书文件。
+func ReadCertificateFile(path string) (*x509.Certificate, error) {
+	return readCert(path)
+}
+
+// SHA1Thumbprint 返回证书的 SHA1 指纹（大写十六进制、无分隔符），
+// 与 Windows certutil / certmgr.msc 显示格式一致。
+func SHA1Thumbprint(cert *x509.Certificate) string {
+	sum := sha1.Sum(cert.Raw)
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
+}
 
 // writeFilePEM 将 DER 数据以 PEM 格式写入指定路径。
 func writeFilePEM(path, typ string, der []byte, mode os.FileMode) error {
