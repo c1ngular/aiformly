@@ -29,6 +29,7 @@ func RecreateCA(cfg *Config, loc Locations) error {
 	}
 	if arch != "" {
 		fmt.Printf("旧 CA 已归档到 %s\n", arch)
+		fmt.Println("注意: 旧 CA 签发的服务端证书已失效，请执行 cert-tool https recreate && cert-tool https sign 重新签发")
 	}
 	return buildCA(cfg, loc)
 }
@@ -59,6 +60,7 @@ func buildCA(cfg *Config, loc Locations) error {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 		MaxPathLen:            0,
+		MaxPathLenZero:        true,
 	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -89,6 +91,10 @@ func CAInfo(loc Locations) error {
 		return err
 	}
 	fingerprint := sha256.Sum256(cert.Raw)
+	keyBits := 0
+	if key, ok := cert.PublicKey.(*rsa.PublicKey); ok {
+		keyBits = key.N.BitLen()
+	}
 	fmt.Printf("文件:        %s\nSubject:     %s\nIssuer:      %s\n序列号:       %s\n有效期:      %s ~ %s\nSHA256 指纹: %s\n密钥位数:     %d\n",
 		loc.CACert,
 		cert.Subject.String(),
@@ -96,7 +102,7 @@ func CAInfo(loc Locations) error {
 		cert.SerialNumber,
 		cert.NotBefore.Format("2006-01-02 15:04:05"), cert.NotAfter.Format("2006-01-02 15:04:05"),
 		hex.EncodeToString(fingerprint[:]),
-		cert.PublicKey.(*rsa.PublicKey).N.BitLen())
+		keyBits)
 	return nil
 }
 
