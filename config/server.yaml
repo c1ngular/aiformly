@@ -1,24 +1,157 @@
-server:
-  host: "0.0.0.0"
-  port: 443
-  read_timeout: 15s
-  write_timeout: 30s
-  idle_timeout: 60s
+# ==========================================
+# DutyMgr - Server System Configuration
+# ==========================================
 
-tls:
+system:
+  os: "openEuler"
+  architecture: "auto"
+  hostname: "dutymgr-server"
+  timezone: "Asia/Shanghai"
+
+# 网络配置
+network:
+  ports:
+    ssh: 22
+    http: 80
+    https: 443
+
+  management_cidrs:
+    - "192.168.1.0/24"
+
+  application_cidrs:
+    - "192.168.1.0/24"
+
+  firewall:
+    enabled: true
+    backend: "firewalld"
+    zone: "public"
+    default_deny_inbound: true
+    preserve_existing_rules: true
+
+    rules:
+      ssh:
+        enabled: true
+        source: "management_cidrs"
+        port: 22
+
+      http:
+        enabled: true
+        source: "application_cidrs"
+        port: 80
+
+      https:
+        enabled: true
+        source: "application_cidrs"
+        port: 443
+
+# SSH 配置
+ssh:
   enabled: true
-  cert_file: "/opt/dutymgr/certs/server.crt"
-  key_file: "/opt/dutymgr/certs/server.key"
+  port: 22
 
-database:
-  driver: "sqlite"
-  path: "/var/lib/dutymgr/dutymgr.db"
-  busy_timeout: 5s
+  authentication:
+    public_key: true
+    password: false
 
-security:
-  session_timeout: 30m
-  max_login_attempts: 5
+  permit_root_login: false
 
-logging:
-  level: "info"
-  file: "/var/log/dutymgr/app.log"
+  allow_users:
+    - "dutyadmin"
+
+  apply_hardening_after_key_test: true
+
+# 系统用户
+users:
+  admin:
+    name: "dutyadmin"
+    create: true
+    shell: "/bin/bash"
+    sudo: true
+    sudo_scope: "deployment_commands"
+
+  application:
+    name: "dutymgr"
+    group: "dutymgr"
+    create: true
+    system_user: true
+    shell: "/sbin/nologin"
+    home: "/var/lib/dutymgr"
+
+# 服务器目录
+directories:
+  application: "/opt/dutymgr"
+  configuration: "/etc/dutymgr"
+  data: "/var/lib/dutymgr"
+  logs: "/var/log/dutymgr"
+  backups: "/var/backups/dutymgr"
+  certificates: "/opt/dutymgr/certs"
+  keys: "/etc/dutymgr/keys"
+
+# 文件权限
+permissions:
+  application: "0755"
+  configuration: "0750"
+  data: "0700"
+  logs: "0750"
+  backups: "0700"
+  certificates: "0750"
+  private_key: "0600"
+
+# systemd 服务
+service:
+  name: "dutymgr"
+  user: "dutymgr"
+  group: "dutymgr"
+  restart: "on-failure"
+  restart_sec: 5
+  start_limit_burst: 5
+
+  security:
+    no_new_privileges: true
+    private_tmp: true
+    private_devices: true
+    protect_system: "strict"
+    protect_home: true
+    protect_kernel_tunables: true
+    protect_kernel_modules: true
+    protect_control_groups: true
+    restrict_suid_sgid: true
+    lock_personality: true
+    restrict_realtime: true
+
+    read_write_paths:
+      - "/var/lib/dutymgr"
+      - "/var/log/dutymgr"
+      - "/var/backups/dutymgr"
+
+  capabilities:
+    bind_service_port: true
+
+# SELinux
+selinux:
+  mode: "enforcing"
+  change_mode_automatically: false
+
+# 系统安全
+hardening:
+  disable_core_dumps: true
+  disable_unused_services: false
+  automatic_security_updates: false
+  modify_ssh_config: true
+
+# 本机备份
+backup:
+  enabled: true
+  directory: "/var/backups/dutymgr"
+  retention_days: 30
+  local_only: true
+
+# 部署行为
+deployment:
+  check_os: true
+  check_architecture: true
+  check_systemd: true
+  check_firewalld: true
+  require_ssh_key: true
+  verify_https_after_install: true
+  rollback_on_failure: true

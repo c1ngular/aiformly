@@ -1,7 +1,7 @@
 #!/bin/sh
 # 交叉编译 Windows CA 客户端安装/卸载程序。
 #
-# 构建参数读取自 config/certConfig.yaml 的 windows_client 段:
+# 构建参数读取自 config/cert.yaml 的 windows_client 段:
 #   installer.source / uninstaller.source   -- go:embed 所在的 cmd 源码目录
 #   installer.output / uninstaller.output   -- 输出 exe 路径
 #   architecture                            -- 目标架构列表 (amd64/arm64)
@@ -16,13 +16,13 @@ if [ ! -f "$CA" ]; then
     exit 1
 fi
 
-CFG=${1:-config/certConfig.yaml}
+CFG=${1:-config/cert.yaml}
 if [ ! -f "$CFG" ]; then
     echo "错误: 配置文件不存在: $CFG" >&2
     exit 1
 fi
 
-# 从 certConfig.yaml 提取 windows_client.<section>.<field> 的字符串值
+# 从 cert.yaml 提取 windows_client.<section>.<field> 的字符串值
 wc_field() {
     awk -v sec="$1" -v field="$2" '
         /^windows_client:/ { inwc=1; next }

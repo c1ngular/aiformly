@@ -1,0 +1,117 @@
+# ==========================================
+# DutyMgr - Application Configuration
+# ==========================================
+# Application process config: HTTP listener, TLS,
+# database, security, audit, logging, backup, limits.
+# Server system provisioning (network, firewall, SSH,
+# systemd, hardening) lives in server.yaml.
+
+server:
+  host: "0.0.0.0"
+  port: 443
+
+  read_timeout: 15s
+  read_header_timeout: 5s
+  write_timeout: 30s
+  idle_timeout: 60s
+
+  max_header_bytes: 1048576
+  shutdown_timeout: 30s
+
+tls:
+  enabled: true
+  cert_file: "/opt/dutymgr/certs/server.crt"
+  key_file: "/opt/dutymgr/certs/server.key"
+  min_version: "TLS1.2"
+
+http_redirect:
+  enabled: true
+  port: 80
+  status_code: 308
+
+database:
+  driver: "sqlite"
+  path: "/var/lib/dutymgr/dutymgr.db"
+  busy_timeout: 5s
+  journal_mode: "WAL"
+  foreign_keys: true
+
+security:
+  password:
+    min_length: 12
+
+  password_hash:
+    algorithm: "argon2id"
+    memory_kib: 65536
+    iterations: 3
+    parallelism: 2
+    salt_length: 16
+    key_length: 32
+
+  login:
+    max_attempts: 5
+    lock_duration: 15m
+    rate_limit: 5
+    rate_limit_window: 1m
+
+  session:
+    timeout: 30m
+    absolute_timeout: 8h
+    cookie_name: "dutymgr_session"
+    cookie_secure: true
+    cookie_http_only: true
+    cookie_same_site: "Strict"
+
+  csrf:
+    enabled: true
+
+  headers:
+    hsts_enabled: true
+    hsts_max_age: 31536000
+    content_type_options: true
+    frame_options: "DENY"
+    referrer_policy: "strict-origin-when-cross-origin"
+
+  upload:
+    enabled: true
+    max_file_size: 10485760
+
+  encryption:
+    enabled: true
+    key_file: "/etc/dutymgr/keys/data.key"
+    algorithm: "AES-256-GCM"
+
+authorization:
+  enabled: true
+  default_deny: true
+  enforce_server_side: true
+
+audit:
+  enabled: true
+  record_login: true
+  record_logout: true
+  record_failed_login: true
+  record_data_access: true
+  record_data_changes: true
+  record_permission_changes: true
+  log_file: "/var/log/dutymgr/audit.log"
+
+logging:
+  level: "info"
+  file: "/var/log/dutymgr/app.log"
+  max_size_mb: 100
+  max_backups: 10
+  max_age_days: 90
+  compress: true
+
+backup:
+  enabled: true
+  directory: "/var/backups/dutymgr/app"
+  retention_days: 30
+  encrypt: true
+  encryption_key_file: "/etc/dutymgr/keys/backup.key"
+
+limits:
+  max_concurrent_requests: 100
+  max_request_body_size: 20971520
+  max_connections_per_ip: 20

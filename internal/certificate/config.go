@@ -21,7 +21,7 @@ type HTTPSSettings struct {
 	ValidityYears int `yaml:"validity_years"`
 }
 
-// CertificateConfig 对应 certConfig.yaml 中的 certificate 段。
+// CertificateConfig 对应 cert.yaml 中的 certificate 段。
 type CertificateConfig struct {
 	Organization string     `yaml:"organization"`
 	CommonName   string     `yaml:"common_name"`
@@ -31,7 +31,7 @@ type CertificateConfig struct {
 	HTTPS        HTTPSSettings `yaml:"https"`
 }
 
-// PathsConfig 对应 certConfig.yaml 中的 paths 段：证书文件位置。
+// PathsConfig 对应 cert.yaml 中的 paths 段：证书文件位置。
 type PathsConfig struct {
 	CACert     string `yaml:"ca_cert"`
 	CAKey      string `yaml:"ca_key"`
@@ -40,7 +40,7 @@ type PathsConfig struct {
 	ServerCSR  string `yaml:"server_csr"`
 }
 
-// Config 是 certConfig.yaml 的完整结构。
+// Config 是 cert.yaml 的完整结构。
 type Config struct {
 	Certificate CertificateConfig `yaml:"certificate"`
 	Paths       PathsConfig       `yaml:"paths"`

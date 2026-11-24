@@ -1,8 +1,13 @@
-# 服务器 SSH 配置
-server:
+# ==========================================
+# DutyMgr - Certificate Tool Configuration
+# ==========================================
+# cert-tool 与构建/部署脚本的配置。
+
+# 部署目标连接配置（供 deploy_ssh.sh 使用）
+deploy:
   host: "192.168.1.100"
   port: 22
-  user: "dutymgr"
+  user: "dutyadmin"
   ssh_key: "~/.ssh/dutymgr_server"
 
 # 证书配置
@@ -19,15 +24,6 @@ certificate:
   https:
     key_bits: 3072
     validity_years: 10
-
-# 部署配置
-deployment:
-  app_name: "dutymgr"
-  install_dir: "/opt/dutymgr"
-  config_dir: "/etc/dutymgr"
-  data_dir: "/var/lib/dutymgr"
-  log_dir: "/var/log/dutymgr"
-  service_name: "dutymgr"
 
 # 本地证书文件
 paths:

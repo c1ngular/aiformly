@@ -9,7 +9,7 @@ import (
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/certificate"
 )
 
-const defaultConfigPath = "config/certConfig.yaml"
+const defaultConfigPath = "config/cert.yaml"
 
 const usage = `用法: cert-tool <组> <动作> [选项]
 
@@ -26,7 +26,7 @@ CA 证书:
   cert-tool https verify   校验服务端证书链、SAN 与私钥匹配
 
 选项:
-  --config <路径>   配置文件路径，默认 config/certConfig.yaml
+  --config <路径>   配置文件路径，默认 config/cert.yaml
   --certs  <目录>   默认证书输出目录（config 中 paths 段的未配置项回退到此目录），默认 certs
 
 文件布局（可在 config 的 paths 段覆盖）:
