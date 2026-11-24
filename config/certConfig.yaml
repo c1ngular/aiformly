@@ -1,0 +1,20 @@
+server:
+  host: "192.168.1.100"
+  port: 22
+  user: "dutymgr"
+  ssh_key: "~/.ssh/dutymgr_server"
+
+certificate:
+  organization: "Dutymgr"
+  common_name: "dutymgr-server"
+  ip_san:
+    - "192.168.1.100"
+  ca_validity_years: 20
+  server_validity_years: 10
+  ca_key_bits: 4096
+  server_key_bits: 3072
+
+deployment:
+  app_name: "dutymgr"
+  install_dir: "/opt/dutymgr"
+  service_name: "dutymgr"
