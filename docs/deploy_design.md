@@ -116,7 +116,7 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
 | rollback | 上一镜像 tag |
 | verify | 同一 cmd/smoke，目标 https://localhost |
 
-计划增强：Dockerfile 支持 `--build-arg RELEASE=release/<version>/`，直接 COPY Bundle 内二进制（缺省回退为源码构建），保证"本机测的就是要发布的"。
+实现：`docker/Dockerfile.release` 直接 COPY Bundle 内二进制（`TARGETARCH` 自动选架构）；compose 经 `DUTYMGR_IMAGE=dutymgr:bundle` 切换运行 Bundle 镜像（缺省仍为源码构建）。
 证书：`docker/cert.docker.yaml`（SAN localhost/127.0.0.1）独立于生产 cert.yaml；`docker/setup-certs.sh` 生成。
 
 ## 7. 实施路线图（依赖顺序）

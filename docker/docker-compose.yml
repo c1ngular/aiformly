@@ -2,6 +2,8 @@
 # 用法:
 #   docker/setup-certs.sh        # 先生成本地测试证书（localhost SAN）
 #   docker compose -f docker/docker-compose.yml up -d --build
+#   DUTYMGR_IMAGE=dutymgr:bundle docker compose -f docker/docker-compose.yml up -d
+#                                # ↑ 直接运行 Release Bundle 镜像（docker/Dockerfile.release）
 # 访问: https://localhost/api/health（自签证书，浏览器需信任 docker/test-certs/ca/ca.crt）
 
 services:
@@ -9,7 +11,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: dutymgr:local
+    image: ${DUTYMGR_IMAGE:-dutymgr:local}
     container_name: dutymgr-test
     ports:
       - "80:80"

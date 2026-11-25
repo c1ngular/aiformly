@@ -1,0 +1,39 @@
+# ==========================================
+# DutyMgr 服务端镜像 —— 直接消费 Release Bundle
+# （"测的就是要发布的"：与 deploy_ssh.sh 使用同一产物）
+#
+# 用法:
+#   scripts/build_release.sh
+#   docker build -f docker/Dockerfile.release \
+#     --build-arg RELEASE=release/<version> -t dutymgr:bundle .
+#
+# 说明:
+#   - TARGETARCH 由构建平台自动注入，自动选择对应架构的二进制
+#   - 证书与 app.yaml 来自 Bundle；compose 挂载的测试证书/配置优先于镜像内置
+# ==========================================
+FROM alpine:3.21
+
+ARG RELEASE=release
+ARG TARGETARCH
+
+RUN apk add --no-cache ca-certificates \
+    && adduser -D -H -u 10001 dutymgr \
+    && mkdir -p /var/lib/dutymgr /var/backups/dutymgr/app /opt/dutymgr/certs /etc/dutymgr/keys \
+    && chown -R dutymgr:dutymgr /var/lib/dutymgr /var/backups/dutymgr /opt/dutymgr/certs /etc/dutymgr/keys
+
+COPY ${RELEASE}/dutymgr-linux-${TARGETARCH} /usr/local/bin/dutymgr
+COPY ${RELEASE}/certs/ /opt/dutymgr/certs/
+COPY ${RELEASE}/app.yaml /etc/dutymgr/app.yaml
+
+RUN chmod 755 /usr/local/bin/dutymgr \
+    && chmod 600 /opt/dutymgr/certs/server.key /opt/dutymgr/certs/server.crt \
+    && chown -R dutymgr:dutymgr /usr/local/bin/dutymgr /opt/dutymgr/certs /etc/dutymgr/app.yaml
+
+USER dutymgr
+
+EXPOSE 80 443
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q --no-check-certificate -O /dev/null https://127.0.0.1/api/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/dutymgr", "-config", "/etc/dutymgr/app.yaml"]
