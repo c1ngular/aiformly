@@ -1,0 +1,627 @@
+package api
+
+import (
+	"database/sql"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/xuri/excelize/v2"
+
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
+)
+
+// 导出记录数上限：防止无限制的全量导出拖垮内存。
+const exportMaxRows = 10000
+
+// Export 登记记录 Excel 导出 + 批量删除。
+// 导出：POST /api/registry-types/{id}/entries/export（登录即可，与查看同权限）
+//
+//	body: {"mode":"selected"|"filtered","ids":[...],"fields":[...],
+//	       "include_system":true,"filename":"xx"}
+//
+// 批量删除：POST /api/registry-types/{id}/entries/batch-delete（登录，
+//
+//	管理员可删任意；普通用户仅限本人创建的记录，含他人记录整批拒绝）
+type Export struct {
+	entries *Entries
+}
+
+func NewExport(entries *Entries) *Export {
+	return &Export{entries: entries}
+}
+
+type exportRequest struct {
+	Mode          string  `json:"mode"`           // selected / filtered
+	IDs           []int64 `json:"ids"`            // selected 模式的记录 ID
+	Fields        []int64 `json:"fields"`         // 要导出的字段 ID（空 = 全部字段）
+	IncludeSystem bool    `json:"include_system"` // 是否包含提交人/提交时间
+	Filename      string  `json:"filename"`
+}
+
+// Export POST /api/registry-types/{id}/entries/export
+func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
+	typeID, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		return
+	}
+	var typeName string
+	if err := h.entries.handle.QueryRow(
+		`SELECT name FROM registry_types WHERE id = ?`, typeID).Scan(&typeName); err == sql.ErrNoRows {
+		Error(w, http.StatusNotFound, "登记类型不存在")
+		return
+	} else if err != nil {
+		Error(w, http.StatusInternalServerError, "读取登记类型失败")
+		return
+	}
+
+	var body exportRequest
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.Mode = strings.TrimSpace(body.Mode)
+	if body.Mode != "selected" && body.Mode != "filtered" {
+		Error(w, http.StatusBadRequest, "无效的导出模式")
+		return
+	}
+
+	// 目标记录 ID 集合
+	var ids []int64
+	switch body.Mode {
+	case "selected":
+		if len(body.IDs) == 0 {
+			Error(w, http.StatusBadRequest, "请先勾选要导出的记录")
+			return
+		}
+		if len(body.IDs) > exportMaxRows {
+			Error(w, http.StatusBadRequest, "勾选数量超过上限")
+			return
+		}
+		ids, err = h.filterIDsInType(r, typeID, body.IDs)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "读取导出记录失败")
+			return
+		}
+		if len(ids) == 0 {
+			Error(w, http.StatusBadRequest, "勾选的记录不存在或不属于该类型")
+			return
+		}
+	case "filtered":
+		if ids, err = h.idsByFilter(r, typeID); err != nil {
+			Error(w, http.StatusInternalServerError, "查询导出记录失败")
+			return
+		}
+		if len(ids) == 0 {
+			Error(w, http.StatusBadRequest, "当前筛选条件下没有可导出的记录")
+			return
+		}
+	}
+
+	// 导出字段列（按 sort_order）
+	allFields, err := h.entries.loadEnabledFields(typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取字段定义失败")
+		return
+	}
+	if len(allFields) == 0 {
+		Error(w, http.StatusBadRequest, "该类型没有启用的字段，无法导出")
+		return
+	}
+	exportFields := briefFields(allFields)
+	if len(body.Fields) > 0 {
+		wanted := map[int64]bool{}
+		for _, id := range body.Fields {
+			wanted[id] = true
+		}
+		exportFields = slices.DeleteFunc(exportFields,
+			func(f fieldBrief) bool { return !wanted[f.ID] })
+		if len(exportFields) == 0 {
+			Error(w, http.StatusBadRequest, "请至少选择一个要导出的字段")
+			return
+		}
+	}
+
+	// 拉取记录与字段值
+	values, err := h.valuesOf(ids)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取字段值失败")
+		return
+	}
+	creatorNames, createdAts, err := h.entryMeta(ids)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取记录信息失败")
+		return
+	}
+
+	// 按记录 id 升序输出，保证多次导出结果稳定
+	slices.Sort(ids)
+
+	// 选项/人员/上传类字段的 id → 显示文本映射
+	labeler, err := h.newLabeler(exportFields)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "准备导出数据失败")
+		return
+	}
+
+	// ---------- 生成 xlsx ----------
+	f := excelize.NewFile()
+	sheet := f.GetSheetName(0)
+
+	headers := make([]string, 0, len(exportFields)+2)
+	for _, f := range exportFields {
+		headers = append(headers, f.Name)
+	}
+	if body.IncludeSystem {
+		headers = append(headers, "提交人", "提交时间")
+	}
+	if err := f.SetSheetRow(sheet, "A1", &headers); err != nil {
+		Error(w, http.StatusInternalServerError, "生成表格失败")
+		return
+	}
+	bold, _ := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}})
+	if endCol, err := excelize.CoordinatesToCellName(len(headers), 1); err == nil {
+		_ = f.SetCellStyle(sheet, "A1", endCol, bold)
+	}
+
+	var plainText = regexp.MustCompile(`<[^>]*>`)
+	for row, id := range ids {
+		vals := values[id]
+		for col, fd := range exportFields {
+			cell, _ := excelize.CoordinatesToCellName(col+1, row+2)
+			display := labeler.display(fd, vals[fd.Key])
+			switch {
+			case fd.FieldType == "number" && display != "":
+				if n, err := strconv.ParseFloat(display, 64); err == nil {
+					_ = f.SetCellValue(sheet, cell, n)
+				} else {
+					_ = f.SetCellValue(sheet, cell, display)
+				}
+			case fd.FieldType == "richtext":
+				text := plainText.ReplaceAllString(display, " ")
+				_ = f.SetCellValue(sheet, cell, strings.Join(strings.Fields(text), " "))
+			default:
+				_ = f.SetCellValue(sheet, cell, display)
+			}
+		}
+		if body.IncludeSystem {
+			sysCol := len(exportFields)
+			c1, _ := excelize.CoordinatesToCellName(sysCol+1, row+2)
+			c2, _ := excelize.CoordinatesToCellName(sysCol+2, row+2)
+			_ = f.SetCellValue(sheet, c1, creatorNames[id])
+			_ = f.SetCellValue(sheet, c2, createdAts[id])
+		}
+	}
+	// 列宽：字段名按 8 + 表头 rune 宽度估算，避免内容挤压
+	for col := range headers {
+		width := 8.0 + float64(len([]rune(headers[col])))
+		colName, _ := excelize.CoordinatesToCellName(col+1, 1)
+		_ = f.SetColWidth(sheet, colName, colName, width)
+	}
+	_ = f.SetPanes(sheet, &excelize.Panes{Freeze: true, Split: false,
+		XSplit: 0, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft"})
+
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "生成表格失败")
+		return
+	}
+
+	filename := exportFilename(body.Filename,
+		typeName+"_"+time.Now().Format("2006-01-02_15-04-05")+".xlsx")
+	w.Header().Set("Content-Type",
+		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition",
+		fmt.Sprintf(`attachment; filename="export.xlsx"; filename*=UTF-8''%s`,
+			url.PathEscape(filename)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// BatchDelete POST /api/registry-types/{id}/entries/batch-delete
+// body: {"ids":[...]}。管理员可删任意；普通用户仅限本人记录（整批校验）。
+func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
+	typeID, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		return
+	}
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(body.IDs) == 0 {
+		Error(w, http.StatusBadRequest, "请先勾选要删除的记录")
+		return
+	}
+	if len(body.IDs) > 500 {
+		Error(w, http.StatusBadRequest, "单次最多删除 500 条")
+		return
+	}
+
+	u := currentUser(r)
+	// 校验：记录存在、属于该类型；普通用户必须全部为本人创建
+	valid, err := h.filterIDsInType(r, typeID, body.IDs)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取记录失败")
+		return
+	}
+	if len(valid) != len(body.IDs) {
+		Error(w, http.StatusBadRequest, "存在无效或已删除的记录，请刷新后重试")
+		return
+	}
+	if u.Role != "admin" && !h.entries.canManageAll(u) {
+		owners, err := h.ownersOf(valid)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "读取记录失败")
+			return
+		}
+		for _, owner := range owners {
+			if owner != u.ID {
+				Error(w, http.StatusForbidden, "只能删除自己创建的记录")
+				return
+			}
+		}
+	}
+
+	tx, err := h.entries.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "删除失败")
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	for _, id := range valid {
+		if _, err := tx.Exec(`DELETE FROM entries WHERE id = ?`, id); err != nil {
+			Error(w, http.StatusInternalServerError, "删除失败")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		Error(w, http.StatusInternalServerError, "删除失败")
+		return
+	}
+	committed = true
+
+	if h.entries.cfg.Audit.Enabled && h.entries.cfg.Audit.RecordDataChanges {
+		for _, id := range valid {
+			WriteAudit(h.entries.handle, u.ID, u.Username, "entry:delete", "entry",
+				strconvFormatInt(id), "", clientIP(r), r.UserAgent())
+		}
+	}
+	JSON(w, http.StatusOK, map[string]any{"status": "ok", "deleted": len(valid)})
+}
+
+// ---------- 内部辅助 ----------
+
+// idsByFilter 按查询串筛选条件取全量记录 ID（无分页），带上限保护。
+func (h *Export) idsByFilter(r *http.Request, typeID int64) ([]int64, error) {
+	whereSQL, args, err := h.entries.entryFilterQuery(r, typeID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := h.entries.handle.Query(`
+		SELECT e.id FROM entries e `+whereSQL+`
+		ORDER BY e.id DESC LIMIT `+strconv.Itoa(exportMaxRows+1), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) > exportMaxRows {
+		return nil, fmt.Errorf("记录数超过导出上限 %d 条，请缩小筛选范围", exportMaxRows)
+	}
+	return ids, nil
+}
+
+// filterIDsInType 过滤出属于指定类型的现存记录 ID（保持入参顺序）。
+func (h *Export) filterIDsInType(r *http.Request, typeID int64, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ph := strings.Repeat("?,", len(ids))
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, typeID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := h.entries.handle.Query(`
+		SELECT id FROM entries
+		WHERE registry_type_id = ? AND id IN (`+ph[:len(ph)-1]+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	exist := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		exist[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if exist[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// ownersOf 批量取记录创建者（去重）。
+func (h *Export) ownersOf(ids []int64) ([]int64, error) {
+	ph := strings.Repeat("?,", len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := h.entries.handle.Query(
+		`SELECT DISTINCT created_by FROM entries WHERE id IN (`+ph[:len(ph)-1]+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// valuesOf 批量取字段值，返回 entryID → {字段key: 值}。
+func (h *Export) valuesOf(ids []int64) (map[int64]map[string]string, error) {
+	out := map[int64]map[string]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	ph := strings.Repeat("?,", len(ids))
+	args := make([]any, 0, len(ids)+1)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := h.entries.handle.Query(`
+		SELECT v.entry_id, f.key, v.value
+		FROM entry_values v JOIN fields f ON f.id = v.field_id
+		WHERE v.entry_id IN (`+ph[:len(ph)-1]+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entryID int64
+		var key, value string
+		if err := rows.Scan(&entryID, &key, &value); err != nil {
+			return nil, err
+		}
+		if out[entryID] == nil {
+			out[entryID] = map[string]string{}
+		}
+		out[entryID][key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// entryMeta 批量取提交人与提交时间。
+func (h *Export) entryMeta(ids []int64) (map[int64]string, map[int64]string, error) {
+	names, times := map[int64]string{}, map[int64]string{}
+	if len(ids) == 0 {
+		return names, times, nil
+	}
+	ph := strings.Repeat("?,", len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := h.entries.handle.Query(`
+		SELECT e.id, cu.display_name, e.created_at
+		FROM entries e JOIN users cu ON cu.id = e.created_by
+		WHERE e.id IN (`+ph[:len(ph)-1]+`)`, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var name, ts string
+		if err := rows.Scan(&id, &name, &ts); err != nil {
+			return nil, nil, err
+		}
+		names[id] = name
+		times[id] = ts
+	}
+	return names, times, rows.Err()
+}
+
+// newLabeler 预加载选项/人员/上传文件的 id → 显示文本映射。
+func (h *Export) newLabeler(exportFields []fieldBrief) (*labeler, error) {
+	l := &labeler{
+		options: map[string]map[string]string{},
+		users:   map[string]string{},
+		uploads: map[string]string{},
+	}
+	needOptionSets := map[int64]bool{}
+	for _, f := range exportFields {
+		if f.OptionSetID.Valid {
+			needOptionSets[f.OptionSetID.Int64] = true
+		}
+	}
+	// 选项 label（含停用项，历史数据仍可展示）
+	for setID := range needOptionSets {
+		rows, err := h.entries.handle.Query(
+			`SELECT value, label FROM options WHERE option_set_id = ?`, setID)
+		if err != nil {
+			return nil, err
+		}
+		m := map[string]string{}
+		for rows.Next() {
+			var val, lab string
+			if err := rows.Scan(&val, &lab); err == nil {
+				m[val] = lab
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		l.options[strconvFormatInt(setID)] = m
+	}
+	// 人员 display_name（全量用户量级很小）
+	urows, err := h.entries.handle.Query(
+		`SELECT id, COALESCE(NULLIF(display_name, ''), username) FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	for urows.Next() {
+		var id int64
+		var name string
+		if err := urows.Scan(&id, &name); err == nil {
+			l.users[strconvFormatInt(id)] = name
+		}
+	}
+	urows.Close()
+	if err := urows.Err(); err != nil {
+		return nil, err
+	}
+	// 上传文件 original_name（仅被引用的 id）
+	u2rows, err := h.entries.handle.Query(`SELECT id, original_name FROM uploads`)
+	if err != nil {
+		return nil, err
+	}
+	for u2rows.Next() {
+		var id int64
+		var name string
+		if err := u2rows.Scan(&id, &name); err == nil {
+			l.uploads[strconvFormatInt(id)] = name
+		}
+	}
+	u2rows.Close()
+	return l, u2rows.Err()
+}
+
+// labeler 字段值 → Excel 单元格文本。
+type labeler struct {
+	options map[string]map[string]string // optionSetID → value → label
+	users   map[string]string            // userID → display_name
+	uploads map[string]string            // uploadID → original_name
+}
+
+func (l *labeler) display(fd fieldBrief, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	// 多值：value 为逗号分隔 id/选项值
+	switch {
+	case fd.FieldType == "user":
+		return l.mapJoin(raw, l.users)
+	case fd.Storage == "file":
+		return l.mapJoin(raw, l.uploads)
+	case fd.NeedsOptionSet && fd.OptionSetID.Valid:
+		return l.mapJoin(raw, l.options[strconvFormatInt(fd.OptionSetID.Int64)])
+	default:
+		return raw
+	}
+}
+
+func (l *labeler) mapJoin(raw string, mapping map[string]string) string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if label, ok := mapping[p]; ok && label != "" {
+			out = append(out, label)
+		} else {
+			out = append(out, p) // 引用已失效时保留原值
+		}
+	}
+	return strings.Join(out, "、")
+}
+
+// exportFilename 清洗导出文件名：去路径分隔符/非法字符，限长，统一 .xlsx 后缀。
+func exportFilename(name, fallback string) string {
+	name = strings.TrimSpace(name)
+	name = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`).ReplaceAllString(name, "")
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = fallback
+	}
+	r := []rune(name)
+	if len(r) > 100 {
+		r = r[:100]
+	}
+	name = strings.TrimSuffix(string(r), ".xlsx") // 统一在末尾补后缀，避免「xx.xlsx.xlsx」
+	return name + ".xlsx"
+}
+
+// briefFields 将 Field 列表转为导出用的轻量定义（补充类型注册表信息）。
+func briefFields(all []Field) []fieldBrief {
+	out := make([]fieldBrief, 0, len(all))
+	for _, f := range all {
+		b := fieldBrief{
+			ID:        f.ID,
+			Key:       f.Key,
+			Name:      f.Name,
+			FieldType: f.FieldType,
+		}
+		if f.OptionSetID != nil {
+			b.NeedsOptionSet = true
+			b.OptionSetID = sql.NullInt64{Int64: *f.OptionSetID, Valid: true}
+		}
+		if def, ok := fields.Get(f.FieldType); ok {
+			b.Storage = def.Storage
+			if def.NeedsOptionSet {
+				b.NeedsOptionSet = true
+			}
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// fieldBrief 导出列的字段定义（含类型注册表补充的 Storage/NeedsOptionSet）。
+type fieldBrief struct {
+	ID             int64
+	Key            string
+	Name           string
+	FieldType      string
+	Storage        string
+	NeedsOptionSet bool
+	OptionSetID    sql.NullInt64
+}

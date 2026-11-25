@@ -2,10 +2,25 @@
   <div class="page-container">
     <t-card title="登记管理" bordered>
       <template #actions>
-        <t-button theme="primary" :disabled="!activeTypeId" @click="openCreate">
-          <template #icon><t-icon name="add" /></template>
-          新增登记
-        </t-button>
+        <t-space size="small">
+          <t-button
+            variant="outline"
+            theme="danger"
+            :disabled="!selectedRowKeys.length"
+            @click="batchDeleteVisible = true"
+          >
+            <template #icon><t-icon name="delete" /></template>
+            批量删除{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}
+          </t-button>
+          <t-button variant="outline" :disabled="!activeTypeId" @click="openExport">
+            <template #icon><t-icon name="download" /></template>
+            导出 Excel
+          </t-button>
+          <t-button theme="primary" :disabled="!activeTypeId" @click="openCreate">
+            <template #icon><t-icon name="add" /></template>
+            新增登记
+          </t-button>
+        </t-space>
       </template>
 
       <!-- 筛选栏 -->
@@ -40,6 +55,8 @@
         row-key="id"
         :loading="loading"
         :pagination="pagination"
+        :selected-row-keys="selectedRowKeys"
+        @select-change="(keys) => (selectedRowKeys = keys)"
         hover
       >
         <template #op="{ row }">
@@ -60,6 +77,57 @@
         </template>
       </t-table>
     </t-card>
+
+    <!-- 导出 Excel 对话框 -->
+    <t-dialog
+      v-model:visible="exportVisible"
+      header="导出 Excel"
+      width="520px"
+      :confirm-btn="{ content: '导出', theme: 'primary', loading: exporting }"
+      :cancel-btn="{ content: '取消' }"
+      @confirm="doExport"
+    >
+      <t-form label-width="90px">
+        <t-form-item label="导出范围">
+          <t-radio-group v-model="exportForm.scope">
+            <t-radio value="selected" :disabled="!selectedRowKeys.length">
+              勾选的记录（{{ selectedRowKeys.length }} 条）
+            </t-radio>
+            <t-radio value="filtered">当前筛选结果全部（{{ total }} 条）</t-radio>
+          </t-radio-group>
+        </t-form-item>
+        <t-form-item label="导出字段">
+          <t-select
+            v-model="exportForm.fields"
+            :options="fields.map((f) => ({ value: f.id, label: f.name }))"
+            multiple
+            :min-collapsed-num="4"
+            placeholder="选择要导出的字段"
+          />
+        </t-form-item>
+        <t-form-item label="系统列">
+          <t-switch v-model="exportForm.include_system" :label="['包含', '不包含']" />
+          <span class="export-system-hint">提交人、提交时间</span>
+        </t-form-item>
+        <t-form-item label="文件名">
+          <t-input v-model="exportForm.filename" clearable placeholder="默认按类型名 + 时间生成" />
+        </t-form-item>
+      </t-form>
+    </t-dialog>
+
+    <!-- 批量删除确认 -->
+    <t-dialog
+      v-model:visible="batchDeleteVisible"
+      header="批量删除确认"
+      theme="danger"
+      :confirm-btn="{ content: '删除', theme: 'danger', loading: batchDeleting }"
+      :cancel-btn="{ content: '取消' }"
+      @confirm="doBatchDelete"
+    >
+      <span>
+        将删除勾选的 {{ selectedRowKeys.length }} 条登记记录，删除后不可恢复，确定继续吗？
+      </span>
+    </t-dialog>
 
     <!-- 新增/编辑抽屉 -->
     <t-drawer
@@ -264,14 +332,17 @@ const pagination = computed(() => ({
 }))
 
 const columns = computed(() => {
-  const cols = fields.value.map((f) => ({
-    colKey: `f${f.id}`,
-    title: f.name,
-    minWidth: 140,
-    ellipsis: f.field_type !== 'richtext',
-    cell: (_h, { row }) =>
-      h('span', { innerHTML: formatCell(f, (row.values || {})[String(f.id)]) }),
-  }))
+  const cols = [
+    { colKey: 'row-select', type: 'multiple', width: 46 },
+    ...fields.value.map((f) => ({
+      colKey: `f${f.id}`,
+      title: f.name,
+      minWidth: 140,
+      ellipsis: f.field_type !== 'richtext',
+      cell: (_h, { row }) =>
+        h('span', { innerHTML: formatCell(f, (row.values || {})[String(f.id)]) }),
+    })),
+  ]
   cols.push(
     { colKey: 'created_by_name', title: '提交人', width: 100 },
     { colKey: 'created_at', title: '提交时间', width: 170 },
@@ -426,6 +497,7 @@ async function loadEntries() {
     const res = await api.get(`/api/registry-types/${activeTypeId.value}/entries?${params}`)
     entries.value = res.items
     total.value = res.total
+    selectedRowKeys.value = [] // 翻页/重查后清空勾选
     // 上传类字段显示原始文件名（异步补齐，表格响应式刷新）
     await loadUploadNames(res.items)
   } finally {
@@ -664,6 +736,112 @@ async function deleteEntry(row) {
   }
 }
 
+// ========== 行选择 / 导出 / 批量删除 ==========
+const selectedRowKeys = ref([])
+
+const exportVisible = ref(false)
+const exporting = ref(false)
+const exportForm = reactive({ scope: 'selected', fields: [], include_system: true, filename: '' })
+const batchDeleteVisible = ref(false)
+const batchDeleting = ref(false)
+
+const activeTypeName = computed(
+  () => registryTypes.value.find((t) => t.id === activeTypeId.value)?.name || '登记',
+)
+
+function openExport() {
+  exportForm.scope = selectedRowKeys.value.length ? 'selected' : 'filtered'
+  exportForm.fields = fields.value.map((f) => f.id)
+  exportForm.include_system = true
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  exportForm.filename = `${activeTypeName.value}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`
+  exportVisible.value = true
+}
+
+// 与 loadEntries 相同口径的筛选参数（不含分页），供导出复用
+function exportFilterParams() {
+  const params = new URLSearchParams()
+  if (filters.q) params.set('q', filters.q)
+  if (filters.from) params.set('from', filters.from)
+  if (filters.to) params.set('to', filters.to)
+  if (filters.created_by) params.set('created_by', filters.created_by)
+  for (const [fid, val] of Object.entries(filters.fields)) {
+    if (val != null && val !== '') params.set(`f_${fid}`, String(val))
+  }
+  return params
+}
+
+async function doExport() {
+  if (!exportForm.fields.length) {
+    MessagePlugin.warning('请至少选择一个要导出的字段')
+    return
+  }
+  if (exportForm.scope === 'selected' && !selectedRowKeys.value.length) {
+    MessagePlugin.warning('请先勾选要导出的记录')
+    return
+  }
+  exporting.value = true
+  try {
+    const res = await fetch(
+      `/api/registry-types/${activeTypeId.value}/entries/export?${exportFilterParams()}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          mode: exportForm.scope,
+          ids: selectedRowKeys.value,
+          fields: exportForm.fields,
+          include_system: exportForm.include_system,
+          filename: exportForm.filename,
+        }),
+      },
+    )
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw new Error(data.error || '导出失败')
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = exportForm.filename.replace(/\.xlsx$/, '') + '.xlsx'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    MessagePlugin.success('导出成功')
+    exportVisible.value = false
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function doBatchDelete() {
+  if (!selectedRowKeys.value.length) {
+    MessagePlugin.warning('请先勾选要删除的记录')
+    return
+  }
+  batchDeleting.value = true
+  try {
+    const data = await api.post(
+      `/api/registry-types/${activeTypeId.value}/entries/batch-delete`,
+      { ids: selectedRowKeys.value },
+    )
+    MessagePlugin.success(`已删除 ${data.deleted} 条记录`)
+    batchDeleteVisible.value = false
+    selectedRowKeys.value = []
+    await loadEntries()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
 onMounted(async () => {
   try {
     await Promise.all([loadRegistryTypes(), loadUsers()])
@@ -684,6 +862,12 @@ onBeforeUnmount(() => {
 <style scoped>
 .page-container {
   padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
+}
+
+.export-system-hint {
+  margin-left: var(--td-comp-margin-s);
+  color: var(--td-text-color-placeholder);
+  font-size: var(--td-font-size-body-small);
 }
 .filter-bar {
   display: flex;

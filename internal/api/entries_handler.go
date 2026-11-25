@@ -49,6 +49,45 @@ const entrySelect = `
 	JOIN users cu ON cu.id = e.created_by
 	JOIN users uu ON uu.id = e.updated_by`
 
+// entryFilterQuery 构造 List/Export 共用的筛选条件（类型、时间、创建者、
+// 字段值、关键字）。返回 WHERE 子句与参数。
+func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any, error) {
+	where := []string{"e.registry_type_id = ?"}
+	args := []any{typeID}
+	if from := r.URL.Query().Get("from"); from != "" {
+		where = append(where, "e.created_at >= ?")
+		args = append(args, from)
+	}
+	if to := r.URL.Query().Get("to"); to != "" {
+		where = append(where, "e.created_at <= ?")
+		args = append(args, to+" 23:59:59")
+	}
+	// 按创建者筛选：created_by={user_id}
+	if createdBy := r.URL.Query().Get("created_by"); createdBy != "" {
+		uid, err := strconv.ParseInt(createdBy, 10, 64)
+		if err != nil || uid < 1 {
+			return "", nil, fmt.Errorf("无效的创建者筛选")
+		}
+		where = append(where, "e.created_by = ?")
+		args = append(args, uid)
+	}
+	// 按字段筛选：f_{field_id}=value，多选按 token 匹配
+	if _, err := h.addFieldFilters(r, typeID, &where, &args); err != nil {
+		return "", nil, err
+	}
+	// 关键字：对本类型文本类字段做 LIKE
+	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		where = append(where, `e.id IN (
+			SELECT DISTINCT v.entry_id FROM entry_values v
+			JOIN fields f ON f.id = v.field_id
+			WHERE f.registry_type_id = ? AND f.enabled = 1
+			  AND f.field_type IN ('text', 'textarea', 'url', 'email')
+			  AND v.value LIKE ? ESCAPE '\')`)
+		args = append(args, typeID, "%"+likeEscape(q)+"%")
+	}
+	return "WHERE " + strings.Join(where, " AND "), args, nil
+}
+
 // List GET /api/registry-types/{id}/entries
 func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
@@ -65,42 +104,11 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 		pageSize = 20
 	}
 
-	where := []string{"e.registry_type_id = ?"}
-	args := []any{typeID}
-	if from := r.URL.Query().Get("from"); from != "" {
-		where = append(where, "e.created_at >= ?")
-		args = append(args, from)
-	}
-	if to := r.URL.Query().Get("to"); to != "" {
-		where = append(where, "e.created_at <= ?")
-		args = append(args, to+" 23:59:59")
-	}
-	// 按创建者筛选：created_by={user_id}
-	if createdBy := r.URL.Query().Get("created_by"); createdBy != "" {
-		uid, err := strconv.ParseInt(createdBy, 10, 64)
-		if err != nil || uid < 1 {
-			Error(w, http.StatusBadRequest, "无效的创建者筛选")
-			return
-		}
-		where = append(where, "e.created_by = ?")
-		args = append(args, uid)
-	}
-	// 按字段筛选：f_{field_id}=value，多选按 token 匹配
-	if _, err := h.addFieldFilters(r, typeID, &where, &args); err != nil {
+	whereSQL, args, err := h.entryFilterQuery(r, typeID)
+	if err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// 关键字：对本类型文本类字段做 LIKE
-	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
-		where = append(where, `e.id IN (
-			SELECT DISTINCT v.entry_id FROM entry_values v
-			JOIN fields f ON f.id = v.field_id
-			WHERE f.registry_type_id = ? AND f.enabled = 1
-			  AND f.field_type IN ('text', 'textarea', 'url', 'email')
-			  AND v.value LIKE ? ESCAPE '\')`)
-		args = append(args, typeID, "%"+likeEscape(q)+"%")
-	}
-	whereSQL := "WHERE " + strings.Join(where, " AND ")
 
 	var total int
 	if err := h.handle.QueryRow(

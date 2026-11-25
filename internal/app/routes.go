@@ -82,6 +82,10 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("GET /api/entries/{id}", http.HandlerFunc(entriesH.Get))
 	authed.Handle("PUT /api/entries/{id}", http.HandlerFunc(entriesH.Update))
 	authed.Handle("DELETE /api/entries/{id}", http.HandlerFunc(entriesH.Delete))
+	// 导出 Excel / 批量删除（登录即可；批量删除服务端按记录归属校验）
+	exportH := api.NewExport(entriesH)
+	authed.HandleFunc("POST /api/registry-types/{id}/entries/export", exportH.Handler)
+	authed.HandleFunc("POST /api/registry-types/{id}/entries/batch-delete", exportH.BatchDelete)
 	// 人员选择器数据源（user 类型字段用，登录即可）
 	authed.HandleFunc("GET /api/users/options", entriesH.UserOptions)
 
