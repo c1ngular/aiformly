@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { MessagePlugin, DialogPlugin } from 'tdesign-vue-next'
+import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
 
@@ -51,50 +51,69 @@ const creating = ref(false)
 const createForm = reactive({
   username: '',
   password: '',
+  confirm_password: '',
   display_name: '',
   email: '',
   phone: '',
   role: 'normal',
 })
-// 创建成功后一次性展示的初始密码
-const initialPassword = ref('')
-const initialUsername = ref('')
+
+// 校验正则：email/phone 允许为空，填了必须合法
+const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
+const PHONE_RE = /^1\d{10}$/
+// 用户名：中文/字母/数字/_-.
+const USERNAME_RE = /^[\u4e00-\u9fa5A-Za-z0-9._-]+$/
+
+const createFormRef = ref(null)
+const createRules = {
+  username: [
+    { required: true, message: '请输入用户名', trigger: 'blur' },
+    { pattern: USERNAME_RE, message: '仅支持中文/字母/数字/_-.', trigger: 'blur' },
+  ],
+  password: [
+    { required: true, message: '请输入密码', trigger: 'blur' },
+    { validator: (v) => !v || v.length >= 6, message: '密码长度至少 6 位', trigger: 'blur' },
+  ],
+  confirm_password: [
+    { required: true, message: '请再次输入密码', trigger: 'blur' },
+    {
+      validator: (v) => v === createForm.password,
+      message: '两次输入的密码不一致',
+      trigger: 'blur',
+    },
+  ],
+  display_name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
+  phone: [
+    { required: true, message: '请输入手机号', trigger: 'blur' },
+    { pattern: PHONE_RE, message: '手机号格式不正确（1 开头的 11 位数字）', trigger: 'blur' },
+  ],
+  email: [
+    { validator: (v) => !v || EMAIL_RE.test(v), message: '邮箱格式不正确', trigger: 'blur' },
+  ],
+}
 
 function openCreate() {
   createForm.username = ''
   createForm.password = ''
+  createForm.confirm_password = ''
   createForm.display_name = ''
   createForm.email = ''
   createForm.phone = ''
   createForm.role = 'normal'
-  initialPassword.value = ''
   createVisible.value = true
 }
 
 async function submitCreate() {
-  if (!createForm.username.trim()) {
-    MessagePlugin.warning('请输入用户名')
-    return
-  }
-  if (createForm.password && createForm.password.length < 6) {
-    MessagePlugin.warning('密码长度至少 6 位（留空则自动生成随机密码）')
-    return
-  }
+  // 提交前统一走表单校验
+  if ((await createFormRef.value.validate()) !== true) return
   creating.value = true
   try {
-    const res = await api.post('/api/users', { ...createForm })
-    initialUsername.value = createForm.username
-    initialPassword.value = res.initial_password || createForm.password
+    await api.post('/api/users', {
+      ...createForm,
+      confirm_password: undefined,
+    })
     createVisible.value = false
-    if (initialPassword.value) {
-      DialogPlugin.alert({
-        header: '创建成功',
-        body: `用户 ${initialUsername.value} 的初始密码为：${initialPassword.value}。请立即告知用户并提醒其登录后修改密码，此密码仅展示一次。`,
-        confirmBtn: '知道了',
-      })
-    } else {
-      MessagePlugin.success('创建成功')
-    }
+    MessagePlugin.success('创建成功')
     loadUsers()
   } catch (err) {
     MessagePlugin.error(err.message)
@@ -117,6 +136,18 @@ const editForm = reactive({
   is_builtin: false,
 })
 
+const editFormRef = ref(null)
+const editRules = {
+  display_name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
+  phone: [
+    { required: true, message: '请输入手机号', trigger: 'blur' },
+    { pattern: PHONE_RE, message: '手机号格式不正确（1 开头的 11 位数字）', trigger: 'blur' },
+  ],
+  email: [
+    { validator: (v) => !v || EMAIL_RE.test(v), message: '邮箱格式不正确', trigger: 'blur' },
+  ],
+}
+
 function openEdit(row) {
   editForm.id = row.id
   editForm.username = row.username
@@ -130,6 +161,8 @@ function openEdit(row) {
 }
 
 async function submitEdit() {
+  // 提交前统一走表单校验
+  if ((await editFormRef.value.validate()) !== true) return
   editing.value = true
   try {
     await api.put(`/api/users/${editForm.id}`, {
@@ -151,21 +184,34 @@ async function submitEdit() {
 
 // ========== 重置密码 ==========
 const resetVisible = ref(false)
-const resetForm = reactive({ id: null, username: '', new_password: '' })
+const resetForm = reactive({ id: null, username: '', new_password: '', confirm_password: '' })
 const resetting = ref(false)
+const resetFormRef = ref(null)
+const resetRules = {
+  new_password: [
+    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { validator: (v) => !v || v.length >= 6, message: '密码长度至少 6 位', trigger: 'blur' },
+  ],
+  confirm_password: [
+    {
+      validator: (v) => v === resetForm.new_password,
+      message: '两次输入的密码不一致',
+      trigger: 'blur',
+    },
+  ],
+}
 
 function openReset(row) {
   resetForm.id = row.id
   resetForm.username = row.username
   resetForm.new_password = ''
+  resetForm.confirm_password = ''
   resetVisible.value = true
 }
 
 async function submitReset() {
-  if (resetForm.new_password.length < 6) {
-    MessagePlugin.warning('密码长度至少 6 位')
-    return
-  }
+  // 提交前统一走表单校验
+  if ((await resetFormRef.value.validate()) !== true) return
   resetting.value = true
   try {
     await api.put(`/api/users/${resetForm.id}/password`, {
@@ -199,29 +245,19 @@ async function toggleStatus(row) {
 }
 
 // ========== 删除 ==========
-function confirmDelete(row) {
-  const dialog = DialogPlugin.confirm({
-    header: '删除确认',
-    body: `确定删除用户「${row.username}」吗？删除后无法恢复。`,
-    confirmBtn: { content: '删除', theme: 'danger' },
-    cancelBtn: '取消',
-    onConfirm: async () => {
-      try {
-        await api.del(`/api/users/${row.id}`)
-        MessagePlugin.success('删除成功')
-        loadUsers()
-      } catch (err) {
-        MessagePlugin.error(err.message)
-      } finally {
-        dialog.destroy()
-      }
-    },
-  })
+async function deleteRow(row) {
+  try {
+    await api.del(`/api/users/${row.id}`)
+    MessagePlugin.success('删除成功')
+    loadUsers()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
 }
 
 // ========== 展示辅助 ==========
 const columns = [
-  { colKey: 'username', title: '用户名', width: 160 },
+  { colKey: 'username', title: '用户名', width: 180 },
   { colKey: 'display_name', title: '姓名', width: 140 },
   { colKey: 'email', title: '邮箱', minWidth: 180 },
   { colKey: 'phone', title: '手机号', width: 130 },
@@ -267,12 +303,19 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
       :loading="loading"
       hover-shadow
     >
+      <!-- 用户名列：用户名文本 + 内置标识 -->
+      <template #username="{ row }">
+        <t-space size="small" align="center">
+          <span>{{ row.username }}</span>
+          <t-tag v-if="row.is_builtin" size="small" theme="primary" variant="outline">
+            内置
+          </t-tag>
+        </t-space>
+      </template>
+      <!-- 角色列：仅展示角色 -->
       <template #role="{ row }">
         <t-tag :theme="roleTheme(row.role)" variant="light">
           {{ roleText(row.role) }}
-        </t-tag>
-        <t-tag v-if="row.is_builtin" theme="primary" variant="outline">
-          内置
         </t-tag>
       </template>
       <template #status="{ row }">
@@ -287,20 +330,29 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
         <t-space size="small">
           <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
           <t-link theme="warning" @click="openReset(row)">重置密码</t-link>
-          <t-link
+          <!-- 停用/启用走 popconfirm 二次确认 -->
+          <t-popconfirm
             v-if="!row.is_builtin"
-            :theme="row.status === 'active' ? 'danger' : 'success'"
-            @click="toggleStatus(row)"
+            theme="danger"
+            :content="row.status === 'active'
+              ? `确定停用「${row.username}」吗？停用后该用户将无法登录。`
+              : `确定启用「${row.username}」吗？`"
+            @confirm="toggleStatus(row)"
           >
-            {{ row.status === 'active' ? '停用' : '启用' }}
-          </t-link>
-          <t-link
+            <t-link :theme="row.status === 'active' ? 'danger' : 'success'">
+              {{ row.status === 'active' ? '停用' : '启用' }}
+            </t-link>
+          </t-popconfirm>
+          <!-- 删除走 popconfirm 二次确认 -->
+          <t-popconfirm
             v-if="!row.is_builtin && row.id !== myId"
             theme="danger"
-            @click="confirmDelete(row)"
+            :content="`确定删除「${row.username}」吗？`"
+            :confirm-btn="{ content: '删除', theme: 'danger' }"
+            @confirm="deleteRow(row)"
           >
-            删除
-          </t-link>
+            <t-link theme="danger">删除</t-link>
+          </t-popconfirm>
         </t-space>
       </template>
     </t-table>
@@ -314,31 +366,44 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
       :confirm-btn="{ content: '创建', theme: 'primary', loading: creating }"
       @confirm="submitCreate"
     >
-      <t-form label-width="90px" @submit.prevent>
-        <t-form-item label="用户名" required-mark>
+      <t-form
+        ref="createFormRef"
+        :data="createForm"
+        :rules="createRules"
+        label-width="90px"
+        @submit.prevent
+      >
+        <t-form-item label="用户名" name="username" required-mark>
           <t-input v-model="createForm.username" placeholder="中文/字母/数字/_-." />
         </t-form-item>
-        <t-form-item label="密码">
+        <t-form-item label="密码" name="password" required-mark>
           <t-input
             v-model="createForm.password"
             type="password"
-            placeholder="留空自动生成随机密码"
+            placeholder="至少 6 位"
           />
         </t-form-item>
-        <t-form-item label="角色">
+        <t-form-item label="确认密码" name="confirm_password" required-mark>
+          <t-input
+            v-model="createForm.confirm_password"
+            type="password"
+            placeholder="再次输入密码"
+          />
+        </t-form-item>
+        <t-form-item label="角色" name="role" required-mark>
           <t-select v-model="createForm.role">
             <t-option value="normal" label="普通用户" />
             <t-option value="admin" label="管理员" />
           </t-select>
         </t-form-item>
-        <t-form-item label="姓名">
+        <t-form-item label="姓名" name="display_name" required-mark>
           <t-input v-model="createForm.display_name" />
         </t-form-item>
-        <t-form-item label="邮箱">
-          <t-input v-model="createForm.email" />
+        <t-form-item label="邮箱" name="email">
+          <t-input v-model="createForm.email" placeholder="选填" />
         </t-form-item>
-        <t-form-item label="手机号">
-          <t-input v-model="createForm.phone" />
+        <t-form-item label="手机号" name="phone" required-mark>
+          <t-input v-model="createForm.phone" placeholder="1 开头的 11 位数字" />
         </t-form-item>
       </t-form>
     </t-dialog>
@@ -352,27 +417,33 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
       :confirm-btn="{ content: '保存', theme: 'primary', loading: editing }"
       @confirm="submitEdit"
     >
-      <t-form label-width="90px" @submit.prevent>
-        <t-form-item label="角色">
+      <t-form
+        ref="editFormRef"
+        :data="editForm"
+        :rules="editRules"
+        label-width="90px"
+        @submit.prevent
+      >
+        <t-form-item label="角色" name="role" required-mark>
           <t-select v-model="editForm.role" :disabled="editForm.is_builtin">
             <t-option value="normal" label="普通用户" />
             <t-option value="admin" label="管理员" />
           </t-select>
         </t-form-item>
-        <t-form-item label="状态">
+        <t-form-item label="状态" name="status" required-mark>
           <t-select v-model="editForm.status" :disabled="editForm.is_builtin">
             <t-option value="active" label="启用" />
             <t-option value="disabled" label="停用" />
           </t-select>
         </t-form-item>
-        <t-form-item label="姓名">
+        <t-form-item label="姓名" name="display_name" required-mark>
           <t-input v-model="editForm.display_name" />
         </t-form-item>
-        <t-form-item label="邮箱">
-          <t-input v-model="editForm.email" />
+        <t-form-item label="邮箱" name="email">
+          <t-input v-model="editForm.email" placeholder="选填" />
         </t-form-item>
-        <t-form-item label="手机号">
-          <t-input v-model="editForm.phone" />
+        <t-form-item label="手机号" name="phone" required-mark>
+          <t-input v-model="editForm.phone" placeholder="1 开头的 11 位数字" />
         </t-form-item>
       </t-form>
     </t-dialog>
@@ -383,15 +454,28 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
       :header="`重置密码：${resetForm.username}`"
       mode="modal"
       width="420px"
-      :confirm-btn="{ content: '重置', theme: 'warning', loading: resetting }"
+      :confirm-btn="{ content: '保存', theme: 'primary', loading: resetting }"
       @confirm="submitReset"
     >
-      <t-form label-width="90px" @submit.prevent>
-        <t-form-item label="新密码" required-mark>
+      <t-form
+        ref="resetFormRef"
+        :data="resetForm"
+        :rules="resetRules"
+        label-width="90px"
+        @submit.prevent
+      >
+        <t-form-item label="新密码" name="new_password" required-mark>
           <t-input
             v-model="resetForm.new_password"
             type="password"
             placeholder="至少 6 位，重置后该用户将被强制下线"
+          />
+        </t-form-item>
+        <t-form-item label="确认密码" name="confirm_password" required-mark>
+          <t-input
+            v-model="resetForm.confirm_password"
+            type="password"
+            placeholder="再次输入新密码"
           />
         </t-form-item>
       </t-form>

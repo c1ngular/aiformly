@@ -31,7 +31,10 @@
             <t-link theme="primary" hover="color" @click="openSetEdit(row)">编辑</t-link>
             <t-popconfirm
               theme="danger"
-              :content="row.in_use ? '该选项集被字段引用，删除将被拒绝' : '确定删除该选项集？'"
+              :content="row.in_use
+                ? `确定删除「${row.name}」吗？该选项集被字段引用，删除将被拒绝。`
+                : `确定删除「${row.name}」吗？`"
+              :confirm-btn="{ content: '删除', theme: 'danger' }"
               @confirm="deleteSet(row)"
             >
               <t-link theme="danger" hover="color">删除</t-link>
@@ -51,11 +54,11 @@
       size="420px"
       :footer="true"
     >
-      <t-form ref="setFormRef" :data="setForm" :rules="setFormRules" label-width="88px">
-        <t-form-item label="标识" name="code">
+      <t-form ref="setFormRef" :data="setForm" :rules="setFormRules" label-width="90px">
+        <t-form-item label="标识" name="code" required-mark>
           <t-input v-model="setForm.code" :disabled="!!editingSetId" placeholder="如 shift、dept" />
         </t-form-item>
-        <t-form-item label="名称" name="name">
+        <t-form-item label="名称" name="name" required-mark>
           <t-input v-model="setForm.name" placeholder="如 班次、部门" />
         </t-form-item>
         <t-form-item label="结构" name="kind">
@@ -71,7 +74,10 @@
       <template #footer>
         <t-space>
           <t-button variant="outline" @click="setDrawerVisible = false">取消</t-button>
-          <t-button theme="primary" :loading="saving" @click="saveSet">保存</t-button>
+          <!-- 新建用「创建」，编辑用「保存」 -->
+          <t-button theme="primary" :loading="saving" @click="saveSet">
+            {{ editingSetId ? '保存' : '创建' }}
+          </t-button>
         </t-space>
       </template>
     </t-drawer>
@@ -84,21 +90,21 @@
       :footer="false"
     >
       <div class="option-add-form">
-        <t-form layout="inline" label-width="56px">
-          <t-form-item v-if="activeSet?.kind === 'tree'" label="父选项">
+        <t-form ref="addFormRef" :data="addForm" :rules="addFormRules" layout="inline" label-width="90px">
+          <t-form-item v-if="activeSet?.kind === 'tree'" label="父选项" name="parent_id">
             <t-select
               v-model="addForm.parent_id"
               clearable
               :options="parentChoices"
               placeholder="留空为根节点"
-              style="width: 160px"
+              style="width: 150px"
             />
           </t-form-item>
-          <t-form-item label="名称">
-            <t-input v-model="addForm.label" placeholder="展示名" style="width: 150px" />
+          <t-form-item label="名称" name="label" required-mark>
+            <t-input v-model="addForm.label" placeholder="展示名" style="width: 140px" />
           </t-form-item>
-          <t-form-item label="值">
-            <t-input v-model="addForm.value" placeholder="存储值，不可含逗号" style="width: 150px" />
+          <t-form-item label="值" name="value" required-mark>
+            <t-input v-model="addForm.value" placeholder="存储值，不可含逗号" style="width: 140px" />
           </t-form-item>
           <t-form-item>
             <t-button theme="primary" :loading="adding" @click="addOptions">添加</t-button>
@@ -127,7 +133,8 @@
               <t-link theme="primary" hover="color" size="small" @click="openOptionEdit(item)">编辑</t-link>
               <t-popconfirm
                 theme="danger"
-                content="删除后引用它的登记数据将失效，建议改用停用"
+                :content="`确定删除「${item.label}」吗？删除后引用它的登记数据将失效，建议改用停用。`"
+                :confirm-btn="{ content: '删除', theme: 'danger' }"
                 @confirm="deleteOption(item)"
               >
                 <t-link theme="danger" hover="color" size="small">删除</t-link>
@@ -148,14 +155,14 @@
       :confirm-btn="{ content: '保存', loading: saving }"
       @confirm="saveOption"
     >
-      <t-form label-width="72px">
-        <t-form-item label="值">
+      <t-form ref="optionEditRef" :data="optionEditForm" :rules="optionEditRules" label-width="90px">
+        <t-form-item label="值" name="value">
           <t-input :value="editingOption?.value" disabled tip="选项值创建后不可修改" />
         </t-form-item>
-        <t-form-item label="名称">
+        <t-form-item label="名称" name="label" required-mark>
           <t-input v-model="optionEditForm.label" />
         </t-form-item>
-        <t-form-item label="启用">
+        <t-form-item label="启用" name="enabled">
           <t-switch v-model="optionEditForm.enabled" />
         </t-form-item>
       </t-form>
@@ -200,7 +207,6 @@ const setFormRules = {
   ],
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
 }
-
 async function loadSets() {
   sets.value = await api.get('/api/option-sets')
 }
@@ -225,8 +231,8 @@ function openSetEdit(row) {
 }
 
 async function saveSet() {
-  const valid = await setFormRef.value?.validate?.()
-  if (valid !== true && typeof valid === 'object') return
+  // 提交前统一走表单校验
+  if ((await setFormRef.value.validate()) !== true) return
   saving.value = true
   try {
     if (editingSetId.value) {
@@ -268,10 +274,23 @@ const activeSet = ref(null)
 const options = ref([]) // 扁平原始列表
 const adding = ref(false)
 const addForm = reactive({ label: '', value: '', parent_id: null })
+const addFormRef = ref(null)
+// 添加选项行内表单校验：名称/值必填，值不可含逗号
+const addFormRules = {
+  label: [{ required: true, message: '请输入名称', trigger: 'blur' }],
+  value: [
+    { required: true, message: '请输入值', trigger: 'blur' },
+    { pattern: /^[^,，]*$/, message: '值不可包含逗号', trigger: 'blur' },
+  ],
+}
 
 const optionEditVisible = ref(false)
 const editingOption = ref(null)
 const optionEditForm = reactive({ label: '', enabled: false })
+const optionEditRef = ref(null)
+const optionEditRules = {
+  label: [{ required: true, message: '请输入名称', trigger: 'blur' }],
+}
 
 // 树形展开：按层级缩进的展示列表（depth 0 为根）
 const displayOptions = computed(() => {
@@ -331,10 +350,8 @@ function openOptions(row) {
 }
 
 async function addOptions() {
-  if (!addForm.label.trim() || !addForm.value.trim()) {
-    MessagePlugin.warning('请填写名称和值')
-    return
-  }
+  // 提交前统一走表单校验
+  if ((await addFormRef.value.validate()) !== true) return
   adding.value = true
   try {
     await api.post(`/api/option-sets/${activeSet.value.id}/options`, {
@@ -347,6 +364,7 @@ async function addOptions() {
       ],
     })
     Object.assign(addForm, { label: '', value: '', parent_id: null })
+    addFormRef.value?.clearValidate?.()
     await loadOptions()
     await loadSets() // 刷新选项数
   } catch (err) {
@@ -363,6 +381,8 @@ function openOptionEdit(item) {
 }
 
 async function saveOption() {
+  // 提交前统一走表单校验
+  if ((await optionEditRef.value.validate()) !== true) return
   saving.value = true
   try {
     await api.put(`/api/options/${editingOption.value.id}`, {

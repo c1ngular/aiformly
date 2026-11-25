@@ -77,14 +77,14 @@ function optionSetName(id) {
 
 // 表格列定义
 const columns = [
-  { colKey: 'sort_order', title: '排序', width: 80 },
+  { colKey: 'sort_order', title: '排序', width: 90 },
   { colKey: 'key', title: '字段标识', width: 180 },
   { colKey: 'name', title: '字段名称', minWidth: 140 },
   { colKey: 'field_type', title: '类型', width: 110 },
   { colKey: 'required', title: '必填', width: 80 },
   { colKey: 'option_set_id', title: '关联选项集', width: 140 },
   { colKey: 'enabled', title: '启用', width: 90 },
-  { colKey: 'op', title: '操作', width: 200 },
+  { colKey: 'op', title: '操作', width: 130 },
 ]
 
 // 是否允许上移/下移（基于完整字段列表的顺序）
@@ -197,10 +197,21 @@ const form = reactive({
 })
 
 // 动态校验规则：需要选项集的类型必须关联选项集
+// 字段标识：字母开头，仅字母/数字/_，最长 64（与服务端一致）
+const FIELD_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
+
 const formRules = computed(() => {
   const rules = {
     name: [{ required: true, message: '请输入字段名称', trigger: 'blur' }],
-    key: [{ required: true, message: '请输入字段标识', trigger: 'blur' }],
+    key: [
+      { required: true, message: '请输入字段标识', trigger: 'blur' },
+      {
+        pattern: FIELD_KEY_RE,
+        message: '字母开头，仅字母/数字/_，最长 64 位',
+        trigger: 'blur',
+      },
+    ],
+    field_type: [{ required: true, message: '请选择类型', trigger: 'change' }],
   }
   if (needsOptionSet(form.field_type)) {
     rules.option_set_id = [{ required: true, message: '请选择关联选项集', trigger: 'change' }]
@@ -377,29 +388,41 @@ onMounted(async () => {
         <template #enabled="{ row }">
           <t-switch :value="row.enabled" @change="(val) => onEnabledChange(row, val)" />
         </template>
+        <template #sort_order="{ row }">
+          <!-- 上移/下移独立成列，与操作列分离 -->
+          <t-space size="2">
+            <t-button
+              variant="text"
+              shape="square"
+              size="small"
+              :disabled="!canMove(row, 'up')"
+              @click="moveField(row, 'up')"
+            >
+              <template #icon>
+                <ArrowUpIcon />
+              </template>
+            </t-button>
+            <t-button
+              variant="text"
+              shape="square"
+              size="small"
+              :disabled="!canMove(row, 'down')"
+              @click="moveField(row, 'down')"
+            >
+              <template #icon>
+                <ArrowDownIcon />
+              </template>
+            </t-button>
+          </t-space>
+        </template>
         <template #op="{ row }">
-          <t-button
-            variant="text"
-            shape="square"
-            :disabled="!canMove(row, 'up')"
-            @click="moveField(row, 'up')"
-          >
-            <template #icon>
-              <ArrowUpIcon />
-            </template>
-          </t-button>
-          <t-button
-            variant="text"
-            shape="square"
-            :disabled="!canMove(row, 'down')"
-            @click="moveField(row, 'down')"
-          >
-            <template #icon>
-              <ArrowDownIcon />
-            </template>
-          </t-button>
           <t-button variant="text" theme="primary" @click="openEdit(row)">编辑</t-button>
-          <t-popconfirm content="确认删除该字段？" theme="danger" @confirm="onDelete(row)">
+          <t-popconfirm
+            theme="danger"
+            :content="`确定删除「${row.name}」吗？`"
+            :confirm-btn="{ content: '删除', theme: 'danger' }"
+            @confirm="onDelete(row)"
+          >
             <t-button variant="text" theme="danger">删除</t-button>
           </t-popconfirm>
         </template>
@@ -413,14 +436,14 @@ onMounted(async () => {
       size="480px"
       :close-btn="true"
     >
-      <t-form ref="formRef" :data="form" :rules="formRules" label-align="top">
-        <t-form-item label="字段名称" name="name">
+      <t-form ref="formRef" :data="form" :rules="formRules" label-width="90px">
+        <t-form-item label="字段名称" name="name" required-mark>
           <t-input v-model="form.name" clearable placeholder="如 值班人员" />
         </t-form-item>
-        <t-form-item label="字段标识" name="key">
-          <t-input v-model="form.key" clearable placeholder="如 duty_person" />
+        <t-form-item label="字段标识" name="key" required-mark>
+          <t-input v-model="form.key" clearable placeholder="字母开头，如 duty_person" />
         </t-form-item>
-        <t-form-item label="类型" name="field_type">
+        <t-form-item label="类型" name="field_type" required-mark>
           <t-select
             v-model="form.field_type"
             :options="fieldTypeOptions"
@@ -430,7 +453,12 @@ onMounted(async () => {
         <t-form-item label="必填" name="required">
           <t-switch v-model="form.required" />
         </t-form-item>
-        <t-form-item v-if="showOptionSet" label="关联选项集" name="option_set_id">
+        <t-form-item
+          v-if="showOptionSet"
+          label="关联选项集"
+          name="option_set_id"
+          :required-mark="true"
+        >
           <t-select
             v-model="form.option_set_id"
             clearable
@@ -463,7 +491,10 @@ onMounted(async () => {
       <template #footer>
         <t-space>
           <t-button variant="outline" @click="drawerVisible = false">取消</t-button>
-          <t-button theme="primary" :loading="saving" @click="onSave">保存</t-button>
+          <!-- 新建用「创建」，编辑用「保存」 -->
+          <t-button theme="primary" :loading="saving" @click="onSave">
+            {{ editingId === null ? '创建' : '保存' }}
+          </t-button>
         </t-space>
       </template>
     </t-drawer>

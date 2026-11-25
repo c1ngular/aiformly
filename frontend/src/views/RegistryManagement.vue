@@ -37,7 +37,12 @@
         <template #op="{ row }">
           <t-space size="small">
             <t-link theme="primary" hover="color" @click="openEdit(row)">编辑</t-link>
-            <t-popconfirm theme="danger" content="确定删除该登记记录？" @confirm="deleteEntry(row)">
+            <t-popconfirm
+              theme="danger"
+              :content="`确定删除「${row.id}」吗？`"
+              :confirm-btn="{ content: '删除', theme: 'danger' }"
+              @confirm="deleteEntry(row)"
+            >
               <t-link theme="danger" hover="color">删除</t-link>
             </t-popconfirm>
           </t-space>
@@ -55,11 +60,13 @@
       size="620px"
       :footer="true"
     >
-      <t-form ref="formRef" label-width="120px">
+      <t-form ref="formRef" :data="formModel" :rules="formRules" label-width="90px">
         <t-form-item
           v-for="f in fields"
           :key="f.id"
-          :label="f.name + (f.required ? ' *' : '')"
+          :label="f.name"
+          :name="String(f.id)"
+          :required-mark="f.required"
         >
           <!-- 文本类 -->
           <t-input
@@ -176,7 +183,10 @@
       <template #footer>
         <t-space>
           <t-button variant="outline" @click="drawerVisible = false">取消</t-button>
-          <t-button theme="primary" :loading="saving" @click="save">保存</t-button>
+          <!-- 新建用「创建」，编辑用「保存」 -->
+          <t-button theme="primary" :loading="saving" @click="save">
+            {{ editingId ? '保存' : '创建' }}
+          </t-button>
         </t-space>
       </template>
     </t-drawer>
@@ -402,6 +412,40 @@ const saving = ref(false)
 const formRef = ref(null)
 const formModel = reactive({}) // fieldId -> 表单值（类型各异：string/array/number）
 
+// 值是否非空（数组取长度，数字 0 视为有效值）
+function hasValue(v) {
+  if (Array.isArray(v)) return v.length > 0
+  return v !== null && v !== undefined && String(v).trim() !== ''
+}
+
+const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
+
+// 动态校验规则：必填字段按字段定义生成；email 类型字段允许为空但填了必须合法
+const formRules = computed(() => {
+  const rules = {}
+  for (const f of fields.value) {
+    const list = []
+    if (f.required) {
+      list.push({
+        validator: hasValue,
+        message: `请填写${f.name}`,
+        trigger: ['text', 'textarea', 'url', 'email', 'number'].includes(f.field_type)
+          ? 'blur'
+          : 'change',
+      })
+    }
+    if (f.field_type === 'email') {
+      list.push({
+        validator: (v) => !hasValue(v) || EMAIL_RE.test(v),
+        message: '邮箱格式不正确',
+        trigger: 'blur',
+      })
+    }
+    if (list.length) rules[String(f.id)] = list
+  }
+  return rules
+})
+
 const editors = reactive({}) // fieldId -> editor 实例（富文本销毁用）
 const toolbarConfig = { excludeKeys: ['group-video'] }
 const editorBase = {
@@ -551,6 +595,8 @@ function serializeForm() {
 }
 
 async function save() {
+  // 提交前统一走表单校验（含动态必填字段）
+  if ((await formRef.value.validate()) !== true) return
   saving.value = true
   try {
     const values = serializeForm()

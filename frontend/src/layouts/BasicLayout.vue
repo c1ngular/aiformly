@@ -12,8 +12,11 @@ import {
   DashboardIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  MoonIcon,
+  SunnyIcon,
 } from 'tdesign-icons-vue-next'
 import api from '../api/client'
+import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
 const router = useRouter()
@@ -34,6 +37,13 @@ const userRole = computed(() => (isAdmin.value ? '管理员' : '普通用户'))
 
 const profileVisible = ref(false)
 const activeMenu = computed(() => route.path)
+
+// ========== 深色/浅色模式 ==========
+const isDark = ref(getTheme() === 'dark')
+function onToggleTheme(value) {
+  isDark.value = value
+  setTheme(value ? 'dark' : 'light')
+}
 
 // 启动时从服务端刷新用户信息（兼容旧版本 localStorage 缓存缺少 role 字段的情况）
 onMounted(async () => {
@@ -84,12 +94,48 @@ function onDropdownClick(data) {
 const profileForm = reactive({ display_name: '', email: '', phone: '' })
 const pwdForm = reactive({ old_password: '', new_password: '', confirm_password: '' })
 const profileSaving = ref(false)
+const profileFormRef = ref(null)
+const pwdFormRef = ref(null)
+
+// email/phone 允许为空，填了必须合法
+const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
+const PHONE_RE = /^1\d{10}$/
+
+const profileRules = {
+  display_name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
+  phone: [
+    { required: true, message: '请输入手机号', trigger: 'blur' },
+    { pattern: PHONE_RE, message: '手机号格式不正确（1 开头的 11 位数字）', trigger: 'blur' },
+  ],
+  email: [
+    { validator: (v) => !v || EMAIL_RE.test(v), message: '邮箱格式不正确', trigger: 'blur' },
+  ],
+}
+
+const pwdRules = {
+  old_password: [{ required: true, message: '请输入旧密码', trigger: 'blur' }],
+  new_password: [
+    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { validator: (v) => !v || v.length >= 6, message: '新密码长度至少 6 位', trigger: 'blur' },
+  ],
+  confirm_password: [
+    { required: true, message: '请再次输入新密码', trigger: 'blur' },
+    {
+      // 确认密码需与新密码一致
+      validator: (v) => !v || v === pwdForm.new_password,
+      message: '两次输入的新密码不一致',
+      trigger: 'blur',
+    },
+  ],
+}
 
 async function openProfile() {
   profileVisible.value = true
   pwdForm.old_password = ''
   pwdForm.new_password = ''
   pwdForm.confirm_password = ''
+  profileFormRef.value?.clearValidate?.()
+  pwdFormRef.value?.clearValidate?.()
   try {
     const me = await api.get('/api/auth/me')
     profileForm.display_name = me.display_name || ''
@@ -101,6 +147,8 @@ async function openProfile() {
 }
 
 async function saveProfile() {
+  // 提交前统一走表单校验
+  if ((await profileFormRef.value.validate()) !== true) return
   profileSaving.value = true
   try {
     await api.put('/api/me', {
@@ -121,14 +169,8 @@ async function saveProfile() {
 }
 
 async function changePassword() {
-  if (pwdForm.new_password.length < 6) {
-    MessagePlugin.warning('新密码长度至少 6 位')
-    return
-  }
-  if (pwdForm.new_password !== pwdForm.confirm_password) {
-    MessagePlugin.warning('两次输入的新密码不一致')
-    return
-  }
+  // 提交前统一走表单校验（含确认密码一致性）
+  if ((await pwdFormRef.value.validate()) !== true) return
   profileSaving.value = true
   try {
     await api.put('/api/me/password', {
@@ -162,25 +204,39 @@ async function changePassword() {
           </div>
         </template>
         <template #operations>
-          <div class="user-info">
-            <t-dropdown
-              :options="[
-                { content: '修改个人信息', value: 'profile' },
-                { content: '退出登录', value: 'logout' },
-              ]"
-              trigger="click"
-              @click="onDropdownClick"
-            >
-              <t-avatar size="32px">
-                <template #icon>
-                  <UserIcon />
-                </template>
-              </t-avatar>
-            </t-dropdown>
-            <div class="user-meta">
-              <span class="user-name">{{ userName }}</span>
-              <span class="user-role">{{ userRole }}</span>
+          <div class="header-operations">
+            <div class="user-info">
+              <t-dropdown
+                :options="[
+                  { content: '修改个人信息', value: 'profile' },
+                  { content: '退出登录', value: 'logout' },
+                ]"
+                trigger="click"
+                @click="onDropdownClick"
+              >
+                <t-avatar size="32px">
+                  <template #icon>
+                    <UserIcon />
+                  </template>
+                </t-avatar>
+              </t-dropdown>
+              <div class="user-meta">
+                <span class="user-name">{{ userName }}</span>
+                <span class="user-role">{{ userRole }}</span>
+              </div>
             </div>
+            <t-switch
+              class="theme-switch"
+              :value="isDark"
+              size="large"
+              :label="['深色', '浅色']"
+              @change="onToggleTheme"
+            >
+              <template #icon>
+                <MoonIcon v-if="!isDark" />
+                <SunnyIcon v-else />
+              </template>
+            </t-switch>
           </div>
         </template>
       </t-head-menu>
@@ -192,15 +248,21 @@ async function changePassword() {
       :footer="false"
       width="480px"
     >
-      <t-form label-width="80px" @submit.prevent>
-        <t-form-item label="姓名">
+      <t-form
+        ref="profileFormRef"
+        :data="profileForm"
+        :rules="profileRules"
+        label-width="90px"
+        @submit.prevent
+      >
+        <t-form-item label="姓名" name="display_name" required-mark>
           <t-input v-model="profileForm.display_name" placeholder="显示姓名" />
         </t-form-item>
-        <t-form-item label="邮箱">
-          <t-input v-model="profileForm.email" placeholder="邮箱" />
+        <t-form-item label="邮箱" name="email">
+          <t-input v-model="profileForm.email" placeholder="选填" />
         </t-form-item>
-        <t-form-item label="手机号">
-          <t-input v-model="profileForm.phone" placeholder="手机号" />
+        <t-form-item label="手机号" name="phone" required-mark>
+          <t-input v-model="profileForm.phone" placeholder="1 开头的 11 位数字" />
         </t-form-item>
         <t-form-item label-width="0">
           <t-button theme="primary" :loading="profileSaving" @click="saveProfile">
@@ -209,14 +271,20 @@ async function changePassword() {
         </t-form-item>
       </t-form>
       <t-divider>修改密码</t-divider>
-      <t-form label-width="80px" @submit.prevent>
-        <t-form-item label="旧密码">
+      <t-form
+        ref="pwdFormRef"
+        :data="pwdForm"
+        :rules="pwdRules"
+        label-width="90px"
+        @submit.prevent
+      >
+        <t-form-item label="旧密码" name="old_password" required-mark>
           <t-input v-model="pwdForm.old_password" type="password" placeholder="当前密码" />
         </t-form-item>
-        <t-form-item label="新密码">
+        <t-form-item label="新密码" name="new_password" required-mark>
           <t-input v-model="pwdForm.new_password" type="password" placeholder="至少 6 位" />
         </t-form-item>
-        <t-form-item label="确认密码">
+        <t-form-item label="确认密码" name="confirm_password" required-mark>
           <t-input v-model="pwdForm.confirm_password" type="password" placeholder="再次输入新密码" />
         </t-form-item>
         <t-form-item label-width="0">
@@ -297,6 +365,16 @@ async function changePassword() {
   font-size: var(--td-font-size-headline-medium);
   font-weight: 600;
   color: var(--td-brand-color);
+}
+
+.header-operations {
+  display: flex;
+  align-items: center;
+  gap: var(--td-comp-margin-l);
+}
+
+.theme-switch {
+  --td-switch-checked-color: var(--td-warning-color-6);
 }
 
 .user-info {

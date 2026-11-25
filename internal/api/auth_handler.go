@@ -185,6 +185,15 @@ func (a *Auth) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 姓名必填、手机号格式校验（与用户管理表单规则一致；邮箱选填）
+	if strings.TrimSpace(body.DisplayName) == "" {
+		Error(w, http.StatusBadRequest, "请填写姓名")
+		return
+	}
+	if !phoneRE.MatchString(body.Phone) {
+		Error(w, http.StatusBadRequest, "手机号格式不正确（1 开头的 11 位数字）")
+		return
+	}
 	if _, err := a.handle.Exec(`
 		UPDATE users SET display_name = ?, email = ?, phone = ?,
 		                 updated_at = datetime('now')

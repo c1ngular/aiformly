@@ -4,12 +4,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
 )
+
+// 字段标识：字母开头，仅字母/数字/_，最长 64
+var fieldKeyRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
 
 // Fields 字段管理接口。
 type Fields struct {
@@ -92,8 +96,12 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(body.Key) == "" || strings.TrimSpace(body.Name) == "" {
-		Error(w, http.StatusBadRequest, "字段 key 和名称不能为空")
+	if strings.TrimSpace(body.Name) == "" {
+		Error(w, http.StatusBadRequest, "字段名称不能为空")
+		return
+	}
+	if !fieldKeyRE.MatchString(body.Key) {
+		Error(w, http.StatusBadRequest, "字段标识只能以字母开头，包含字母、数字、_，最长 64 位")
 		return
 	}
 	def, ok := fields.Get(body.FieldType)
@@ -184,8 +192,12 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(body.Key) == "" || strings.TrimSpace(body.Name) == "" {
-		Error(w, http.StatusBadRequest, "字段 key 和名称不能为空")
+	if strings.TrimSpace(body.Name) == "" {
+		Error(w, http.StatusBadRequest, "字段名称不能为空")
+		return
+	}
+	if !fieldKeyRE.MatchString(body.Key) {
+		Error(w, http.StatusBadRequest, "字段标识只能以字母开头，包含字母、数字、_，最长 64 位")
 		return
 	}
 	def, ok := fields.Get(body.FieldType)

@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -10,6 +11,9 @@ import (
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
 )
+
+// 手机号：1 开头的 11 位数字
+var phoneRE = regexp.MustCompile(`^1\d{10}$`)
 
 // Users 用户管理接口（仅管理员）。
 // 用户无法自助注册，全部由管理员创建；角色分 admin / normal 两级，
@@ -86,6 +90,15 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "用户名只能包含中文、字母、数字、_、-、.，长度 1-64")
 		return
 	}
+	body.DisplayName = strings.TrimSpace(body.DisplayName)
+	if body.DisplayName == "" {
+		Error(w, http.StatusBadRequest, "请填写姓名")
+		return
+	}
+	if !phoneRE.MatchString(body.Phone) {
+		Error(w, http.StatusBadRequest, "手机号格式不正确（1 开头的 11 位数字）")
+		return
+	}
 	if body.Role == "" {
 		body.Role = middleware.RoleNormal
 	}
@@ -99,23 +112,11 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	initialPassword := body.Password
-	generated := false
-	if initialPassword == "" {
-		pwd, err := auth.RandomPassword(12)
-		if err != nil {
-			Error(w, http.StatusInternalServerError, "生成随机密码失败")
-			return
-		}
-		initialPassword = pwd
-		generated = true
-	}
-	if len(initialPassword) < 6 {
+	if len(body.Password) < 6 {
 		Error(w, http.StatusBadRequest, "密码长度至少 6 位")
 		return
 	}
-
-	hash, err := auth.HashPassword(initialPassword, h.cfg.Security.PasswordHash)
+	hash, err := auth.HashPassword(body.Password, h.cfg.Security.PasswordHash)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "密码加密失败")
 		return
@@ -140,12 +141,7 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 		WriteAudit(h.handle, actor.ID, actor.Username, "user:create", "user",
 			strconvFormatInt(id), "role="+body.Role, clientIP(r), r.UserAgent())
 	}
-	// 初始密码仅此一次返回（随机生成或管理员指定），供创建者交付
-	resp := map[string]any{"id": id, "status": "ok"}
-	if generated {
-		resp["initial_password"] = initialPassword
-	}
-	JSON(w, http.StatusOK, resp)
+	JSON(w, http.StatusOK, map[string]any{"id": id, "status": "ok"})
 }
 
 // Update PUT /api/users/{id} —— 编辑用户资料/角色/状态（管理员）。
@@ -172,6 +168,15 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Role != middleware.RoleAdmin && body.Role != middleware.RoleNormal {
 		Error(w, http.StatusBadRequest, "角色只能是 admin 或 normal")
+		return
+	}
+	body.DisplayName = strings.TrimSpace(body.DisplayName)
+	if body.DisplayName == "" {
+		Error(w, http.StatusBadRequest, "请填写姓名")
+		return
+	}
+	if !phoneRE.MatchString(body.Phone) {
+		Error(w, http.StatusBadRequest, "手机号格式不正确（1 开头的 11 位数字）")
 		return
 	}
 
