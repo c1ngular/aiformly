@@ -121,6 +121,7 @@ if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
 fi
 
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -p $DEPLOY_PORT -i $SSH_KEY"
+SCP_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -P $DEPLOY_PORT -i $SSH_KEY"
 REMOTE="$DEPLOY_USER@$DEPLOY_HOST"
 
 # 供给值（server.yaml）
@@ -162,7 +163,7 @@ SUDOERS_CONTENT=$(cat <<'EOF'
 Cmnd_Alias DUTYMGR_DEPLOY_CMNDS = \
     /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
     /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \
-    /usr/bin/mv, /usr/sbin/firewall-cmd, /usr/bin/systemctl, \
+    /usr/bin/mv, /usr/bin/firewall-cmd, /usr/bin/systemctl, \
     /usr/sbin/visudo, /usr/sbin/sshd
 ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: DUTYMGR_DEPLOY_CMNDS
 EOF
@@ -418,13 +419,92 @@ REMOTE
     printf '%s' "$script"
 }
 
+# ==========================================
+# certs 子命令：推送/轮换证书
+# ==========================================
+
+build_certs_script() {
+    script=$(mktemp)
+    {
+        printf 'CERTS_DIR=%q\n' "$CERTS_DIR"
+        printf 'SVC_NAME=%q\n' "$SVC_NAME"
+        printf 'SVC_USER=%q\n' "$SVC_USER"
+        printf 'SVC_GROUP=%q\n' "$SVC_GROUP"
+        printf 'APP_DIR=%q\n' "$APP_DIR"
+        printf 'UPLOAD_DIR=%q\n' "$CERT_UPLOAD_DIR"
+        printf 'LOCAL_FP=%q\n' "$CERT_FP"
+        printf 'VERIFY_FLAG=%q\n' "$(sv_get deployment verify_https_after_install)"
+        cat <<'REMOTE'
+set -eu
+td=$UPLOAD_DIR
+trap 'rm -rf "$td"' EXIT
+
+echo "-- 归档旧证书 --"
+if [ -f "$CERTS_DIR/server.crt" ] || [ -f "$CERTS_DIR/server.key" ]; then
+    ts=$(date -u +%Y%m%dT%H%M%S)
+    sudo mkdir -p "$CERTS_DIR/archive/$ts"
+    for f in server.crt server.key; do
+        if [ -f "$CERTS_DIR/$f" ]; then
+            sudo mv "$CERTS_DIR/$f" "$CERTS_DIR/archive/$ts/$f"
+        fi
+    done
+    echo "  [set] 旧证书已归档到 $CERTS_DIR/archive/$ts"
+else
+    echo "  [ok] 无旧证书"
+fi
+
+echo "-- 安装新证书 --"
+sudo mv "$td/server.crt" "$td/server.key" "$CERTS_DIR/"
+sudo chown "$SVC_USER:$SVC_GROUP" "$CERTS_DIR/server.crt" "$CERTS_DIR/server.key"
+sudo chmod 600 "$CERTS_DIR/server.crt" "$CERTS_DIR/server.key"
+echo "  [set] $CERTS_DIR/server.crt / server.key (dutymgr 0600)"
+
+echo "-- 服务生效检查 --"
+if [ -x "$APP_DIR/current/dutymgr" ]; then
+    sudo systemctl restart "$SVC_NAME"
+    sleep 2
+    sudo systemctl is-active --quiet "$SVC_NAME" \
+        && echo "  [ok] $SVC_NAME 已重启并运行" \
+        || { echo "错误: $SVC_NAME 重启后未运行" >&2; exit 1; }
+else
+    echo "  [skip] 应用尚未部署（$APP_DIR/current 不存在），证书将在 app 部署后生效"
+    exit 0
+fi
+
+if [ "$VERIFY_FLAG" != "true" ]; then
+    echo "verify_https_after_install=false，跳过在线校验"
+    exit 0
+fi
+
+echo "-- 在线校验 --"
+health() {
+    curl -sk https://127.0.0.1/api/health 2>/dev/null \
+        || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null
+}
+echo "  health: $(health)"
+served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null \
+    | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+if [ -z "$served_fp" ]; then
+    echo "错误: 无法读取服务器在线证书" >&2; exit 1
+fi
+echo "  本地指纹: $LOCAL_FP"
+echo "  在线指纹: $served_fp"
+if [ "$served_fp" != "$LOCAL_FP" ]; then
+    echo "错误: 在线证书与推送证书指纹不一致" >&2; exit 1
+fi
+echo "  [ok] 在线证书与推送证书一致"
+REMOTE
+    } > "$script"
+    printf '%s' "$script"
+}
+
 case "$CMD" in
-    all|certs|app|rollback|status|verify) not_implemented "$CMD" ;;
+    all|app|rollback|status|verify) not_implemented "$CMD" ;;
     system)
         run_preflight
         script=$(build_system_script)
         if [ "$DRY_RUN" = 1 ]; then
-            echo "-- DRY-RUN: 以下为将在 $REMOTE 上执行的脚本 --"
+            echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
             cat "$script"
             rm -f "$script"
             exit 0
@@ -432,6 +512,32 @@ case "$CMD" in
         echo "== system（${REMOTE}）=="
         # -tt: 首次运行时允许 sudo 密码提示；白名单装好后全程免密
         ssh $SSH_OPTS -tt "$REMOTE" sh -s < "$script"
+        rm -f "$script"
+        ;;
+    certs)
+        run_preflight
+        # 本地门禁：证书存在且通过 cert-tool 校验（推送绝不签发）
+        if [ ! -f certs/https/server.crt ] || [ ! -f certs/https/server.key ]; then
+            echo "错误: 服务端证书/私钥缺失，请先执行: cert-tool https create && cert-tool https sign" >&2
+            exit 1
+        fi
+        echo "本地校验服务端证书（链/SAN/有效期/私钥匹配）..."
+        go run ./cmd/cert-tool https verify
+        CERT_FP=$(openssl x509 -in certs/https/server.crt -noout -fingerprint -sha256 | cut -d= -f2)
+        CERT_UPLOAD_DIR=""
+        script=$(build_certs_script)
+        if [ "$DRY_RUN" = 1 ]; then
+            echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
+            cat "$script"
+            rm -f "$script"
+            exit 0
+        fi
+        echo "== certs（${REMOTE}）=="
+        CERT_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
+        rm -f "$script"
+        script=$(build_certs_script)
+        scp $SCP_OPTS certs/https/server.crt certs/https/server.key "$REMOTE:$CERT_UPLOAD_DIR/"
+        ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
         rm -f "$script"
         ;;
 esac
