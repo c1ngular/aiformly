@@ -1,0 +1,130 @@
+# DutyMgr 舆情值班登记管理系统
+
+内部值班信息登记与管理系统：管理员定义登记类型与字段，值班人员按表单登记，支持统计概览、导出、审计与备份。单二进制部署，内置 HTTPS、静态资源与 SQLite，无外部依赖。
+
+## 技术栈
+
+- **后端**：Go 1.22+（stdlib `net/http` ServeMux，无 Web 框架）+ SQLite（modernc 纯 Go 驱动，CGO 免依赖）
+- **前端**：Vue 3 + TDesign Vue Next + Vite，构建产物经 `go:embed` 打进二进制
+- **认证**：session cookie（HttpOnly/SameSite=Strict/Secure）+ CSRF 双 cookie 校验 + argon2id 密码哈希
+- **任务编排**：[go-task](https://taskfile.dev)（`Taskfile.yml` 覆盖开发/测试/证书/构建/Docker/部署/维护全流程）
+
+## 目录结构
+
+```
+├── cmd/
+│   ├── dutymgr/            # 生产入口
+│   ├── dev/                # 本地开发入口（127.0.0.1:8443，TLS 关闭，/tmp 隔离目录）
+│   ├── cert-tool/          # CA/HTTPS 证书生成、签发、校验 CLI
+│   ├── ca-windows-client-installer/   # Windows CA 客户端安装器（内嵌 ca.crt）
+│   ├── ca-windows-client-uninstaller/ # Windows CA 客户端卸载器
+│   └── smoke/              # 冒烟检查（预留）
+├── internal/
+│   ├── api/                # HTTP handlers（用户/类型/字段/记录/统计/导出/审计/备份…）
+│   ├── app/                # 应用装配与路由注册
+│   ├── auth/               # argon2id、会话
+│   ├── bootstrap/          # 首次启动引导（空库自动创建管理员并打印初始密码）
+│   ├── certificate/        # 证书加载与 TLS
+│   ├── config/             # app.yaml / server.yaml / cert.yaml 加载
+│   ├── db/                 # SQLite 打开、迁移调度
+│   ├── fields/             # 字段类型系统（校验、取值）
+│   ├── middleware/         # 会话/CSRF/安全头
+│   └── windowsca/          # Windows 证书信任逻辑
+├── migrations/             # SQL 迁移（启动时自动执行）
+├── frontend/               # Vue 3 前端（views 按页面组织）
+├── config/                 # app.yaml（应用）、server.yaml（部署）、cert.yaml（证书）
+├── docker/                 # Docker 测试环境（compose/镜像/证书/verify.sh）
+├── scripts/                # build_release.sh / build_windows_clients.sh / deploy_ssh.sh
+├── docs/                   # 设计文档（部署/登记/字段/选项）
+└── installer/              # Windows 客户端构建产物（独立分发，不入发布包）
+```
+
+## 功能一览
+
+| 模块 | 管理员 | 普通用户 |
+|---|---|---|
+| 数据概览 | 全队统计（汇总/趋势/分布/最近动态） | 同左（团队全局视角） |
+| 登记管理 | 全部记录，可按创建者筛选 | 仅本人创建的记录（服务端强制，不可见不可改他人记录） |
+| 选项管理 / 类型 / 字段管理 | 增删改（有记录的类型删除受 409 保护） | — |
+| 用户管理 | 增删改、重置密码（手机号必填；删用户即失效其会话） | 修改自己密码/个人信息 |
+| 系统管理 | 审计日志、在线会话管理、备份/恢复、运行配置 | — |
+| 附件 | 上传/下载（按 id，登录即可下载） | 同左 |
+| 导出 | Excel 导出 + 批量删除（≤500，归属校验） | 仅本人记录 |
+
+安全要点：argon2id、CSRF 全覆盖（写请求需 `X-CSRF-Token`）、路径穿越拒绝、越权 403、配置文件无密钥泄漏。
+
+## 快速开始
+
+### 环境要求
+
+Go 1.22+、Node.js、go-task（`brew install go-task`）、可选 Docker。
+
+### 本地开发
+
+```sh
+task dev            # 并行起后端(127.0.0.1:8443) 与前端 Vite(5173)
+task test           # go test + 前端构建检查
+```
+
+首次启动若数据库为空会自动引导创建内置管理员 `系统`，初始密码打印在启动日志（`task docker:logs` 或进程 stdout），登录后请立即修改。
+
+### 证书（生产 HTTPS）
+
+```sh
+task cert:ca:create     # 创建根 CA
+task cert:https:create  # 服务端私钥 + CSR
+task cert:https:sign    # 本地 CA 签发
+task cert:https:verify  # 链/SAN/私钥匹配校验
+task cert:rotate        # 一键轮换（recreate→sign→verify）
+```
+
+### 构建与发布包
+
+```sh
+task build:release      # 版本化 Release Bundle（release/<git描述>/，含证书新鲜度门禁）
+task build:win-clients  # Windows CA 客户端（内嵌当前 ca.crt，CA 变更后必须重建）
+```
+
+### Docker 测试环境（生产部署前验证，与生产同一发布包）
+
+```sh
+task docker:release     # 构建发布包 → Bundle 镜像 → 起容器 → 4 项验证
+task docker:fresh       # 全新安装演练（清卷重建，重新生成初始管理员）
+task docker:upgrade     # 升级演练（换镜像保留数据卷，验证迁移与数据存活）
+task docker:verify      # 部署后验证（80 跳转/health/前端/登录链路）
+task docker:logs        # 跟踪容器日志（含初始密码）
+```
+
+浏览器访问 `https://localhost`，信任 `docker/test-certs/ca/ca.crt` 即可全功能测试。
+
+### 生产部署（SSH，config/cert.yaml 配置目标主机）
+
+```sh
+task deploy:all         # 首次部署：系统供给 → 证书 → 应用（幂等，可重跑）
+task deploy:app         # 发布新版本：上传 → SHA256 → DB 快照 → 原子切换 → 验证，失败自动回滚
+task deploy:rollback    # 版本回退（--version 指定）
+task deploy:status      # 只读巡检：版本/证书有效期/服务健康/最近备份
+task deploy:verify      # 只读：部署后校验
+task deploy:logs        # 只读：服务日志（journalctl，参数透传 -- -f / -- -n 100）
+task cert:rotate && task deploy:certs   # 证书轮换并推送
+```
+
+推荐节奏：`docker:release` 全链路验证通过 → 浏览器人工确认 → `deploy:app` 上生产。
+
+## 注意事项
+
+1. **初始密码**：首次启动引导的管理员初始密码只打印一次，登录后立即改密；`docker:reset` 会清空数据卷并重新引导。
+2. **备份与恢复**：启动即自动备份 + 周期备份；生产备份加密密钥在 `/etc/dutymgr/keys/backup.key`，丢失即无法解密历史备份；**恢复备份后需重启服务生效**，且恢复会将数据库回滚到快照时点（会话/密码一并回退）。
+3. **CA 轮换联动**：`cert:ca:recreate` 后必须重建 Windows CA 客户端（`build:win-clients`）并重新分发，否则客户端无法建立信任。
+4. **sudoers 白名单**：部署账号的 sudo 白名单由 `deploy:system` 安装（含 systemctl/journalctl 等），脚本升级后重跑 `deploy:system` 即可幂等更新。
+5. **Docker 构建网络**：本机构建镜像需代理（Taskfile 已内置 `host.docker.internal:10808`，apk 只认小写环境变量）；容器运行时不需要外网。
+6. **数据可见性**：普通用户的登记列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
+7. **登录限流**：默认 5 次/分钟/IP，连续失败会触发限流（429），稍候重试。
+8. **手机号必填**：创建用户必须提供合法 11 位手机号（`^1\d{10}$`）。
+
+## 更多文档
+
+- [docs/deploy_design.md](docs/deploy_design.md) — 部署体系设计（Bundle 结构、SSH 流程、验证阶梯、已知问题）
+- [docs/entry_design.md](docs/entry_design.md) — 登记模块设计
+- [docs/field_design.md](docs/field_design.md) — 字段类型系统设计
+- [docs/option_design.md](docs/option_design.md) — 选项集设计
