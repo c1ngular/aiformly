@@ -1,14 +1,29 @@
 <script setup>
-import { useRoute } from 'vue-router'
+// 系统管理：审计日志 / 在线会话 / 数据库备份 / 运行配置（管理员专用）
+import { ref } from 'vue'
+import AuditLogsTab from './system/AuditLogsTab.vue'
+import SessionsTab from './system/SessionsTab.vue'
+import BackupsTab from './system/BackupsTab.vue'
+import ConfigTab from './system/ConfigTab.vue'
 
-const route = useRoute()
+const activeTab = ref('audit')
 </script>
 
 <template>
-  <t-card :title="route.meta.title" hover-shadow>
-    <template #actions>
-      <t-button theme="primary">新增</t-button>
-    </template>
-    页面建设中
+  <t-card :bordered="false" hover-shadow>
+    <t-tabs v-model="activeTab" placement="top">
+      <t-tab-panel value="audit" label="审计日志">
+        <AuditLogsTab />
+      </t-tab-panel>
+      <t-tab-panel value="sessions" label="在线会话">
+        <SessionsTab />
+      </t-tab-panel>
+      <t-tab-panel value="backups" label="数据库备份">
+        <BackupsTab />
+      </t-tab-panel>
+      <t-tab-panel value="config" label="运行配置">
+        <ConfigTab />
+      </t-tab-panel>
+    </t-tabs>
   </t-card>
 </template>

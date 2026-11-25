@@ -10,10 +10,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
@@ -21,6 +24,156 @@ import (
 
 // backupPrefix 备份文件名前缀，保留期清理只处理该前缀的产物。
 const backupPrefix = "backup-"
+
+// ErrBackupInProgress 已有一个备份正在执行（防并发）。
+var ErrBackupInProgress = errors.New("已有备份正在执行，请稍后再试")
+
+// backupNameRE 合法备份文件名：backup-<时间戳>.db 或 .db.enc。
+// 下载/恢复接口据此拒绝任意路径（防目录穿越）。
+var backupNameRE = regexp.MustCompile(`^backup-\d{8}T\d{6}(-[a-z0-9-]+)?\.db(\.enc)?$`)
+
+// ValidBackupName 校验备份文件名是否合法（仅允许本包生成的产物名）。
+func ValidBackupName(name string) bool {
+	return backupNameRE.MatchString(name)
+}
+
+// backupRunning 手动/定时备份共用的互斥标记。
+var backupRunning atomic.Bool
+
+// TryRunBackup 带防并发的备份入口：已有备份在执行时返回 ErrBackupInProgress。
+// 手动备份 API 与定时备份循环统一走这里。
+func TryRunBackup(handle *sql.DB, cfg config.BackupConfig) error {
+	if !backupRunning.CompareAndSwap(false, true) {
+		return ErrBackupInProgress
+	}
+	defer backupRunning.Store(false)
+	return RunBackup(handle, cfg)
+}
+
+// BackupInfo 备份文件信息（系统管理-备份列表用）。
+type BackupInfo struct {
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+	Mtime     string `json:"mtime"`
+	Encrypted bool   `json:"encrypted"`
+}
+
+// ListBackups 列出备份目录下的备份产物（backup-*.db / .db.enc）。
+// 目录不存在或不可读时返回空列表与错误信息（调用方决定如何提示）。
+func ListBackups(cfg config.BackupConfig) ([]BackupInfo, error) {
+	entries, err := os.ReadDir(cfg.Directory)
+	if err != nil {
+		return nil, err
+	}
+	list := []BackupInfo{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !isBackupFile(name) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		list = append(list, BackupInfo{
+			Name:      name,
+			SizeBytes: info.Size(),
+			Mtime:     info.ModTime().UTC().Format("2006-01-02 15:04:05"),
+			Encrypted: strings.HasSuffix(name, ".enc"),
+		})
+	}
+	return list, nil
+}
+
+// RestoreBackup 用指定备份文件恢复主库：
+//  1. 先对当前库做一次安全备份（backup-<ts>-pre-restore.db）；
+//  2. 加密备份先解密校验（密钥不匹配即失败，不会动主库）；
+//  3. 以"临时文件 + rename"原子替换主库文件，并清除 WAL/SHM 残留。
+//
+// 注意：恢复只替换磁盘文件，运行中的服务仍持有旧文件句柄，
+// 调用方必须提示管理员立即重启服务才会生效。
+func RestoreBackup(handle *sql.DB, cfg config.BackupConfig, dbPath, name string) (safetyBackup string, err error) {
+	if !ValidBackupName(name) {
+		return "", fmt.Errorf("备份文件名不合法: %s", name)
+	}
+	src := filepath.Join(cfg.Directory, name)
+	if _, err := os.Stat(src); err != nil {
+		return "", fmt.Errorf("备份文件不存在: %s", name)
+	}
+	if dbPath == "" {
+		return "", errors.New("未配置主库路径（database.path）")
+	}
+
+	// 1. 当前库安全备份（VACUUM INTO，要求目标不存在）
+	safetyBackup = backupPrefix + time.Now().Format("20060102T150405") + "-pre-restore.db"
+	safetyPath := filepath.Join(cfg.Directory, safetyBackup)
+	if err := os.Remove(safetyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("清理安全备份目标: %w", err)
+	}
+	if _, err := handle.Exec("VACUUM INTO ?", safetyPath); err != nil {
+		return "", fmt.Errorf("恢复前安全备份失败: %w", err)
+	}
+
+	// 2. 准备明文库文件（.enc 先解密到临时文件，密钥不匹配在此失败）
+	plainPath := src
+	if strings.HasSuffix(name, ".enc") {
+		plain, err := decryptFile(src, cfg.EncryptionKeyFile)
+		if err != nil {
+			return "", fmt.Errorf("解密备份失败: %w", err)
+		}
+		tmp, err := os.CreateTemp(cfg.Directory, "restore-*.db")
+		if err != nil {
+			return "", fmt.Errorf("创建临时文件: %w", err)
+		}
+		defer func() {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}()
+		if _, err := tmp.Write(plain); err != nil {
+			return "", fmt.Errorf("写入临时文件: %w", err)
+		}
+		if err := tmp.Close(); err != nil {
+			return "", err
+		}
+		plainPath = tmp.Name()
+		defer os.Remove(plainPath)
+	}
+
+	// 3. 原子替换主库：复制到同目录临时文件后 rename（避免跨设备 rename 失败）
+	tmpTarget := dbPath + ".restore-tmp"
+	if err := copyFile(plainPath, tmpTarget); err != nil {
+		return "", fmt.Errorf("复制恢复文件: %w", err)
+	}
+	// 清除 WAL/SHM 残留，防止旧 WAL 应用到新库
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Remove(dbPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("清除 %s%s: %w", dbPath, suffix, err)
+		}
+	}
+	if err := os.Rename(tmpTarget, dbPath); err != nil {
+		return "", fmt.Errorf("替换主库文件: %w", err)
+	}
+	log.Printf("数据库已从备份 %s 恢复（安全备份: %s），需重启服务生效", name, safetyBackup)
+	return safetyBackup, nil
+}
+
+// copyFile 按块复制文件内容并保留 0600 权限。
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Sync()
+}
 
 // RunBackup 执行一次数据库备份；cfg.Enabled 为 false 时直接返回。
 // 产物为 directory/backup-<时间戳>.db，启用加密时为 .db.enc（nonce||密文）。

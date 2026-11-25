@@ -83,6 +83,18 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	// 人员选择器数据源（user 类型字段用，登录即可）
 	authed.HandleFunc("GET /api/users/options", entriesH.UserOptions)
 
+	// 系统管理（仅管理员）：审计日志 / 会话 / 备份 / 运行配置
+	sysH := api.NewSystem(cfg, handle)
+	auditH := api.NewAuditLogs(cfg, handle)
+	authed.Handle("GET /api/audit-logs", adminOnly(cfg, auditH.List))
+	authed.Handle("GET /api/sessions", adminOnly(cfg, sysH.Sessions))
+	authed.Handle("DELETE /api/sessions/{id}", adminOnly(cfg, sysH.KillSession))
+	authed.Handle("GET /api/backups", adminOnly(cfg, sysH.Backups))
+	authed.Handle("POST /api/backups", adminOnly(cfg, sysH.CreateBackup))
+	authed.Handle("GET /api/backups/{name}/download", adminOnly(cfg, sysH.DownloadBackup))
+	authed.Handle("POST /api/backups/{name}/restore", adminOnly(cfg, sysH.RestoreBackup))
+	authed.Handle("GET /api/system/config", adminOnly(cfg, sysH.Config))
+
 	mux.Handle("/api/", middleware.Chain(authed,
 		middleware.Session(cfg, handle),
 		middleware.CSRF(cfg),

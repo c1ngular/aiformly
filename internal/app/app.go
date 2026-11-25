@@ -135,7 +135,7 @@ func backupLoop(ctx context.Context, handle *sql.DB, cfg config.BackupConfig) {
 	if interval <= 0 {
 		interval = backupInterval
 	}
-	if err := db.RunBackup(handle, cfg); err != nil {
+	if err := db.TryRunBackup(handle, cfg); err != nil && !errors.Is(err, db.ErrBackupInProgress) {
 		log.Printf("数据库备份失败: %v", err)
 	}
 	ticker := time.NewTicker(interval)
@@ -145,7 +145,7 @@ func backupLoop(ctx context.Context, handle *sql.DB, cfg config.BackupConfig) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := db.RunBackup(handle, cfg); err != nil {
+			if err := db.TryRunBackup(handle, cfg); err != nil && !errors.Is(err, db.ErrBackupInProgress) {
 				log.Printf("数据库备份失败: %v", err)
 			}
 		}
