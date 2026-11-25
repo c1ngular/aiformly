@@ -43,9 +43,17 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("PUT /api/fields/{id}", perm(cfg, fieldsH.Update, "field:update"))
 	authed.Handle("DELETE /api/fields/{id}", perm(cfg, fieldsH.Delete, "field:delete"))
 
-	// 选项集（字段关联下拉用，完整 CRUD 后续实现）
+	// 选项集/选项管理
 	optsH := api.NewOptions(cfg, handle)
-	authed.Handle("GET /api/option-sets", perm(cfg, optsH.List, "option:read"))
+	authed.Handle("GET /api/option-sets", perm(cfg, optsH.ListSets, "option:read"))
+	authed.Handle("POST /api/option-sets", perm(cfg, optsH.CreateSet, "option:create"))
+	authed.Handle("PUT /api/option-sets/{id}", perm(cfg, optsH.UpdateSet, "option:update"))
+	authed.Handle("DELETE /api/option-sets/{id}", perm(cfg, optsH.DeleteSet, "option:delete"))
+	authed.Handle("GET /api/option-sets/{id}/options", perm(cfg, optsH.ListOptions, "option:read"))
+	authed.Handle("POST /api/option-sets/{id}/options", perm(cfg, optsH.CreateOptions, "option:create"))
+	authed.Handle("PUT /api/option-sets/{id}/options/sort", perm(cfg, optsH.Sort, "option:update"))
+	authed.Handle("PUT /api/options/{id}", perm(cfg, optsH.UpdateOption, "option:update"))
+	authed.Handle("DELETE /api/options/{id}", perm(cfg, optsH.DeleteOption, "option:delete"))
 
 	// 字段类型目录（登录即可：字段管理页与登记表单复用）
 	authed.HandleFunc("GET /api/field-types", api.FieldTypesList)

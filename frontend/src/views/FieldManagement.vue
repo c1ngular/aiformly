@@ -434,7 +434,7 @@ onMounted(async () => {
           <t-select
             v-model="form.option_set_id"
             clearable
-            :options="optionSets.map((s) => ({ value: s.id, label: s.name }))"
+            :options="optionSets.map((s) => ({ value: s.id, label: s.kind === 'tree' ? `${s.name}（树形）` : s.name }))"
             placeholder="选择选项集"
           />
         </t-form-item>

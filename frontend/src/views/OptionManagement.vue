@@ -1,14 +1,471 @@
-<script setup>
-import { useRoute } from 'vue-router'
+<template>
+  <div class="page-container">
+    <t-card title="选项管理" bordered>
+      <template #actions>
+        <t-button theme="primary" @click="openSetCreate">
+          <template #icon><t-icon name="add" /></template>
+          新增选项集
+        </t-button>
+      </template>
 
-const route = useRoute()
+      <t-table
+        :data="sets"
+        :columns="setColumns"
+        row-key="id"
+        :loading="loading"
+        hover
+      >
+        <template #kind="{ row }">
+          <t-tag :theme="row.kind === 'tree' ? 'warning' : 'default'" variant="light">
+            {{ row.kind === 'tree' ? '树形' : '平铺' }}
+          </t-tag>
+        </template>
+        <template #in_use="{ row }">
+          <t-tag :theme="row.in_use ? 'success' : 'default'" variant="light">
+            {{ row.in_use ? '被引用' : '未引用' }}
+          </t-tag>
+        </template>
+        <template #op="{ row }">
+          <t-space size="small">
+            <t-link theme="primary" hover="color" @click="openOptions(row)">选项</t-link>
+            <t-link theme="primary" hover="color" @click="openSetEdit(row)">编辑</t-link>
+            <t-popconfirm
+              theme="danger"
+              :content="row.in_use ? '该选项集被字段引用，删除将被拒绝' : '确定删除该选项集？'"
+              @confirm="deleteSet(row)"
+            >
+              <t-link theme="danger" hover="color">删除</t-link>
+            </t-popconfirm>
+          </t-space>
+        </template>
+        <template #empty>
+          <span>暂无选项集，点击右上角新增</span>
+        </template>
+      </t-table>
+    </t-card>
+
+    <!-- 选项集 新增/编辑 -->
+    <t-drawer
+      v-model:visible="setDrawerVisible"
+      :header="editingSetId ? '编辑选项集' : '新增选项集'"
+      size="420px"
+      :footer="true"
+    >
+      <t-form ref="setFormRef" :data="setForm" :rules="setFormRules" label-width="88px">
+        <t-form-item label="标识" name="code">
+          <t-input v-model="setForm.code" :disabled="!!editingSetId" placeholder="如 shift、dept" />
+        </t-form-item>
+        <t-form-item label="名称" name="name">
+          <t-input v-model="setForm.name" placeholder="如 班次、部门" />
+        </t-form-item>
+        <t-form-item label="结构" name="kind">
+          <t-radio-group v-model="setForm.kind" :disabled="!!editingSetId">
+            <t-radio value="list">平铺</t-radio>
+            <t-radio value="tree">树形（最多 3 层）</t-radio>
+          </t-radio-group>
+        </t-form-item>
+        <t-form-item label="描述" name="description">
+          <t-textarea v-model="setForm.description" :autosize="{ minRows: 2 }" placeholder="用途说明（可选）" />
+        </t-form-item>
+      </t-form>
+      <template #footer>
+        <t-space>
+          <t-button variant="outline" @click="setDrawerVisible = false">取消</t-button>
+          <t-button theme="primary" :loading="saving" @click="saveSet">保存</t-button>
+        </t-space>
+      </template>
+    </t-drawer>
+
+    <!-- 选项管理抽屉 -->
+    <t-drawer
+      v-model:visible="optionsDrawerVisible"
+      :header="`选项管理 — ${activeSet?.name || ''}（${activeSet?.kind === 'tree' ? '树形' : '平铺'}）`"
+      size="680px"
+      :footer="false"
+    >
+      <div class="option-add-form">
+        <t-form layout="inline" label-width="56px">
+          <t-form-item v-if="activeSet?.kind === 'tree'" label="父选项">
+            <t-select
+              v-model="addForm.parent_id"
+              clearable
+              :options="parentChoices"
+              placeholder="留空为根节点"
+              style="width: 160px"
+            />
+          </t-form-item>
+          <t-form-item label="名称">
+            <t-input v-model="addForm.label" placeholder="展示名" style="width: 150px" />
+          </t-form-item>
+          <t-form-item label="值">
+            <t-input v-model="addForm.value" placeholder="存储值，不可含逗号" style="width: 150px" />
+          </t-form-item>
+          <t-form-item>
+            <t-button theme="primary" :loading="adding" @click="addOptions">添加</t-button>
+          </t-form-item>
+        </t-form>
+      </div>
+
+      <t-list :split="true">
+        <t-list-item v-for="item in displayOptions" :key="item.id">
+          <div class="option-row" :style="{ paddingLeft: item.depth * 28 + 'px' }">
+            <t-icon v-if="item.depth > 0" name="corner-down-right" class="option-branch-icon" />
+            <span class="option-label">{{ item.label }}</span>
+            <t-tag size="small" variant="outline">{{ item.value }}</t-tag>
+            <t-space size="small" class="option-ops">
+              <t-button size="small" variant="text" shape="square" :disabled="!canUp(item)" @click="moveOption(item, -1)">
+                <template #icon><t-icon name="arrow-up" /></template>
+              </t-button>
+              <t-button size="small" variant="text" shape="square" :disabled="!canDown(item)" @click="moveOption(item, 1)">
+                <template #icon><t-icon name="arrow-down" /></template>
+              </t-button>
+              <t-switch
+                size="small"
+                :value="item.enabled"
+                @change="(val) => toggleOption(item, val)"
+              />
+              <t-link theme="primary" hover="color" size="small" @click="openOptionEdit(item)">编辑</t-link>
+              <t-popconfirm
+                theme="danger"
+                content="删除后引用它的登记数据将失效，建议改用停用"
+                @confirm="deleteOption(item)"
+              >
+                <t-link theme="danger" hover="color" size="small">删除</t-link>
+              </t-popconfirm>
+            </t-space>
+          </div>
+        </t-list-item>
+        <t-list-item v-if="displayOptions.length === 0">
+          <span class="option-empty">暂无选项，上方表单添加</span>
+        </t-list-item>
+      </t-list>
+    </t-drawer>
+
+    <!-- 选项编辑 -->
+    <t-dialog
+      v-model:visible="optionEditVisible"
+      header="编辑选项"
+      :confirm-btn="{ content: '保存', loading: saving }"
+      @confirm="saveOption"
+    >
+      <t-form label-width="72px">
+        <t-form-item label="值">
+          <t-input :value="editingOption?.value" disabled tip="选项值创建后不可修改" />
+        </t-form-item>
+        <t-form-item label="名称">
+          <t-input v-model="optionEditForm.label" />
+        </t-form-item>
+        <t-form-item label="启用">
+          <t-switch v-model="optionEditForm.enabled" />
+        </t-form-item>
+      </t-form>
+    </t-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { MessagePlugin } from 'tdesign-vue-next'
+import api from '../api/client'
+
+// ========== 选项集 ==========
+const sets = ref([])
+const loading = ref(false)
+const setDrawerVisible = ref(false)
+const editingSetId = ref(null)
+const saving = ref(false)
+const setFormRef = ref(null)
+
+const setColumns = [
+  { colKey: 'code', title: '标识', width: 140 },
+  { colKey: 'name', title: '名称', width: 160 },
+  { colKey: 'kind', title: '结构', width: 90 },
+  { colKey: 'option_count', title: '选项数', width: 90, align: 'center' },
+  { colKey: 'in_use', title: '引用状态', width: 100 },
+  { colKey: 'description', title: '描述', ellipsis: true },
+  { colKey: 'op', title: '操作', width: 180 },
+]
+
+const setForm = reactive({
+  code: '',
+  name: '',
+  kind: 'list',
+  description: '',
+})
+
+const setFormRules = {
+  code: [
+    { required: true, message: '请输入标识', trigger: 'blur' },
+    { pattern: /^[a-z][a-z0-9_]*$/, message: '小写字母开头，仅含小写字母/数字/下划线', trigger: 'change' },
+  ],
+  name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
+}
+
+async function loadSets() {
+  sets.value = await api.get('/api/option-sets')
+}
+
+function openSetCreate() {
+  editingSetId.value = null
+  Object.assign(setForm, { code: '', name: '', kind: 'list', description: '' })
+  setFormRef.value?.clearValidate?.()
+  setDrawerVisible.value = true
+}
+
+function openSetEdit(row) {
+  editingSetId.value = row.id
+  Object.assign(setForm, {
+    code: row.code,
+    name: row.name,
+    kind: row.kind,
+    description: row.description || '',
+  })
+  setFormRef.value?.clearValidate?.()
+  setDrawerVisible.value = true
+}
+
+async function saveSet() {
+  const valid = await setFormRef.value?.validate?.()
+  if (valid !== true && typeof valid === 'object') return
+  saving.value = true
+  try {
+    if (editingSetId.value) {
+      await api.put(`/api/option-sets/${editingSetId.value}`, {
+        name: setForm.name,
+        description: setForm.description,
+      })
+    } else {
+      await api.post('/api/option-sets', {
+        code: setForm.code,
+        name: setForm.name,
+        kind: setForm.kind,
+        description: setForm.description,
+      })
+    }
+    MessagePlugin.success('保存成功')
+    setDrawerVisible.value = false
+    await loadSets()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function deleteSet(row) {
+  try {
+    await api.del(`/api/option-sets/${row.id}`)
+    MessagePlugin.success('已删除')
+    await loadSets()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+// ========== 选项 ==========
+const optionsDrawerVisible = ref(false)
+const activeSet = ref(null)
+const options = ref([]) // 扁平原始列表
+const adding = ref(false)
+const addForm = reactive({ label: '', value: '', parent_id: null })
+
+const optionEditVisible = ref(false)
+const editingOption = ref(null)
+const optionEditForm = reactive({ label: '', enabled: false })
+
+// 树形展开：按层级缩进的展示列表（depth 0 为根）
+const displayOptions = computed(() => {
+  if (!activeSet.value || activeSet.value.kind !== 'tree') {
+    return options.value.map((o) => ({ ...o, depth: 0 }))
+  }
+  const byParent = new Map()
+  for (const o of options.value) {
+    const key = o.parent_id || 0
+    if (!byParent.has(key)) byParent.set(key, [])
+    byParent.get(key).push(o)
+  }
+  const out = []
+  const walk = (parentId, depth) => {
+    for (const o of byParent.get(parentId) || []) {
+      out.push({ ...o, depth })
+      walk(o.id, depth + 1)
+    }
+  }
+  walk(0, 0)
+  return out
+})
+
+// 父选项下拉：树形集合内已存在选项（展示缩进）
+const parentChoices = computed(() =>
+  displayOptions.value
+    .filter((o) => o.depth < 2) // 挂到第 2 层节点下会超出 3 层上限
+    .map((o) => ({ value: o.id, label: '　'.repeat(o.depth) + o.label })),
+)
+
+function siblingsOf(item) {
+  if (activeSet.value?.kind !== 'tree') {
+    return displayOptions.value
+  }
+  return displayOptions.value.filter((o) => (o.parent_id || 0) === (item.parent_id || 0))
+}
+
+function canUp(item) {
+  const siblings = siblingsOf(item)
+  return siblings.findIndex((o) => o.id === item.id) > 0
+}
+
+function canDown(item) {
+  const siblings = siblingsOf(item)
+  const idx = siblings.findIndex((o) => o.id === item.id)
+  return idx >= 0 && idx < siblings.length - 1
+}
+
+async function loadOptions() {
+  options.value = await api.get(`/api/option-sets/${activeSet.value.id}/options`)
+}
+
+function openOptions(row) {
+  activeSet.value = row
+  optionsDrawerVisible.value = true
+  loadOptions()
+}
+
+async function addOptions() {
+  if (!addForm.label.trim() || !addForm.value.trim()) {
+    MessagePlugin.warning('请填写名称和值')
+    return
+  }
+  adding.value = true
+  try {
+    await api.post(`/api/option-sets/${activeSet.value.id}/options`, {
+      items: [
+        {
+          label: addForm.label,
+          value: addForm.value,
+          parent_id: activeSet.value.kind === 'tree' ? addForm.parent_id : null,
+        },
+      ],
+    })
+    Object.assign(addForm, { label: '', value: '', parent_id: null })
+    await loadOptions()
+    await loadSets() // 刷新选项数
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    adding.value = false
+  }
+}
+
+function openOptionEdit(item) {
+  editingOption.value = item
+  Object.assign(optionEditForm, { label: item.label, enabled: item.enabled })
+  optionEditVisible.value = true
+}
+
+async function saveOption() {
+  saving.value = true
+  try {
+    await api.put(`/api/options/${editingOption.value.id}`, {
+      label: optionEditForm.label,
+      sort_order: editingOption.value.sort_order,
+      enabled: optionEditForm.enabled,
+    })
+    MessagePlugin.success('已保存')
+    optionEditVisible.value = false
+    await loadOptions()
+    await loadSets()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function toggleOption(item, val) {
+  try {
+    await api.put(`/api/options/${item.id}`, {
+      label: item.label,
+      sort_order: item.sort_order,
+      enabled: val,
+    })
+    await loadOptions()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+async function deleteOption(item) {
+  try {
+    await api.del(`/api/options/${item.id}`)
+    MessagePlugin.success('已删除')
+    await loadOptions()
+    await loadSets()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+// 排序：list 全列表交换；tree 同级交换后按新顺序提交该范围 id
+async function moveOption(item, delta) {
+  const siblings = siblingsOf(item)
+  const idx = siblings.findIndex((o) => o.id === item.id)
+  const target = siblings[idx + delta]
+  if (!target) return
+  const swapped = [...siblings]
+  ;[swapped[idx], swapped[idx + delta]] = [swapped[idx + delta], swapped[idx]]
+
+  const ids = activeSet.value.kind === 'tree'
+    ? swapped.map((o) => o.id)
+    : displayOptions.value.map((o) => o.id)
+  try {
+    await api.put(`/api/option-sets/${activeSet.value.id}/options/sort`, { ids })
+    await loadOptions()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+onMounted(async () => {
+  loading.value = true
+  try {
+    await loadSets()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    loading.value = false
+  }
+})
 </script>
 
-<template>
-  <t-card :title="route.meta.title" hover-shadow>
-    <template #actions>
-      <t-button theme="primary">新增</t-button>
-    </template>
-    页面建设中
-  </t-card>
-</template>
+<style scoped>
+.page-container {
+  padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
+}
+.option-add-form {
+  margin-bottom: var(--td-comp-margin-m);
+  padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-s);
+  background-color: var(--td-bg-color-container);
+  border-radius: var(--td-radius-medium);
+}
+.option-row {
+  display: flex;
+  align-items: center;
+  gap: var(--td-comp-margin-s);
+  width: 100%;
+}
+.option-branch-icon {
+  color: var(--td-text-color-placeholder);
+  flex-shrink: 0;
+}
+.option-label {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.option-ops {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.option-empty {
+  color: var(--td-text-color-placeholder);
+}
+</style>
