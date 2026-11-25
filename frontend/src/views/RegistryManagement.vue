@@ -13,6 +13,14 @@
         <t-input v-model="filters.q" clearable placeholder="关键字（文本类字段）" style="width: 220px" />
         <t-date-picker v-model="filters.from" clearable placeholder="起始日期" style="width: 150px" />
         <t-date-picker v-model="filters.to" clearable placeholder="截止日期" style="width: 150px" />
+        <t-select
+          v-model="filters.created_by"
+          clearable
+          filterable
+          :options="userChoices"
+          placeholder="创建者"
+          style="width: 150px"
+        />
         <template v-for="f in filterableFields" :key="f.id">
           <t-select
             v-model="filters.fields[f.id]"
@@ -238,7 +246,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
-const filters = reactive({ q: '', from: '', to: '', fields: {} })
+const filters = reactive({ q: '', from: '', to: '', created_by: '', fields: {} })
 
 const filterableFields = computed(() =>
   fields.value.filter((f) => ['select', 'multiselect'].includes(f.field_type)),
@@ -411,6 +419,7 @@ async function loadEntries() {
     if (filters.q) params.set('q', filters.q)
     if (filters.from) params.set('from', filters.from)
     if (filters.to) params.set('to', filters.to)
+    if (filters.created_by) params.set('created_by', filters.created_by)
     for (const [fid, val] of Object.entries(filters.fields)) {
       if (val != null && val !== '') params.set(`f_${fid}`, String(val))
     }
@@ -430,7 +439,7 @@ function applyFilters() {
 }
 
 function resetFilters() {
-  Object.assign(filters, { q: '', from: '', to: '', fields: {} })
+  Object.assign(filters, { q: '', from: '', to: '', created_by: '', fields: {} })
   page.value = 1
   loadEntries()
 }

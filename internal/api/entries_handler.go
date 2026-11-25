@@ -75,6 +75,16 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 		where = append(where, "e.created_at <= ?")
 		args = append(args, to+" 23:59:59")
 	}
+	// 按创建者筛选：created_by={user_id}
+	if createdBy := r.URL.Query().Get("created_by"); createdBy != "" {
+		uid, err := strconv.ParseInt(createdBy, 10, 64)
+		if err != nil || uid < 1 {
+			Error(w, http.StatusBadRequest, "无效的创建者筛选")
+			return
+		}
+		where = append(where, "e.created_by = ?")
+		args = append(args, uid)
+	}
 	// 按字段筛选：f_{field_id}=value，多选按 token 匹配
 	if _, err := h.addFieldFilters(r, typeID, &where, &args); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())

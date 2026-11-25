@@ -39,27 +39,28 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("DELETE /api/users/{id}", adminOnly(cfg, usersH.Delete))
 
 	// 登记类型（配置类功能仅管理员可操作）
+	// List 为登录即可：普通用户登记管理页需要确定当前登记类型
 	regH := api.NewRegistry(cfg, handle)
-	authed.Handle("GET /api/registry-types", adminOnly(cfg, regH.List))
+	authed.HandleFunc("GET /api/registry-types", regH.List)
 	authed.Handle("POST /api/registry-types", adminOnly(cfg, regH.Create))
 	authed.Handle("PUT /api/registry-types/{id}", adminOnly(cfg, regH.Update))
 	authed.Handle("DELETE /api/registry-types/{id}", adminOnly(cfg, regH.Delete))
 
-	// 字段管理
+	// 字段管理（写操作仅管理员；List 为登录即可：登记表单/列表渲染需要）
 	fieldsH := api.NewFields(cfg, handle)
-	authed.Handle("GET /api/registry-types/{id}/fields", adminOnly(cfg, fieldsH.ListByType))
+	authed.HandleFunc("GET /api/registry-types/{id}/fields", fieldsH.ListByType)
 	authed.Handle("POST /api/registry-types/{id}/fields", adminOnly(cfg, fieldsH.Create))
 	authed.Handle("PUT /api/registry-types/{id}/fields/sort", adminOnly(cfg, fieldsH.Sort))
 	authed.Handle("PUT /api/fields/{id}", adminOnly(cfg, fieldsH.Update))
 	authed.Handle("DELETE /api/fields/{id}", adminOnly(cfg, fieldsH.Delete))
 
-	// 选项集/选项管理
+	// 选项集/选项管理（写操作仅管理员；选项读取为登录即可：登记表单渲染需要）
 	optsH := api.NewOptions(cfg, handle)
 	authed.Handle("GET /api/option-sets", adminOnly(cfg, optsH.ListSets))
 	authed.Handle("POST /api/option-sets", adminOnly(cfg, optsH.CreateSet))
 	authed.Handle("PUT /api/option-sets/{id}", adminOnly(cfg, optsH.UpdateSet))
 	authed.Handle("DELETE /api/option-sets/{id}", adminOnly(cfg, optsH.DeleteSet))
-	authed.Handle("GET /api/option-sets/{id}/options", adminOnly(cfg, optsH.ListOptions))
+	authed.HandleFunc("GET /api/option-sets/{id}/options", optsH.ListOptions)
 	authed.Handle("POST /api/option-sets/{id}/options", adminOnly(cfg, optsH.CreateOptions))
 	authed.Handle("PUT /api/option-sets/{id}/options/sort", adminOnly(cfg, optsH.Sort))
 	authed.Handle("PUT /api/options/{id}", adminOnly(cfg, optsH.UpdateOption))
