@@ -1,14 +1,7 @@
 <template>
   <div class="page-container">
-    <t-card title="值班登记管理" bordered>
+    <t-card title="登记管理" bordered>
       <template #actions>
-        <t-select
-          v-model="activeTypeId"
-          :options="registryTypes.map((t) => ({ value: t.id, label: t.name }))"
-          placeholder="切换登记类型"
-          style="width: 180px"
-          @change="onTypeChange"
-        />
         <t-button theme="primary" :disabled="!activeTypeId" @click="openCreate">
           <template #icon><t-icon name="add" /></template>
           新增登记
@@ -329,10 +322,13 @@ function userName(id) {
 }
 
 // ========== 数据加载 ==========
+// 当前只有一种登记：自动使用第一个启用的登记类型；
+// 以后新增登记类型时改为独立菜单页跳转。
 async function loadRegistryTypes() {
   registryTypes.value = await api.get('/api/registry-types')
-  if (!activeTypeId.value && registryTypes.value.length) {
-    activeTypeId.value = registryTypes.value[0].id
+  if (!activeTypeId.value) {
+    const enabled = registryTypes.value.filter((t) => t.enabled)
+    if (enabled.length) activeTypeId.value = enabled[0].id
   }
 }
 
@@ -386,12 +382,6 @@ async function loadEntries() {
   } finally {
     loading.value = false
   }
-}
-
-function onTypeChange() {
-  page.value = 1
-  fields.value = []
-  loadFields().then(loadEntries)
 }
 
 function applyFilters() {

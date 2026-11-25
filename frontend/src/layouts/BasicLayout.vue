@@ -47,7 +47,7 @@ onMounted(async () => {
   }
 })
 
-// 普通用户仅可见仪表盘与值班登记管理，配置/用户/系统类菜单仅管理员可见
+// 普通用户仅可见仪表盘与登记管理，配置/用户/系统类菜单仅管理员可见
 const adminMenus = [
   { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   { path: '/fields', title: '字段管理', icon: () => ViewListIcon },
@@ -57,7 +57,7 @@ const adminMenus = [
 const menus = computed(() => {
   const common = [
     { path: '/dashboard', title: '仪表盘', icon: () => DashboardIcon },
-    { path: '/registry', title: '值班登记管理', icon: () => EditIcon },
+    { path: '/registry', title: '登记管理', icon: () => EditIcon },
   ]
   return isAdmin.value ? [...common, ...adminMenus] : common
 })

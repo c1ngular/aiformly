@@ -136,8 +136,9 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	id, _ := res.LastInsertId()
 
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
-		WriteAudit(h.handle, 0, "", "user:create", "user", strconvFormatInt(id),
-			"role="+body.Role, clientIP(r), r.UserAgent())
+		actor := currentUser(r)
+		WriteAudit(h.handle, actor.ID, actor.Username, "user:create", "user",
+			strconvFormatInt(id), "role="+body.Role, clientIP(r), r.UserAgent())
 	}
 	// 初始密码仅此一次返回（随机生成或管理员指定），供创建者交付
 	resp := map[string]any{"id": id, "status": "ok"}
@@ -206,7 +207,8 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
-		WriteAudit(h.handle, 0, "", "user:update", "user", strconvFormatInt(id),
+		actor := currentUser(r)
+		WriteAudit(h.handle, actor.ID, actor.Username, "user:update", "user", strconvFormatInt(id),
 			"role:"+oldRole+"->"+body.Role+","+oldStatus+"->"+body.Status, clientIP(r), r.UserAgent())
 	}
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -251,8 +253,9 @@ func (h *Users) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	_ = auth.DeleteSessionsByUser(h.handle, id)
 
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
-		WriteAudit(h.handle, 0, "", "user:reset_password", "user", strconvFormatInt(id),
-			"", clientIP(r), r.UserAgent())
+		actor := currentUser(r)
+		WriteAudit(h.handle, actor.ID, actor.Username, "user:reset_password", "user",
+			strconvFormatInt(id), "", clientIP(r), r.UserAgent())
 	}
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

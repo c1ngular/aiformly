@@ -344,7 +344,8 @@ func (h *Options) UpdateOption(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.handle.Exec(`
-		UPDATE options SET label = ?, sort_order = ?, enabled = ?
+		UPDATE options SET label = ?, sort_order = ?, enabled = ?,
+		                   updated_at = datetime('now')
 		WHERE id = ?`,
 		body.Label, body.SortOrder, boolToInt(body.Enabled), id); err != nil {
 		Error(w, http.StatusInternalServerError, "更新选项失败")
