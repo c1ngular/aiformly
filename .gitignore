@@ -11,5 +11,8 @@ release/
 cmd/ca-windows-client-installer/ca.crt
 cmd/ca-windows-client-uninstaller/ca.crt
 
+# go-task 本地缓存
+.task/
+
 # macOS
 .DS_Store

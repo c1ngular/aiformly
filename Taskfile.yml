@@ -1,0 +1,115 @@
+version: '3'
+
+# DutyMgr 统一任务入口：薄封装现有脚本与 cert-tool，逻辑零迁移。
+# 依赖：brew install go-task
+vars:
+  CERT_CONFIG: config/cert.yaml
+
+tasks:
+  default:
+    desc: 列出所有任务
+    cmd: task --list
+    silent: true
+
+  # ---------- 开发 ----------
+  dev:
+    desc: 并行启动后端(8443)与前端 Vite(5173)
+    deps: [dev:backend, dev:frontend]
+  dev:backend:
+    desc: 启动后端开发服务（go run ./cmd/dev）
+    cmd: go run ./cmd/dev
+  dev:frontend:
+    desc: 启动前端 Vite 开发服务
+    dir: frontend
+    cmd: npm run dev
+
+  # ---------- 测试 ----------
+  test:
+    desc: 后端 go test + 前端构建检查
+    deps: [test:go, test:frontend]
+  test:go:
+    desc: 运行全部 Go 测试
+    cmd: go test ./...
+  test:frontend:
+    desc: 前端构建检查（暂无测试框架，构建即编译验证）
+    dir: frontend
+    cmd: npm run build
+  vet:
+    desc: go vet 静态检查
+    cmd: go vet ./...
+
+  # ---------- 证书（cert-tool 薄封装） ----------
+  cert:ca:create:
+    desc: 创建根 CA（ca.key + ca.crt）
+    cmd: go run ./cmd/cert-tool ca create --config {{.CERT_CONFIG}}
+  cert:ca:recreate:
+    desc: 归档旧 CA 后重新创建（之后需重建 Windows 客户端）
+    cmd: go run ./cmd/cert-tool ca recreate --config {{.CERT_CONFIG}}
+  cert:ca:info:
+    desc: 查看 CA 证书信息
+    cmd: go run ./cmd/cert-tool ca info --config {{.CERT_CONFIG}}
+  cert:ca:verify:
+    desc: 校验 CA 私钥/证书匹配与自签链
+    cmd: go run ./cmd/cert-tool ca verify --config {{.CERT_CONFIG}}
+  cert:https:create:
+    desc: 生成服务端私钥与 CSR
+    cmd: go run ./cmd/cert-tool https create --config {{.CERT_CONFIG}}
+  cert:https:recreate:
+    desc: 归档旧文件后重新生成服务端 CSR
+    cmd: go run ./cmd/cert-tool https recreate --config {{.CERT_CONFIG}}
+  cert:https:sign:
+    desc: 用本地 CA 签发服务端证书
+    cmd: go run ./cmd/cert-tool https sign --config {{.CERT_CONFIG}}
+  cert:https:verify:
+    desc: 校验服务端证书链、SAN 与私钥匹配
+    cmd: go run ./cmd/cert-tool https verify --config {{.CERT_CONFIG}}
+  cert:rotate:
+    desc: 本地轮换服务端证书（recreate→sign→verify），之后 deploy:certs 推送
+    cmds:
+      - task: cert:https:recreate
+      - task: cert:https:sign
+      - task: cert:https:verify
+
+  # ---------- 构建 ----------
+  build:release:
+    desc: 构建版本化 Release Bundle（含证书门禁）
+    cmd: sh scripts/build_release.sh
+  build:release:force:
+    desc: 强制重建 Release Bundle
+    cmd: sh scripts/build_release.sh --force
+  build:win-clients:
+    desc: 交叉编译 Windows CA 客户端（需 CA 已存在）
+    cmd: sh scripts/build_windows_clients.sh
+
+  # ---------- 部署（deploy_ssh.sh 薄封装，变更类带确认） ----------
+  deploy:system:
+    desc: 系统供给（幂等，可重复执行）
+    prompt: 对生产服务器执行系统供给？
+    cmd: sh scripts/deploy_ssh.sh system {{.CLI_ARGS}}
+  deploy:all:
+    desc: 首次部署（system → certs → app）
+    prompt: 执行首次部署（system → certs → app）？
+    cmd: sh scripts/deploy_ssh.sh all {{.CLI_ARGS}}
+  deploy:certs:
+    desc: 推送/轮换证书并重启服务
+    prompt: 推送证书到生产并重启服务？
+    cmd: sh scripts/deploy_ssh.sh certs {{.CLI_ARGS}}
+  deploy:app:
+    desc: 部署新版本（--release 指定 bundle，缺省最新）
+    prompt: 部署新版本到生产？
+    cmd: sh scripts/deploy_ssh.sh app {{.CLI_ARGS}}
+  deploy:rollback:
+    desc: 回滚（--version 指定目标版本）
+    prompt: 回滚生产版本？
+    cmd: sh scripts/deploy_ssh.sh rollback {{.CLI_ARGS}}
+  deploy:status:
+    desc: 只读：当前版本/证书有效期/服务健康/最近备份
+    cmd: sh scripts/deploy_ssh.sh status
+  deploy:verify:
+    desc: 只读：部署后校验（失败 exit 1）
+    cmd: sh scripts/deploy_ssh.sh verify
+
+  # ---------- 数据库 ----------
+  db:inspect:
+    desc: 用 sqlite3 打开开发库 /tmp/dutymgr_dev.db
+    cmd: sqlite3 /tmp/dutymgr_dev.db
