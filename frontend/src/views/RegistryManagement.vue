@@ -313,10 +313,16 @@ function formatCell(field, raw) {
       return esc(raw.split(',').map((id) => userName(id)).join('、'))
     case 'richtext':
       return esc(stripHtml(raw).slice(0, 40))
-    case 'upload': {
-      const ids = raw.split(',')
-      return ids
-        .map((id) => `<a href="/api/uploads/${esc(id)}/content" target="_blank" rel="noopener">文件#${esc(id)}</a>`)
+    case 'image':
+    case 'video':
+    case 'audio':
+    case 'file': {
+      const names = raw.split(',').map((id) => uploadName(id))
+      return names
+        .map(
+          (n, i) =>
+            `<a href="/api/uploads/${esc(raw.split(',')[i])}/content" target="_blank" rel="noopener">${esc(n)}</a>`,
+        )
         .join(' ')
     }
     case 'url':
@@ -329,6 +335,28 @@ function formatCell(field, raw) {
 function userName(id) {
   const u = usersList.value.find((x) => String(x.id) === String(id))
   return u ? u.display_name || u.username : `#${id}`
+}
+
+// upload id -> 原始文件名（loadEntries 时批量拉取缓存）
+const uploadNamesMap = reactive({})
+function uploadName(id) {
+  return uploadNamesMap[id] || `文件#${id}`
+}
+async function loadUploadNames(rows) {
+  const ids = new Set()
+  for (const f of fields.value) {
+    if (!isUpload(f)) continue
+    for (const row of rows) {
+      const raw = (row.values || {})[String(f.id)]
+      if (!raw) continue
+      for (const id of String(raw).split(',')) {
+        if (id.trim() && !uploadNamesMap[id]) ids.add(id.trim())
+      }
+    }
+  }
+  if (!ids.size) return
+  const metas = await api.get(`/api/uploads/batch-meta?ids=${[...ids].join(',')}`)
+  for (const m of metas) uploadNamesMap[m.id] = m.name
 }
 
 // ========== 数据加载 ==========
@@ -389,6 +417,8 @@ async function loadEntries() {
     const res = await api.get(`/api/registry-types/${activeTypeId.value}/entries?${params}`)
     entries.value = res.items
     total.value = res.total
+    // 上传类字段显示原始文件名（异步补齐，表格响应式刷新）
+    await loadUploadNames(res.items)
   } finally {
     loading.value = false
   }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -190,6 +191,61 @@ func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 		"mime": sniffed,
 		"url":  "/api/uploads/" + strconvFormatInt(id) + "/content",
 	})
+}
+
+// BatchMeta GET /api/uploads/batch-meta?ids=1,2,3 —— 批量取文件元数据
+// （登记表格/详情展示原始文件名用，登录即可）。
+func (h *Uploads) BatchMeta(w http.ResponseWriter, r *http.Request) {
+	idsRaw := strings.Split(r.URL.Query().Get("ids"), ",")
+	if len(idsRaw) > 100 {
+		Error(w, http.StatusBadRequest, "一次最多查询 100 个文件")
+		return
+	}
+	ids := make([]int64, 0, len(idsRaw))
+	seen := map[int64]bool{}
+	for _, s := range idsRaw {
+		id, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil || id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		JSON(w, http.StatusOK, []any{})
+		return
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := h.handle.Query(
+		`SELECT id, original_name, kind FROM uploads WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询文件元数据失败")
+		return
+	}
+	defer rows.Close()
+	type meta struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	}
+	items := []meta{}
+	for rows.Next() {
+		var m meta
+		if err := rows.Scan(&m.ID, &m.Name, &m.Kind); err != nil {
+			Error(w, http.StatusInternalServerError, "读取文件元数据失败")
+			return
+		}
+		items = append(items, m)
+	}
+	if err := rows.Err(); err != nil {
+		Error(w, http.StatusInternalServerError, "读取文件元数据失败")
+		return
+	}
+	JSON(w, http.StatusOK, items)
 }
 
 // Content GET /api/uploads/{id}/content —— 流式返回文件内容（登录即可访问）。

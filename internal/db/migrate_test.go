@@ -65,3 +65,54 @@ func TestMigrateFieldTypesRebuild(t *testing.T) {
 		t.Fatalf("迁移版本记录不完整: %v", err)
 	}
 }
+
+// TestMigrateOptionsColumns 防回归：0005 重建 options 表时曾丢失 0003 的
+// parent_id 列与 value 唯一索引，迁移链全量执行后必须两者都在。
+func TestMigrateOptionsColumns(t *testing.T) {
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if _, err := handle.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("全量迁移: %v", err)
+	}
+
+	var parentExists int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM pragma_table_info('options') WHERE name = 'parent_id'`).
+		Scan(&parentExists); err != nil || parentExists != 1 {
+		t.Fatalf("options.parent_id 列缺失（0005 重建表遗漏）: %v", err)
+	}
+
+	var uniqueIdx int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_options_set_value'`).
+		Scan(&uniqueIdx); err != nil || uniqueIdx != 1 {
+		t.Fatalf("唯一索引 idx_options_set_value 缺失（0005 重建表遗漏）: %v", err)
+	}
+
+	// 唯一索引应实际生效：同选项集内重复 value 必须被拒绝
+	if _, err := handle.Exec(
+		`INSERT INTO option_sets (code, name, kind) VALUES ('t1', '测试集', 'list')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Exec(
+		`INSERT INTO options (option_set_id, label, value) VALUES (1, '甲', 'a')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Exec(
+		`INSERT INTO options (option_set_id, label, value) VALUES (1, '甲2', 'a')`); err == nil {
+		t.Fatal("同选项集重复 value 应被唯一索引拒绝")
+	}
+
+	// parent_id 自引用应可写入（tree 结构）
+	if _, err := handle.Exec(`
+		INSERT INTO options (option_set_id, parent_id, label, value)
+		VALUES (1, 1, '甲-子', 'a1')`); err != nil {
+		t.Fatalf("parent_id 自引用写入失败: %v", err)
+	}
+}

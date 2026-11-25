@@ -72,6 +72,7 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	uploadsH := api.NewUploads(cfg, handle)
 	authed.HandleFunc("POST /api/uploads", uploadsH.Create)
 	authed.HandleFunc("GET /api/uploads/{id}/content", uploadsH.Content)
+	authed.HandleFunc("GET /api/uploads/batch-meta", uploadsH.BatchMeta)
 
 	// 登记记录（登录即可：所有人可查看；编辑/删除仅限本人或管理员）
 	entriesH := api.NewEntries(cfg, handle)
