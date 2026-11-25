@@ -45,6 +45,8 @@ var builtinPermissions = []struct {
 	{"entry:update", "编辑登记记录", "entries", ""},
 	{"entry:delete", "删除登记记录", "entries", ""},
 
+	{"upload:create", "上传文件", "uploads", ""},
+
 	{"audit:read", "查看审计日志", "audit", ""},
 
 	{"system:read", "查看系统设置", "system", ""},

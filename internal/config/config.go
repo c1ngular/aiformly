@@ -107,8 +107,15 @@ type HeadersConfig struct {
 }
 
 type UploadConfig struct {
-	Enabled     bool `yaml:"enabled"`
-	MaxFileSize int  `yaml:"max_file_size"`
+	Enabled     bool           `yaml:"enabled"`
+	Dir         string         `yaml:"dir"`           // 上传文件存储目录
+	MaxFileSize int            `yaml:"max_file_size"` // 单次上传请求硬上限（字节，含 multipart 开销）
+	MaxSizeMB   map[string]int `yaml:"max_size_mb"`   // kind → 单文件上限（MB）
+}
+
+// UploadKindDefaults 各上传类别单文件默认上限（MB）。
+var UploadKindDefaults = map[string]int{
+	"image": 5, "video": 200, "audio": 20, "file": 50,
 }
 
 type EncryptionConfig struct {
@@ -183,6 +190,20 @@ func (c *Config) validate() error {
 	}
 	if c.Security.Session.CookieName == "" {
 		c.Security.Session.CookieName = "dutymgr_session"
+	}
+	if c.Security.Upload.Dir == "" {
+		c.Security.Upload.Dir = "data/uploads"
+	}
+	if c.Security.Upload.MaxFileSize <= 0 {
+		c.Security.Upload.MaxFileSize = 256 << 20 // 256MB
+	}
+	for kind, def := range UploadKindDefaults {
+		if c.Security.Upload.MaxSizeMB[kind] <= 0 {
+			if c.Security.Upload.MaxSizeMB == nil {
+				c.Security.Upload.MaxSizeMB = map[string]int{}
+			}
+			c.Security.Upload.MaxSizeMB[kind] = def
+		}
 	}
 	return nil
 }

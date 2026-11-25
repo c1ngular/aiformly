@@ -56,6 +56,11 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+// strconvFormatInt int64 转十进制字符串。
+func strconvFormatInt(n int64) string {
+	return strconv.FormatInt(n, 10)
+}
+
 // isUniqueViolation 判断是否 UNIQUE 约束冲突。
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")

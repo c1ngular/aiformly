@@ -18,6 +18,36 @@ const fieldsLoading = ref(false)
 // ========== 选项集 ==========
 const optionSets = ref([])
 
+// ========== 字段类型目录（服务端注册表驱动） ==========
+const fieldTypes = ref([])
+
+function typeDef(code) {
+  return fieldTypes.value.find((t) => t.code === code) || null
+}
+
+function typeLabel(code) {
+  const def = typeDef(code)
+  return def ? def.name : code
+}
+
+const FIELD_TYPE_THEMES = {
+  text: 'default',
+  textarea: 'default',
+  number: 'primary',
+  date: 'warning',
+  datetime: 'warning',
+  select: 'success',
+  multiselect: 'success',
+  user: 'primary',
+  url: 'default',
+  email: 'default',
+  richtext: 'warning',
+  image: 'success',
+  video: 'success',
+  audio: 'success',
+  file: 'success',
+}
+
 // ========== 搜索 ==========
 const searchKeyword = ref('')
 
@@ -30,24 +60,7 @@ const filteredFields = computed(() => {
   )
 })
 
-// 字段类型中文映射
-const FIELD_TYPE_LABELS = {
-  text: '文本',
-  textarea: '多行文本',
-  number: '数字',
-  date: '日期',
-  select: '单选',
-  multiselect: '多选',
-}
-// 字段类型标签主题色
-const FIELD_TYPE_THEMES = {
-  text: 'default',
-  textarea: 'default',
-  number: 'primary',
-  date: 'warning',
-  select: 'success',
-  multiselect: 'success',
-}
+// 字段类型标签主题色（上传等其余类型见 FIELD_TYPE_THEMES）
 
 // 选项集 id → name
 const optionSetMap = computed(() => {
@@ -107,6 +120,10 @@ async function loadOptionSets() {
   optionSets.value = await api.get('/api/option-sets')
 }
 
+async function loadFieldTypes() {
+  fieldTypes.value = await api.get('/api/field-types')
+}
+
 // 切换登记类型
 async function onTypeChange() {
   searchKeyword.value = ''
@@ -122,6 +139,7 @@ async function onEnabledChange(row, val) {
       field_type: row.field_type,
       required: row.required,
       option_set_id: row.option_set_id,
+      config: row.config,
       sort_order: row.sort_order,
       enabled: val,
     })
@@ -174,26 +192,45 @@ const form = reactive({
   field_type: 'text',
   required: false,
   option_set_id: null,
+  config: {},
   enabled: true,
 })
 
-// 动态校验规则：单选类型必须关联选项集
+// 动态校验规则：需要选项集的类型必须关联选项集
 const formRules = computed(() => {
   const rules = {
     name: [{ required: true, message: '请输入字段名称', trigger: 'blur' }],
     key: [{ required: true, message: '请输入字段标识', trigger: 'blur' }],
   }
-  if (['select', 'multiselect'].includes(form.field_type)) {
+  if (needsOptionSet(form.field_type)) {
     rules.option_set_id = [{ required: true, message: '请选择关联选项集', trigger: 'change' }]
   }
   return rules
 })
 
-// 类型选项（六个）
-const fieldTypeOptions = Object.entries(FIELD_TYPE_LABELS).map(([value, label]) => ({ value, label }))
+// 类型选项（由服务端类型目录驱动）
+const fieldTypeOptions = computed(() =>
+  fieldTypes.value.map((t) => ({ value: t.code, label: t.name })),
+)
 
-// 仅 select/multiselect 显示关联选项集
-const showOptionSet = computed(() => ['select', 'multiselect'].includes(form.field_type))
+// 仅需要选项集的类型显示关联选项集
+const showOptionSet = computed(() => needsOptionSet(form.field_type))
+
+// 当前类型的配置项 schema
+const activeConfigSchema = computed(() => typeDef(form.field_type)?.config_schema || [])
+
+// 按 schema 默认值重置 config
+function resetConfig(code) {
+  const cfg = {}
+  for (const p of typeDef(code)?.config_schema || []) {
+    if (p.default !== undefined) cfg[p.key] = p.default
+  }
+  form.config = cfg
+}
+
+function needsOptionSet(code) {
+  return typeDef(code)?.needs_option_set || false
+}
 
 function openCreate() {
   editingId.value = null
@@ -206,6 +243,7 @@ function openCreate() {
     option_set_id: null,
     enabled: true,
   })
+  resetConfig('text')
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
 }
@@ -221,15 +259,21 @@ function openEdit(row) {
     option_set_id: row.option_set_id,
     enabled: row.enabled,
   })
+  try {
+    form.config = JSON.parse(row.config || '{}')
+  } catch {
+    form.config = {}
+  }
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
 }
 
-// 类型切换后非选项类型清空关联选项集
+// 类型切换后清空关联选项集并重置配置为默认值
 function onFieldTypeChange(val) {
-  if (!['select', 'multiselect'].includes(val)) {
+  if (!needsOptionSet(val)) {
     form.option_set_id = null
   }
+  resetConfig(val)
 }
 
 async function onSave() {
@@ -241,6 +285,7 @@ async function onSave() {
     field_type: form.field_type,
     required: form.required,
     option_set_id: showOptionSet.value ? form.option_set_id : null,
+    config: form.config,
     enabled: form.enabled,
   }
   saving.value = true
@@ -267,7 +312,7 @@ async function onSave() {
 // ========== 初始化 ==========
 onMounted(async () => {
   try {
-    await Promise.all([loadRegistryTypes(), loadOptionSets()])
+    await Promise.all([loadRegistryTypes(), loadOptionSets(), loadFieldTypes()])
   } catch (err) {
     MessagePlugin.error(err.message)
   }
@@ -318,7 +363,7 @@ onMounted(async () => {
         </template>
         <template #field_type="{ row }">
           <t-tag :theme="FIELD_TYPE_THEMES[row.field_type] || 'default'" variant="light">
-            {{ FIELD_TYPE_LABELS[row.field_type] || row.field_type }}
+            {{ typeLabel(row.field_type) }}
           </t-tag>
         </template>
         <template #required="{ row }">
@@ -393,6 +438,24 @@ onMounted(async () => {
             placeholder="选择选项集"
           />
         </t-form-item>
+        <!-- 字段配置：按服务端类型目录的 config schema 动态渲染 -->
+        <template v-for="p in activeConfigSchema" :key="p.key">
+          <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
+            <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
+          </t-form-item>
+          <t-form-item v-else-if="p.type === 'number'" :label="p.label" name="config">
+            <t-input-number
+              v-model="form.config[p.key]"
+              :min="p.min"
+              :max="p.max"
+              theme="column"
+              style="width: 100%"
+            />
+          </t-form-item>
+          <t-form-item v-else :label="p.label" name="config">
+            <t-input v-model="form.config[p.key]" clearable />
+          </t-form-item>
+        </template>
         <t-form-item label="启用" name="enabled">
           <t-switch v-model="form.enabled" />
         </t-form-item>

@@ -47,6 +47,14 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	optsH := api.NewOptions(cfg, handle)
 	authed.Handle("GET /api/option-sets", perm(cfg, optsH.List, "option:read"))
 
+	// 字段类型目录（登录即可：字段管理页与登记表单复用）
+	authed.HandleFunc("GET /api/field-types", api.FieldTypesList)
+
+	// 上传文件（内容预览/下载登录即可；上传需 upload:create 权限）
+	uploadsH := api.NewUploads(cfg, handle)
+	authed.Handle("POST /api/uploads", perm(cfg, uploadsH.Create, "upload:create"))
+	authed.HandleFunc("GET /api/uploads/{id}/content", uploadsH.Content)
+
 	// TODO: 后续在此注册 options / entries 等受保护端点
 
 	mux.Handle("/api/", middleware.Chain(authed,

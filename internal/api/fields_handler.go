@@ -2,11 +2,13 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
 )
 
 // Fields 字段管理接口。
@@ -20,22 +22,18 @@ func NewFields(cfg *config.Config, handle *sql.DB) *Fields {
 }
 
 type Field struct {
-	ID             int64  `json:"id"`
-	RegistryTypeID int64  `json:"registry_type_id"`
-	Key            string `json:"key"`
-	Name           string `json:"name"`
-	FieldType      string `json:"field_type"`
-	Required       bool   `json:"required"`
-	OptionSetID    *int64 `json:"option_set_id"`
-	SortOrder      int    `json:"sort_order"`
-	Enabled        bool   `json:"enabled"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
-}
-
-var validFieldTypes = map[string]bool{
-	"text": true, "textarea": true, "number": true,
-	"date": true, "select": true, "multiselect": true,
+	ID             int64           `json:"id"`
+	RegistryTypeID int64           `json:"registry_type_id"`
+	Key            string          `json:"key"`
+	Name           string          `json:"name"`
+	FieldType      string          `json:"field_type"`
+	Required       bool            `json:"required"`
+	OptionSetID    *int64          `json:"option_set_id"`
+	Config         json.RawMessage `json:"config"`
+	SortOrder      int             `json:"sort_order"`
+	Enabled        bool            `json:"enabled"`
+	CreatedAt      string          `json:"created_at"`
+	UpdatedAt      string          `json:"updated_at"`
 }
 
 // ListByType GET /api/registry-types/{id}/fields
@@ -50,7 +48,7 @@ func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.handle.Query(`
 		SELECT id, registry_type_id, key, name, field_type, required,
-		       option_set_id, sort_order, enabled, created_at, updated_at
+		       option_set_id, config, sort_order, enabled, created_at, updated_at
 		FROM fields WHERE registry_type_id = ?
 		ORDER BY sort_order, id`, typeID)
 	if err != nil {
@@ -82,29 +80,36 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Key         string `json:"key"`
-		Name        string `json:"name"`
-		FieldType   string `json:"field_type"`
-		Required    bool   `json:"required"`
-		OptionSetID *int64 `json:"option_set_id"`
-		Enabled     *bool  `json:"enabled"`
+		Key         string          `json:"key"`
+		Name        string          `json:"name"`
+		FieldType   string          `json:"field_type"`
+		Required    bool            `json:"required"`
+		OptionSetID *int64          `json:"option_set_id"`
+		Config      json.RawMessage `json:"config"`
+		Enabled     *bool           `json:"enabled"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if msg := validateFieldBody(body.Key, body.Name, body.FieldType, body.OptionSetID); msg != "" {
-		Error(w, http.StatusBadRequest, msg)
+	if strings.TrimSpace(body.Key) == "" || strings.TrimSpace(body.Name) == "" {
+		Error(w, http.StatusBadRequest, "字段 key 和名称不能为空")
 		return
 	}
-	if !validFieldTypes[body.FieldType] {
+	def, ok := fields.Get(body.FieldType)
+	if !ok {
 		Error(w, http.StatusBadRequest, "不支持的字段类型: "+body.FieldType)
+		return
+	}
+	configJSON, err := def.NormalizeConfig(body.Config)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// 单选/多选必须挂选项集；其他类型清空选项集引用
 	optionSetID := body.OptionSetID
-	if body.FieldType == "select" || body.FieldType == "multiselect" {
+	if def.NeedsOptionSet {
 		if !h.optionSetExists(w, *optionSetID) {
 			return
 		}
@@ -127,10 +132,10 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.handle.Exec(`
 		INSERT INTO fields (registry_type_id, key, name, field_type, required,
-		                    option_set_id, sort_order, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		                    option_set_id, config, sort_order, enabled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		typeID, body.Key, body.Name, body.FieldType, boolToInt(body.Required),
-		optionSetID, sortOrder, boolToInt(enabled))
+		optionSetID, configJSON, sortOrder, boolToInt(enabled))
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该登记类型下字段 key 已存在")
 		return
@@ -142,7 +147,7 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	id, _ := res.LastInsertId()
 	row := h.handle.QueryRow(`
 		SELECT id, registry_type_id, key, name, field_type, required,
-		       option_set_id, sort_order, enabled, created_at, updated_at
+		       option_set_id, config, sort_order, enabled, created_at, updated_at
 		FROM fields WHERE id = ?`, id)
 	field, err := scanField(row)
 	if err != nil {
@@ -166,41 +171,74 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Key         string `json:"key"`
-		Name        string `json:"name"`
-		FieldType   string `json:"field_type"`
-		Required    bool   `json:"required"`
-		OptionSetID *int64 `json:"option_set_id"`
-		SortOrder   int    `json:"sort_order"`
-		Enabled     bool   `json:"enabled"`
+		Key         string          `json:"key"`
+		Name        string          `json:"name"`
+		FieldType   string          `json:"field_type"`
+		Required    bool            `json:"required"`
+		OptionSetID *int64          `json:"option_set_id"`
+		Config      json.RawMessage `json:"config"`
+		SortOrder   int             `json:"sort_order"`
+		Enabled     bool            `json:"enabled"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if msg := validateFieldBody(body.Key, body.Name, body.FieldType, body.OptionSetID); msg != "" {
-		Error(w, http.StatusBadRequest, msg)
+	if strings.TrimSpace(body.Key) == "" || strings.TrimSpace(body.Name) == "" {
+		Error(w, http.StatusBadRequest, "字段 key 和名称不能为空")
 		return
 	}
-	if body.FieldType == "select" || body.FieldType == "multiselect" {
-		if body.OptionSetID == nil {
-			Error(w, http.StatusBadRequest, "单选/多选字段必须关联选项集")
+	def, ok := fields.Get(body.FieldType)
+	if !ok {
+		Error(w, http.StatusBadRequest, "不支持的字段类型: "+body.FieldType)
+		return
+	}
+	configJSON, err := def.NormalizeConfig(body.Config)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// 先读存量：不存在即 404；改类型需检查存量值（避免旧值违反新类型格式）
+	var oldType string
+	if err := h.handle.QueryRow(
+		`SELECT field_type FROM fields WHERE id = ?`, id).Scan(&oldType); err == sql.ErrNoRows {
+		Error(w, http.StatusNotFound, "字段不存在")
+		return
+	} else if err != nil {
+		Error(w, http.StatusInternalServerError, "读取字段失败")
+		return
+	}
+	if oldType != body.FieldType {
+		var valueCount int
+		if err := h.handle.QueryRow(
+			`SELECT COUNT(*) FROM entry_values WHERE field_id = ?`, id).Scan(&valueCount); err != nil {
+			Error(w, http.StatusInternalServerError, "检查字段存量值失败")
 			return
 		}
-		if !h.optionSetExists(w, *body.OptionSetID) {
+		if valueCount > 0 {
+			Error(w, http.StatusConflict, "该字段已有登记数据，不能变更类型；请先清空该字段的存量值")
+			return
+		}
+	}
+
+	// 单选/多选必须挂选项集；其他类型清空选项集引用
+	optionSetID := body.OptionSetID
+	if def.NeedsOptionSet {
+		if !h.optionSetExists(w, *optionSetID) {
 			return
 		}
 	} else {
-		body.OptionSetID = nil
+		optionSetID = nil
 	}
 
 	res, err := h.handle.Exec(`
 		UPDATE fields SET key = ?, name = ?, field_type = ?, required = ?,
-		                  option_set_id = ?, sort_order = ?, enabled = ?,
+		                  option_set_id = ?, config = ?, sort_order = ?, enabled = ?,
 		                  updated_at = datetime('now')
 		WHERE id = ?`,
 		body.Key, body.Name, body.FieldType, boolToInt(body.Required),
-		body.OptionSetID, body.SortOrder, boolToInt(body.Enabled), id)
+		optionSetID, configJSON, body.SortOrder, boolToInt(body.Enabled), id)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该登记类型下字段 key 已存在")
 		return
@@ -300,31 +338,20 @@ func scanField(rs rowScanner) (Field, error) {
 	var f Field
 	var required, enabled int
 	var optionSetID sql.NullInt64
+	var config string
 	err := rs.Scan(&f.ID, &f.RegistryTypeID, &f.Key, &f.Name, &f.FieldType,
-		&required, &optionSetID, &f.SortOrder, &enabled, &f.CreatedAt, &f.UpdatedAt)
+		&required, &optionSetID, &config, &f.SortOrder, &enabled, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		return f, err
 	}
 	f.Required = required == 1
 	f.Enabled = enabled == 1
+	f.Config = json.RawMessage(config)
 	if optionSetID.Valid {
 		v := optionSetID.Int64
 		f.OptionSetID = &v
 	}
 	return f, nil
-}
-
-func validateFieldBody(key, name, fieldType string, optionSetID *int64) string {
-	if strings.TrimSpace(key) == "" || strings.TrimSpace(name) == "" {
-		return "字段 key 和名称不能为空"
-	}
-	if !validFieldTypes[fieldType] {
-		return "不支持的字段类型: " + fieldType
-	}
-	if (fieldType == "select" || fieldType == "multiselect") && optionSetID == nil {
-		return "单选/多选字段必须关联选项集"
-	}
-	return ""
 }
 
 func (h *Fields) typeExists(w http.ResponseWriter, id int64) bool {

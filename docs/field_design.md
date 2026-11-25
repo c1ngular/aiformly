@@ -1,0 +1,197 @@
+# DutyMgr 字段管理设计（Phase 2：字段类型体系）
+
+> 状态：已实现（2026-11-25）。迁移 SQL 已用 sqlite3 验证；服务端 + 字段管理页已落地并完成端到端冒烟。
+> Phase 1（字段/登记类型 CRUD + 字段管理页）已在 ac88298 落地，本文档在其上扩展。
+
+## 1. 目标与原则
+
+- **类型注册表是唯一事实来源**：字段类型的合法清单、显示名、存储语义、特有配置、值校验规则全部收敛到 Go 代码一处；DB 不再用 CHECK 约束锁类型清单。
+- **元数据驱动前端**：服务端通过 `GET /api/field-types` 输出类型目录（含配置项 schema），前端字段管理页的类型下拉、配置表单、登记表单控件全部由目录驱动，加类型不改前端结构。
+- **新增类型零迁移**：加类型 = 注册一个 `FieldTypeDef`（+前端控件映射），不写 SQL 迁移。
+- **值统一 TEXT 存储**：`entry_values.value` 约定不变；多选与多文件均用逗号分隔 id/value。
+- **上传安全红线**：扩展名+MIME 白名单、大小上限、随机落盘文件名、HTML/JS/SVG 等可执行内容一律拒绝或强制下载。
+
+## 2. 现状与问题
+
+| 问题 | 现状表现 |
+|---|---|
+| 类型清单三处重复 | `fields.field_type` CHECK 约束、[fields_handler.go](../internal/api/fields_handler.go) `validFieldTypes` map、前端硬编码下拉 |
+| 新增类型要改迁移 | CHECK 约束导致每加一种类型都要重建表 |
+| 类型无特有配置 | 数字没法限 min/max，文本没法限长度 |
+| 值校验缺失 | 登记值不按类型校验格式与范围 |
+| 上传类字段不存在 | 值班场景的图片/文件登记无承载 |
+
+## 3. 类型注册表（Go）
+
+```go
+// internal/fields/types.go
+type ConfigParam struct {
+    Key      string `json:"key"`       // 如 max_length
+    Type     string `json:"type"`      // number / string
+    Label    string `json:"label"`     // 如 "最大长度"
+    Min, Max any    `json:"-"`         // 取值范围（number 类型）
+    Required bool   `json:"required"`
+}
+
+type FieldTypeDef struct {
+    Code           string                        // text / number / image ...
+    Name           string                        // 显示名（单行文本）
+    Storage        string                        // text / number / date / html / file / user
+    NeedsOptionSet bool                          // select/multiselect 必须挂选项集
+    ConfigSchema   []ConfigParam                 // 配置项 schema（服务端校验 + 前端渲染）
+    Validate       func(value string, cfg map[string]any) error
+}
+
+var registry = map[string]*FieldTypeDef{ ... }  // 注册即生效
+```
+
+- `ConfigSchema` 同时承担两个职责：服务端校验/规范化 `fields.config` JSON（未知键、越界值拒绝），前端按 schema 动态渲染"字段配置"表单。
+- `Validate` 只做值格式校验；必填（required）、选项集存在性由提交逻辑统一处理。
+
+## 4. 类型目录（15 种）
+
+现有 6 种保留，新增 9 种：
+
+| Code | 名称 | Storage | Config 配置项 | 值校验 |
+|---|---|---|---|---|
+| text | 单行文本 | text | `max_length`(默认200), `placeholder` | 长度 ≤ max_length |
+| textarea | 多行文本 | text | `max_length`(默认2000), `placeholder` | 同上 |
+| number | 数字 | number | `min`, `max`, `decimal_places`(0-6，默认 2，0 为整数) | ParseFloat + 范围 + 精度 |
+| date | 日期 | date | — | `2006-01-02` |
+| **datetime** | 日期时间 | date | — | `2006-01-02T15:04:05`（前端选择器带时间） |
+| select | 单选 | text | — | 值 ∈ 选项集启用项 |
+| multiselect | 多选 | text | — | 逗号分隔，逐项 ∈ 启用项，去重 |
+| **user** | 人员 | user | `multiple`(默认 false) | user_id（多选逗号分隔），须为存在用户；展示反查姓名。如"值班人"、"添加人" |
+| **url** | 链接 | text | — | http/https 且可解析 |
+| **email** | 邮箱 | text | — | net/mail 可解析 |
+| **richtext** | 富文本 | html | `max_length`(默认20000) | 入库前白名单净化（§7） |
+| **image** | 图片上传 | file | `max_size_mb`(默认5), `max_count`(默认5) | §6 |
+| **video** | 视频上传 | file | `max_size_mb`(默认200), `max_count`(默认3) | §6 |
+| **audio** | 音频上传 | file | `max_size_mb`(默认20), `max_count`(默认5) | §6 |
+| **file** | 文件上传 | file | `max_size_mb`(默认50), `max_count`(默认10) | §6 |
+
+`NeedsOptionSet` 为 true 的仅 select/multiselect，规则不变（创建/更新时必须挂选项集，其他类型强制清空引用）。
+
+## 5. fields 表变更（迁移 0002，已验证）
+
+- 新增 `config TEXT NOT NULL DEFAULT '{}'`（类型特有配置 JSON）。
+- 去掉 `field_type` CHECK 约束（SQLite 需重建表；在 `foreign_keys=OFF` 下 `CREATE new → INSERT SELECT → DROP → RENAME`，存量数据原样保留，索引重建）。
+- 新增 `uploads` 表（§6）。
+
+```sql
+CREATE TABLE uploads (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    stored_name   TEXT    NOT NULL,      -- 磁盘文件名（随机名 + 白名单扩展名）
+    original_name TEXT    NOT NULL,      -- 用户原始文件名快照
+    mime          TEXT    NOT NULL DEFAULT '',
+    size          INTEGER NOT NULL DEFAULT 0,
+    kind          TEXT    NOT NULL CHECK (kind IN ('image', 'video', 'audio', 'file')),
+    uploaded_by   INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
+```
+
+完整迁移脚本见 `migrations/0002_field_types.sql`（实现时提交）。
+
+## 6. 上传子系统
+
+### 6.1 流程
+
+```
+前端选文件 ──► POST /api/uploads (multipart: file + kind)
+                 │  1) 登录 + upload:create 权限
+                 │  2) kind 合法；大小 ≤ 全局按 kind 上限（config/app.yaml storage）
+                 │  3) 扩展名 ∈ 该 kind 白名单；MIME 探测（http.DetectContentType 前 512B）与扩展名族匹配
+                 │  4) stored_name = crypto/rand 16字节 hex + 扩展名，落盘 uploads_dir
+                 │  5) INSERT uploads；审计 upload:create
+                 └─► 返回 {id, name, size, mime, url}
+
+字段值提交 ──► entry_values.value = 逗号分隔 upload id（同 multiselect 约定）
+              校验：id 均存在 uploads 表、kind 与字段类型匹配、数量 ≤ config.max_count
+展示 ──► GET /api/uploads/{id}/content 流式返回（登录可见）
+```
+
+### 6.2 白名单与上限
+
+| kind | 扩展名 | MIME 族 | 默认全局上限 |
+|---|---|---|---|
+| image | png jpg jpeg gif webp | image/* | 5 MB |
+| video | mp4 webm | video/* | 200 MB |
+| audio | mp3 wav ogg m4a | audio/* | 20 MB |
+| file | pdf doc docx xls xlsx ppt pptx txt zip csv | 按 magic 探测 | 50 MB |
+
+- **拒绝清单优先**：html/htm/svg/js/exe/bat/sh 等无论挂哪个 kind 都拒绝（svg 含 XSS 向量）。
+- `kind=file` 的下载一律 `Content-Disposition: attachment`；image/video/audio 按 inline 返回且 `Content-Type` 用登记的 mime。
+- `fields.config.max_size_mb` 只能 ≤ 全局上限（服务端校验），字段级 `max_count` 1-20。
+- 存量上传不可删除（本轮无删除端点）：entry_values 以逗号分隔 id 引用，无法可靠反查引用关系；孤儿清理留待后续按引用表或定期任务处理。
+
+### 6.3 配置
+
+复用 `config/app.yaml` 既有的 `security.upload` 段（扩展 dir 与按 kind 上限）：
+
+```yaml
+security:
+  upload:
+    enabled: true
+    dir: "/var/lib/dutymgr/uploads"   # 默认 data/uploads；生产随 SQLite 数据目录同寿命
+    max_file_size: 268435456          # 单次上传请求硬上限（字节）
+    max_size_mb: {image: 5, video: 200, audio: 20, file: 50}
+```
+
+字段级 `config.max_size_mb` 只能 ≤ 对应 kind 全局上限；上传目录不入 git。
+
+## 7. 富文本（richtext）安全
+
+- 值为 HTML 文本，直接 TEXT 存 `entry_values.value`。
+- **入库前服务端净化**（白名单：段落/标题/加粗/斜体/列表/链接/表格等结构性标签，剥 script/style/事件属性），引入 `github.com/microcosm-CC/bluemonday`（本仓库首个第三方安全依赖，仅一处用途）。净化在登记 API（Phase 3）落库时接入，本轮类型注册表只做长度校验。
+- 前端编辑器用 wangEditor（TDesign 无自带富文本，官方示例即此集成）；展示时 `v-html` 已净化的内容。
+
+## 8. 值校验分层（登记提交时）
+
+```
+1 必填     required=1 且值为空 → 400
+2 格式     按 Storage/类型：number→ParseFloat、date/datetime→ISO8601、
+           user→user_id 存在 users 表（multiple 时逗号分隔逐个校验）、
+           url/email→格式、file→逗号分隔 upload id 存在且 kind 匹配
+3 范围     config：min/max/decimal_places、max_length、max_count、max_size_mb(上传时)
+4 选项集   select/multiselect 值 ∈ 选项集启用项（option_set_id 引用规则不变）
+```
+
+- 校验失败逐字段返回错误明细（字段 key + 原因），前端定位到具体控件。
+- 存量值不回溯校验：config 收紧只影响后续写入。
+
+## 9. 字段类型变更规则
+
+- 字段**已有登记值**（`entry_values` 存在该 field_id 记录）时：允许改 key/name/config/enabled/sort_order，**拒绝改 field_type**（409，提示先清空该字段存量数据）——避免旧值违反新类型格式成为脏数据。
+- 无值时可自由改类型；改类型时按新类型重置 `option_set_id`（需挂则必填，否则清空）。
+
+## 10. API 变更清单
+
+| 端点 | 变更 | 权限 |
+|---|---|---|
+| `GET /api/field-types` | 新增：类型目录（含 ConfigSchema） | 登录即可（登记表单也要用） |
+| `POST /api/registry-types/{id}/fields` / `PUT /api/fields/{id}` | body 增加 `config`；服务端按 schema 校验并规范化 | field:create / field:update |
+| `PUT /api/fields/{id}` | 有存量值时拒绝改 field_type（409） | field:update |
+| `POST /api/uploads` | 新增：multipart 上传 | upload:create（权限初始化新增） |
+| `GET /api/uploads/{id}/content` | 新增：流式下载/预览 | 登录即可 |
+| `GET /api/registry-types/{id}/fields` 等 | 响应增加 `config` 字段 | 不变 |
+
+审计新增：`upload:create`（detail 存 original_name/size/kind）。
+
+## 11. 前端设计
+
+| 页面/组件 | 变更 |
+|---|---|
+| 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段配置"区，按 ConfigSchema 动态渲染（number 输入 / 文本输入，无配置的类型隐藏该区） |
+| 登记表单（后续 Phase） | 按 field_type 映射控件：t-input / t-textarea / t-input-number / t-date-picker（datetime 开 enableTimePicker）/ t-select / t-tree-select(多选) / user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ url+email 用 t-input 带格式校验 / wangEditor / t-upload（accept 按 kind，多文件按 max_count） |
+| 值展示 | upload 类型渲染缩略图/文件卡片（名字+大小+下载）；richtext 渲染净化后 HTML；user 类型渲染姓名（entries API 按 user_id 反查）；其余直接文本 |
+
+## 12. 路线图
+
+1. **迁移 0002** + Go 类型注册表 + `GET /api/field-types`
+2. fields CRUD 接入 config（schema 校验）+ 类型变更守卫
+3. 上传子系统（存储配置、上传/下载端点、白名单、审计、权限种子）
+4. 值校验分层接入（先于登记 API 实现，Phase 3 直接复用）
+5. 前端字段管理页（类型目录驱动 + config 表单）
+6. 每步 `go vet/build/test` + Docker 环境端到端冒烟

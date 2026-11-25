@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io/fs"
@@ -62,7 +63,23 @@ func applyOne(handle *sql.DB, fsys fs.FS, name, version string) error {
 		return fmt.Errorf("读取脚本: %w", err)
 	}
 
-	tx, err := handle.Begin()
+	// 脚本可能重建表（DROP 被 FK 引用的表），需在事务外临时关闭外键。
+	// PRAGMA foreign_keys 在事务内是 no-op，且只对当前连接生效，
+	// 因此固定走单连接执行；结束后恢复外键并做完整性自检。
+	conn, err := handle.Conn(context.Background())
+	if err != nil {
+		return fmt.Errorf("获取连接: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys = OFF`); err != nil {
+		return fmt.Errorf("关闭外键: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`)
+	}()
+
+	tx, err := conn.BeginTx(context.Background(), nil)
 	if err != nil {
 		return fmt.Errorf("开启事务: %w", err)
 	}
@@ -70,6 +87,18 @@ func applyOne(handle *sql.DB, fsys fs.FS, name, version string) error {
 
 	if _, err := tx.Exec(string(script)); err != nil {
 		return err
+	}
+	// 提交前自检外键一致性，避免重建表破坏引用
+	rows, err := tx.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("外键自检: %w", err)
+	}
+	hasViolation := rows.Next()
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("外键自检: %w", err)
+	}
+	if hasViolation {
+		return fmt.Errorf("外键自检发现不一致数据")
 	}
 	if _, err := tx.Exec(`INSERT INTO schema_migrations (version) VALUES (?)`, version); err != nil {
 		return err
