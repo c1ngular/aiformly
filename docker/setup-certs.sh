@@ -8,8 +8,9 @@ cd "$(dirname "$0")/.."
 mkdir -p bin
 go build -o bin/cert-tool ./cmd/cert-tool
 
-bin/cert-tool ca create --config docker/cert.docker.yaml
-bin/cert-tool https create --config docker/cert.docker.yaml
+# recreate：已存在则归档重建，脚本可重复执行
+bin/cert-tool ca recreate --config docker/cert.docker.yaml
+bin/cert-tool https recreate --config docker/cert.docker.yaml
 bin/cert-tool https sign --config docker/cert.docker.yaml
 bin/cert-tool https verify --config docker/cert.docker.yaml
 
