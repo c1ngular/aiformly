@@ -153,15 +153,20 @@ func backupLoop(ctx context.Context, handle *sql.DB, cfg config.BackupConfig) {
 }
 
 // runRedirectServer 把 HTTP 请求 308 重定向到 HTTPS。
-// 跳转目标按请求 Host 计算（兼容反代/多主机名），缺失时回退配置地址。
+// 跳转目标按请求 Host 计算（兼容反代/多主机名），缺失时回退配置地址；
+// 端口始终取 TLS 监听端口（HTTP 端口可能非默认值）。
 func runRedirectServer(cfg *config.Config) {
-	fallback := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
-		if host == "" {
-			host = fallback
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
 		}
-		http.Redirect(w, r, "https://"+host+r.RequestURI, cfg.HTTPRedirect.StatusCode)
+		if host == "" {
+			host = cfg.Server.Host
+		}
+		http.Redirect(w, r,
+			"https://"+net.JoinHostPort(host, strconv.Itoa(cfg.Server.Port))+r.RequestURI,
+			cfg.HTTPRedirect.StatusCode)
 	})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.HTTPRedirect.Port)),

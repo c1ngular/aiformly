@@ -21,11 +21,11 @@ build_release.sh ──► release/<version>/ ──► deploy_ssh.sh (SSH, duty
   │                   ├─ server.crt/key        ├─ system 供给（幂等）
   │                   ├─ app.yaml              ├─ certs 推送（0600/0750）
   │                   └─ SHA256SUMS            ├─ app 原子切换 + DB 快照
-  │                                            ├─ verify（调用 cmd/smoke 逻辑）
+  │                                            ├─ verify（脚本内只读校验：health/证书/私钥/sshd/防火墙）
   └─ windows 安装包（独立分发，不入 Bundle）      └─ rollback（失败自动/手动）
 
-docker compose（本机测试）: 消费同一 Bundle（RELEASE build-arg）或源码构建；
-                            验证复用 cmd/smoke 对 https://localhost。
+docker compose（本机测试）: 消费同一 Bundle（Dockerfile.release + DUTYMGR_IMAGE）或源码构建；
+                            验证用 curl 对 https://localhost/api/health。
 ```
 
 - 两个部署目标（生产 systemd / 本机 Docker），**一个产物源、一套验证实现**。
@@ -114,18 +114,18 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
 | certs | bind-mount `docker/test-certs/https` → `/opt/dutymgr/certs` |
 | app 切换 | 重建镜像 / 重挂新二进制 |
 | rollback | 上一镜像 tag |
-| verify | 同一 cmd/smoke，目标 https://localhost |
+| verify | 同一 curl health 检查，目标 https://localhost |
 
 实现：`docker/Dockerfile.release` 直接 COPY Bundle 内二进制（`TARGETARCH` 自动选架构）；compose 经 `DUTYMGR_IMAGE=dutymgr:bundle` 切换运行 Bundle 镜像（缺省仍为源码构建）。
 证书：`docker/cert.docker.yaml`（SAN localhost/127.0.0.1）独立于生产 cert.yaml；`docker/setup-certs.sh` 生成。
 
-## 7. 实施路线图（依赖顺序）
+## 7. 实施路线图（已完成，2026-11-25）
 
-1. **前端内嵌**：`go:embed frontend/dist` + routes 静态服务（服务端当前仅 /api/*）＋ HTTP 重定向 Location 修复（用请求 Host 而非 0.0.0.0）。
-2. **DB 备份实现**：app.yaml `backup` 段当前无代码消费；实现快照/保留期，供 app 阶段依赖。
-3. **build_release.sh**：DAG、矩阵构建、SHA256、CA 门禁。
-4. **deploy_ssh.sh**（分批）：preflight/system → certs → app → rollback/status/verify。
-5. 验证阶梯：全新 VM 跑 `all` → 第二次跑 `certs`/`app`（兼作幂等测试）→ Docker RELEASE 模式复验同一 Bundle。
+1. ✅ **前端内嵌**：`go:embed frontend/dist` + routes 静态服务（SPA fallback + 分级缓存）＋ HTTP 重定向 Location 修复（请求 Host + TLS 端口）。
+2. ✅ **DB 备份实现**：`internal/db/backup.go`（VACUUM INTO + AES-GCM + 保留期 + 单测）；`dutymgr -backup` CLI 一次性入口。
+3. ✅ **build_release.sh**：DAG、amd64/arm64 矩阵、SHA256SUMS、证书只读门禁 + CA 新鲜度门禁。
+4. ✅ **deploy_ssh.sh**：全部子命令（system/certs/app/rollback/status/verify/all + --dry-run/--release/--version）。
+5. ⏳ 验证阶梯（待真实服务器）：全新 VM 跑 `all` → 第二次跑 `system`/`certs`/`app`（兼作幂等测试）→ `verify` 全 pass → Docker Bundle 模式复验同一产物。
 
 ## 8. 已知依赖与风险
 

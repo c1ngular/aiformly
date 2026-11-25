@@ -4,12 +4,13 @@
 //
 // CA 证书在编译时内嵌（go:embed ca.crt），因此 EXE 自包含、无需携带证书文件。
 // 流程: 校验内嵌 CA -> 打印指纹 -> 检测管理员权限（缺失时触发 UAC 重启自身）
-//      -> certutil 安装 -> 安装后复核指纹。
+//
+//	-> certutil 安装 -> 安装后复核指纹。
 package main
 
 import (
-	_ "embed"
 	"crypto/x509"
+	_ "embed"
 	"encoding/pem"
 	"fmt"
 	"os"

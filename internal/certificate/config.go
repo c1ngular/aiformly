@@ -23,10 +23,10 @@ type HTTPSSettings struct {
 
 // CertificateConfig 对应 cert.yaml 中的 certificate 段。
 type CertificateConfig struct {
-	Organization string     `yaml:"organization"`
-	CommonName   string     `yaml:"common_name"`
-	DNSSANs      []string   `yaml:"dns_san"`
-	IPSANs       []string   `yaml:"ip_san"`
+	Organization string        `yaml:"organization"`
+	CommonName   string        `yaml:"common_name"`
+	DNSSANs      []string      `yaml:"dns_san"`
+	IPSANs       []string      `yaml:"ip_san"`
 	CA           CASettings    `yaml:"ca"`
 	HTTPS        HTTPSSettings `yaml:"https"`
 }

@@ -29,7 +29,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    # 提取文件头注释块（至 set -eu 前），去掉 "# " 前缀
+    awk 'NR>=2 && /^set -eu$/{exit} NR>=2' "$0" | sed 's/^# \{0,1\}//'
 }
 
 CMD="${1:-}"

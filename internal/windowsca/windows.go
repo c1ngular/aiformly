@@ -16,8 +16,8 @@ import (
 )
 
 var (
-	modshell32           = syscall.NewLazyDLL("shell32.dll")
-	procIsUserAnAdmin    = modshell32.NewProc("IsUserAnAdmin")
+	modshell32        = syscall.NewLazyDLL("shell32.dll")
+	procIsUserAnAdmin = modshell32.NewProc("IsUserAnAdmin")
 )
 
 // IsAdmin 检测当前进程是否具有管理员权限。
