@@ -1,0 +1,134 @@
+# DutyMgr 部署流水线设计
+
+> 状态：设计定稿（2026-11-25，与项目约定同步）。实现按文末路线图分步进行。
+
+## 1. 目标与原则
+
+- **构建与部署分离**：构建产物为一个版本化 Release Bundle；部署脚本只消费 Bundle，不现场编译。
+- **配置即真相**：脚本零硬编码。SSH 连接来自 `config/cert.yaml` 的 `deploy` 段；系统供给来自 `config/server.yaml`；应用运行时来自 `config/app.yaml`（配置三分法不变）。
+- **幂等**：所有供给步骤写成"ensure"声明式操作（ensure 用户存在、ensure 目录+权限），任何命令可安全重跑。
+- **数据红线**：`/var/lib/dutymgr`（SQLite）在安装/回滚中绝不触碰，唯一例外是升级前快照到 `/var/backups/dutymgr/app`。
+- **显式优于魔法**：在未初始化的服务器上运行 `app`/`certs` 必须在 preflight 快速失败并提示 `deploy_ssh.sh all`，而不是自动补跑 system 阶段。回滚只逆转当前命令造成的变更。
+- **私钥不入分发包**：嵌入规则见 §3。
+
+## 2. 架构总览
+
+```
+workstation                                server (openEuler, amd64/arm64)
+───────────                                ──────────────────────────────
+build_release.sh ──► release/<version>/ ──► deploy_ssh.sh (SSH, dutyadmin)
+  │                   ├─ dutymgr 二进制        ├─ preflight（deployment.check_*）
+  │                   ├─ server.crt/key        ├─ system 供给（幂等）
+  │                   ├─ app.yaml              ├─ certs 推送（0600/0750）
+  │                   └─ SHA256SUMS            ├─ app 原子切换 + DB 快照
+  │                                            ├─ verify（调用 cmd/smoke 逻辑）
+  └─ windows 安装包（独立分发，不入 Bundle）      └─ rollback（失败自动/手动）
+
+docker compose（本机测试）: 消费同一 Bundle（RELEASE build-arg）或源码构建；
+                            验证复用 cmd/smoke 对 https://localhost。
+```
+
+- 两个部署目标（生产 systemd / 本机 Docker），**一个产物源、一套验证实现**。
+- deploy_ssh.sh 不增加 Docker 模式：systemd→docker restart、供给→镜像构建的映射由 compose 声明式承担，避免脚本分叉。
+
+## 3. 产物嵌入规则
+
+| 内容 | 嵌入？ | 理由 |
+|---|---|---|
+| frontend/dist | ✅ go:embed 进二进制 | 公开静态资源；配合 systemd `protect_system: strict` |
+| ca.crt → Windows 安装包 | ✅（现状保留） | 公开证书，客户端信任所需 |
+| server.crt / server.key | ❌ 保持文件 `/opt/dutymgr/certs/` | 私钥可轮换、按主机签发；二进制 0755 与 private_key 0600 冲突；防止分发包泄漏私钥 |
+| app.yaml | ❌ 保持文件 `/etc/dutymgr/` | 配置变更不应触发重建 |
+
+推论：cert-tool 的 sign/verify/archive 流程不变；证书轮换 = 重新 sign → `deploy_ssh.sh certs`，无需重建二进制。
+可选（远期）：`tls.cert_file` 缺失时按配置开关自动生成临时自签证书（仅测试用，不含私钥分发）。
+
+## 4. build_release.sh（构建侧 DAG）
+
+```
+cert-tool(ca 存在性检查) ─┬─► Windows 安装包（内嵌 ca.crt，独立分发）
+                          └─► server.crt/key
+frontend: vite build ──► dist ──┐
+backend:  go build (CGO=0) ◄────┘─ go:embed ──► dutymgr-linux-{amd64,arm64}
+全部产物 ──► release/<version>/ + SHA256SUMS
+```
+
+- 版本戳：`git describe --always --tags`；Bundle 内含 `VERSION` 文件。
+- 多架构：`GOOS=linux` × `GOARCH=amd64,arm64` 矩阵；`server.yaml architecture: "auto"` 由部署端 `uname -m` 解析。
+- **CA 新鲜度门禁**：`certs/ca/ca.crt` 摘要与 Windows 安装包内嵌值比对，不一致则拒绝构建并提示重跑 `build_windows_clients.sh`（可 `--force` 覆盖）。
+- `release/` 加入 .gitignore。
+
+## 5. deploy_ssh.sh（部署侧）
+
+### 5.1 CLI（沿用 cert-tool 风格）
+
+```sh
+用法: deploy_ssh.sh <命令> [选项]
+
+命令:
+  all       首次部署: preflight → system → certs → app → verify
+  system    仅系统供给（幂等）
+  certs     仅推送/轮换证书 → 服务器端归档旧证书 → 重启 → 校验
+  app       部署新版本: 上传 → SHA256 → DB 快照 → 原子切换 → 重启 → 验证
+  rollback  回滚到上一版本（--version 指定）
+  status    只读: 当前版本、证书有效期、服务健康
+  verify    只读: 运行部署后校验（verify_https_after_install）
+
+选项:
+  --config <路径>    cert.yaml 路径，默认 config/cert.yaml
+  --release <路径>   Bundle 目录，默认 release/latest
+  --version <v>      rollback 目标版本
+  --dry-run          打印将执行的操作清单，不做变更
+  --yes              跳过交互确认
+未知命令 exit 2，阶段失败 exit 非 0（rollback 自动执行后仍返回失败码）。
+```
+
+### 5.2 阶段要点
+
+- **preflight**：`server.yaml deployment.check_*`（OS/openEuler、架构、systemd、firewalld、SSH key）；`app`/`certs` 在新机器上快速失败。
+- **system**：dutyadmin/dutymgr 用户、目录树（server.yaml `directories`）、权限（`permissions`）、firewalld 规则、SSH 加固、SELinux（enforcing）。全部 ensure 语义。
+- **certs**：上传 server.crt/key → 服务器端归档旧文件（同 cert-tool 的 `archive/<时间戳>/` 模式）→ 权限 0600/0750 → restart → verify。
+- **app**：上传 Bundle → SHA256 校验 → DB 快照 → 解包至 `/opt/dutymgr/releases/<version>/` → **`current` 符号链接原子切换** → restart → verify → 失败自动回滚。
+- **rollback**：切回上一版本符号链接（或 `--version`）→ restart → verify。仅逆转当前变更，不回滚数据库（SQLite 由升级前快照兜底，人工恢复）。
+
+### 5.3 服务器目录布局（与 server.yaml directories 对齐）
+
+```
+/opt/dutymgr/
+├── releases/<version>/dutymgr      # 只读二进制
+├── releases/<version>/VERSION
+├── current -> releases/<version>/  # systemd ExecStart 指向 current/dutymgr
+└── certs/{server.crt,server.key,archive/<时间戳>/}
+/etc/dutymgr/{app.yaml,keys/}       # 0750
+/var/lib/dutymgr/dutymgr.db         # 0700，唯一数据
+/var/log/dutymgr/  /var/backups/dutymgr/{app,}
+```
+
+systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/dutymgr/current/dutymgr -config /etc/dutymgr/app.yaml`，`NoNewPrivileges` 等按既有配置生成。
+
+## 6. Docker 测试环境复用（已有 docker/ 目录）
+
+| deploy_ssh.sh 阶段 | Docker 对应 |
+|---|---|
+| system 供给 | 镜像构建（docker/Dockerfile） |
+| certs | bind-mount `docker/test-certs/https` → `/opt/dutymgr/certs` |
+| app 切换 | 重建镜像 / 重挂新二进制 |
+| rollback | 上一镜像 tag |
+| verify | 同一 cmd/smoke，目标 https://localhost |
+
+计划增强：Dockerfile 支持 `--build-arg RELEASE=release/<version>/`，直接 COPY Bundle 内二进制（缺省回退为源码构建），保证"本机测的就是要发布的"。
+证书：`docker/cert.docker.yaml`（SAN localhost/127.0.0.1）独立于生产 cert.yaml；`docker/setup-certs.sh` 生成。
+
+## 7. 实施路线图（依赖顺序）
+
+1. **前端内嵌**：`go:embed frontend/dist` + routes 静态服务（服务端当前仅 /api/*）＋ HTTP 重定向 Location 修复（用请求 Host 而非 0.0.0.0）。
+2. **DB 备份实现**：app.yaml `backup` 段当前无代码消费；实现快照/保留期，供 app 阶段依赖。
+3. **build_release.sh**：DAG、矩阵构建、SHA256、CA 门禁。
+4. **deploy_ssh.sh**（分批）：preflight/system → certs → app → rollback/status/verify。
+5. 验证阶梯：全新 VM 跑 `all` → 第二次跑 `certs`/`app`（兼作幂等测试）→ Docker RELEASE 模式复验同一 Bundle。
+
+## 8. 已知依赖与风险
+
+- 拉取基础镜像需经镜像源（docker.m.daocloud.io）后 retag；本机代理 127.0.0.1:10808 需在线。
+- Windows 安装包与 CA 的一致性依赖构建顺序，由 §4 门禁兜底。
+- SQLite 无主从：单实例假设；备份/快照是唯一恢复手段，app 阶段强制先快照。
