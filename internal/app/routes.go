@@ -27,43 +27,61 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/auth/me", authH.Me)
 	authed.HandleFunc("POST /api/auth/logout", authH.Logout)
+	authed.HandleFunc("PUT /api/me", authH.UpdateMe)
+	authed.HandleFunc("PUT /api/me/password", authH.ChangeMyPassword)
 
-	// 登记类型
+	// 用户管理（仅管理员）
+	usersH := api.NewUsers(cfg, handle)
+	authed.Handle("GET /api/users", adminOnly(cfg, usersH.List))
+	authed.Handle("POST /api/users", adminOnly(cfg, usersH.Create))
+	authed.Handle("PUT /api/users/{id}", adminOnly(cfg, usersH.Update))
+	authed.Handle("PUT /api/users/{id}/password", adminOnly(cfg, usersH.ResetPassword))
+	authed.Handle("DELETE /api/users/{id}", adminOnly(cfg, usersH.Delete))
+
+	// 登记类型（配置类功能仅管理员可操作）
 	regH := api.NewRegistry(cfg, handle)
-	authed.Handle("GET /api/registry-types", perm(cfg, regH.List, "registry_type:read"))
-	authed.Handle("POST /api/registry-types", perm(cfg, regH.Create, "registry_type:create"))
-	authed.Handle("PUT /api/registry-types/{id}", perm(cfg, regH.Update, "registry_type:update"))
-	authed.Handle("DELETE /api/registry-types/{id}", perm(cfg, regH.Delete, "registry_type:delete"))
+	authed.Handle("GET /api/registry-types", adminOnly(cfg, regH.List))
+	authed.Handle("POST /api/registry-types", adminOnly(cfg, regH.Create))
+	authed.Handle("PUT /api/registry-types/{id}", adminOnly(cfg, regH.Update))
+	authed.Handle("DELETE /api/registry-types/{id}", adminOnly(cfg, regH.Delete))
 
 	// 字段管理
 	fieldsH := api.NewFields(cfg, handle)
-	authed.Handle("GET /api/registry-types/{id}/fields", perm(cfg, fieldsH.ListByType, "field:read"))
-	authed.Handle("POST /api/registry-types/{id}/fields", perm(cfg, fieldsH.Create, "field:create"))
-	authed.Handle("PUT /api/registry-types/{id}/fields/sort", perm(cfg, fieldsH.Sort, "field:update"))
-	authed.Handle("PUT /api/fields/{id}", perm(cfg, fieldsH.Update, "field:update"))
-	authed.Handle("DELETE /api/fields/{id}", perm(cfg, fieldsH.Delete, "field:delete"))
+	authed.Handle("GET /api/registry-types/{id}/fields", adminOnly(cfg, fieldsH.ListByType))
+	authed.Handle("POST /api/registry-types/{id}/fields", adminOnly(cfg, fieldsH.Create))
+	authed.Handle("PUT /api/registry-types/{id}/fields/sort", adminOnly(cfg, fieldsH.Sort))
+	authed.Handle("PUT /api/fields/{id}", adminOnly(cfg, fieldsH.Update))
+	authed.Handle("DELETE /api/fields/{id}", adminOnly(cfg, fieldsH.Delete))
 
 	// 选项集/选项管理
 	optsH := api.NewOptions(cfg, handle)
-	authed.Handle("GET /api/option-sets", perm(cfg, optsH.ListSets, "option:read"))
-	authed.Handle("POST /api/option-sets", perm(cfg, optsH.CreateSet, "option:create"))
-	authed.Handle("PUT /api/option-sets/{id}", perm(cfg, optsH.UpdateSet, "option:update"))
-	authed.Handle("DELETE /api/option-sets/{id}", perm(cfg, optsH.DeleteSet, "option:delete"))
-	authed.Handle("GET /api/option-sets/{id}/options", perm(cfg, optsH.ListOptions, "option:read"))
-	authed.Handle("POST /api/option-sets/{id}/options", perm(cfg, optsH.CreateOptions, "option:create"))
-	authed.Handle("PUT /api/option-sets/{id}/options/sort", perm(cfg, optsH.Sort, "option:update"))
-	authed.Handle("PUT /api/options/{id}", perm(cfg, optsH.UpdateOption, "option:update"))
-	authed.Handle("DELETE /api/options/{id}", perm(cfg, optsH.DeleteOption, "option:delete"))
+	authed.Handle("GET /api/option-sets", adminOnly(cfg, optsH.ListSets))
+	authed.Handle("POST /api/option-sets", adminOnly(cfg, optsH.CreateSet))
+	authed.Handle("PUT /api/option-sets/{id}", adminOnly(cfg, optsH.UpdateSet))
+	authed.Handle("DELETE /api/option-sets/{id}", adminOnly(cfg, optsH.DeleteSet))
+	authed.Handle("GET /api/option-sets/{id}/options", adminOnly(cfg, optsH.ListOptions))
+	authed.Handle("POST /api/option-sets/{id}/options", adminOnly(cfg, optsH.CreateOptions))
+	authed.Handle("PUT /api/option-sets/{id}/options/sort", adminOnly(cfg, optsH.Sort))
+	authed.Handle("PUT /api/options/{id}", adminOnly(cfg, optsH.UpdateOption))
+	authed.Handle("DELETE /api/options/{id}", adminOnly(cfg, optsH.DeleteOption))
 
 	// 字段类型目录（登录即可：字段管理页与登记表单复用）
 	authed.HandleFunc("GET /api/field-types", api.FieldTypesList)
 
-	// 上传文件（内容预览/下载登录即可；上传需 upload:create 权限）
+	// 上传文件（登录即可：普通用户登记时也需要上传）
 	uploadsH := api.NewUploads(cfg, handle)
-	authed.Handle("POST /api/uploads", perm(cfg, uploadsH.Create, "upload:create"))
+	authed.HandleFunc("POST /api/uploads", uploadsH.Create)
 	authed.HandleFunc("GET /api/uploads/{id}/content", uploadsH.Content)
 
-	// TODO: 后续在此注册 options / entries 等受保护端点
+	// 登记记录（登录即可：所有人可查看；编辑/删除仅限本人或管理员）
+	entriesH := api.NewEntries(cfg, handle)
+	authed.Handle("GET /api/registry-types/{id}/entries", http.HandlerFunc(entriesH.List))
+	authed.Handle("POST /api/registry-types/{id}/entries", http.HandlerFunc(entriesH.Create))
+	authed.Handle("GET /api/entries/{id}", http.HandlerFunc(entriesH.Get))
+	authed.Handle("PUT /api/entries/{id}", http.HandlerFunc(entriesH.Update))
+	authed.Handle("DELETE /api/entries/{id}", http.HandlerFunc(entriesH.Delete))
+	// 人员选择器数据源（user 类型字段用，登录即可）
+	authed.HandleFunc("GET /api/users/options", entriesH.UserOptions)
 
 	mux.Handle("/api/", middleware.Chain(authed,
 		middleware.Session(cfg, handle),
@@ -106,7 +124,7 @@ func newSPAHandler(distFS fs.FS) http.Handler {
 	})
 }
 
-// perm 组合 handler 与权限校验中间件。
-func perm(cfg *config.Config, h http.HandlerFunc, code string) http.Handler {
-	return middleware.Chain(h, middleware.RequirePermission(cfg, code))
+// adminOnly 组合 handler 与管理员校验中间件。
+func adminOnly(cfg *config.Config, h http.HandlerFunc) http.Handler {
+	return middleware.Chain(h, middleware.RequireAdmin(cfg))
 }

@@ -38,6 +38,21 @@ export const api = {
   put: (path, body) => request('PUT', path, body),
   del: (path) => request('DELETE', path),
 
+  // 上传：multipart 表单（CSRF 头照常携带，body 不做 JSON 序列化）
+  async upload(path, formData) {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': getCookie('dutymgr_session_csrf') },
+      body: formData,
+      credentials: 'same-origin',
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      throw new Error(data.error || '上传失败')
+    }
+    return data
+  },
+
   // 登录：成功后将用户信息写入 localStorage 作为会话标记
   async login(username, password) {
     const user = await request('POST', '/api/auth/login', { username, password })

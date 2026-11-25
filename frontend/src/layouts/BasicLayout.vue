@@ -1,11 +1,10 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import {
   UserIcon,
   UsergroupIcon,
-  SecuredIcon,
   ViewListIcon,
   CheckCircleIcon,
   EditIcon,
@@ -21,32 +20,47 @@ const router = useRouter()
 
 const collapsed = ref(false)
 
-// 从 localStorage 读取当前登录用户信息（角色名暂用 mock，待后端角色接口就绪后替换）
-const userName = ref('未登录')
-const userRole = ref('系统管理员')
-try {
-  const cached = JSON.parse(localStorage.getItem('dutymgr_user') || 'null')
-  if (cached) {
-    userName.value = cached.display_name || cached.username || '未登录'
+// 从 localStorage 读取当前登录用户信息（登录接口返回，含角色）
+const currentUser = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('dutymgr_user') || 'null') || {}
+  } catch {
+    return {}
   }
-} catch {
-  // 解析失败时保持默认展示
-}
+})()
+const userName = ref(currentUser.display_name || currentUser.username || '未登录')
+const isAdmin = computed(() => currentUser.role === 'admin')
+const userRole = computed(() => (isAdmin.value ? '管理员' : '普通用户'))
 
 const profileVisible = ref(false)
-
 const activeMenu = computed(() => route.path)
 
-const menus = [
-  { path: '/dashboard', title: '仪表盘', icon: () => DashboardIcon },
-  { path: '/users', title: '用户管理', icon: () => UserIcon },
-  { path: '/roles', title: '角色管理', icon: () => UsergroupIcon },
-  { path: '/permissions', title: '权限管理', icon: () => SecuredIcon },
+// 启动时从服务端刷新用户信息（兼容旧版本 localStorage 缓存缺少 role 字段的情况）
+onMounted(async () => {
+  try {
+    const me = await api.get('/api/auth/me')
+    Object.assign(currentUser, me)
+    userName.value = me.display_name || me.username || '未登录'
+    localStorage.setItem('dutymgr_user', JSON.stringify(currentUser))
+  } catch {
+    // 会话失效时由接口层与路由守卫处理
+  }
+})
+
+// 普通用户仅可见仪表盘与值班登记管理，配置/用户/系统类菜单仅管理员可见
+const adminMenus = [
+  { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   { path: '/fields', title: '字段管理', icon: () => ViewListIcon },
   { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
-  { path: '/registry', title: '登记管理', icon: () => EditIcon },
   { path: '/system', title: '系统管理', icon: () => SettingIcon },
 ]
+const menus = computed(() => {
+  const common = [
+    { path: '/dashboard', title: '仪表盘', icon: () => DashboardIcon },
+    { path: '/registry', title: '值班登记管理', icon: () => EditIcon },
+  ]
+  return isAdmin.value ? [...common, ...adminMenus] : common
+})
 
 function onMenuChange(newValue) {
   if (typeof newValue === 'string' && newValue !== route.path) {
@@ -56,13 +70,79 @@ function onMenuChange(newValue) {
 
 function onDropdownClick(data) {
   if (data.value === 'profile') {
-    profileVisible.value = true
+    openProfile()
   } else if (data.value === 'logout') {
     // 调用登出接口并跳转登录页
     api
       .logout()
       .then(() => router.push('/login'))
       .catch((err) => MessagePlugin.error(err.message))
+  }
+}
+
+// ========== 个人信息弹窗 ==========
+const profileForm = reactive({ display_name: '', email: '', phone: '' })
+const pwdForm = reactive({ old_password: '', new_password: '', confirm_password: '' })
+const profileSaving = ref(false)
+
+async function openProfile() {
+  profileVisible.value = true
+  pwdForm.old_password = ''
+  pwdForm.new_password = ''
+  pwdForm.confirm_password = ''
+  try {
+    const me = await api.get('/api/auth/me')
+    profileForm.display_name = me.display_name || ''
+    profileForm.email = me.email || ''
+    profileForm.phone = me.phone || ''
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+async function saveProfile() {
+  profileSaving.value = true
+  try {
+    await api.put('/api/me', {
+      display_name: profileForm.display_name,
+      email: profileForm.email,
+      phone: profileForm.phone,
+    })
+    // 同步本地缓存的姓名
+    currentUser.display_name = profileForm.display_name
+    userName.value = profileForm.display_name || currentUser.username
+    localStorage.setItem('dutymgr_user', JSON.stringify(currentUser))
+    MessagePlugin.success('个人信息已保存')
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    profileSaving.value = false
+  }
+}
+
+async function changePassword() {
+  if (pwdForm.new_password.length < 6) {
+    MessagePlugin.warning('新密码长度至少 6 位')
+    return
+  }
+  if (pwdForm.new_password !== pwdForm.confirm_password) {
+    MessagePlugin.warning('两次输入的新密码不一致')
+    return
+  }
+  profileSaving.value = true
+  try {
+    await api.put('/api/me/password', {
+      old_password: pwdForm.old_password,
+      new_password: pwdForm.new_password,
+    })
+    pwdForm.old_password = ''
+    pwdForm.new_password = ''
+    pwdForm.confirm_password = ''
+    MessagePlugin.success('密码修改成功')
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    profileSaving.value = false
   }
 }
 </script>
@@ -78,7 +158,7 @@ function onDropdownClick(data) {
       >
         <template #logo>
           <div class="logo" @click="router.push('/dashboard')">
-            <span class="logo-title">值班登记管理系统</span>
+            <span class="logo-title">舆情值班登记管理系统</span>
           </div>
         </template>
         <template #operations>
@@ -109,9 +189,42 @@ function onDropdownClick(data) {
       v-model:visible="profileVisible"
       header="修改个人信息"
       mode="modal"
-      :confirm-btn="{ content: '保存', theme: 'primary' }"
+      :footer="false"
+      width="480px"
     >
-      功能建设中
+      <t-form label-width="80px" @submit.prevent>
+        <t-form-item label="姓名">
+          <t-input v-model="profileForm.display_name" placeholder="显示姓名" />
+        </t-form-item>
+        <t-form-item label="邮箱">
+          <t-input v-model="profileForm.email" placeholder="邮箱" />
+        </t-form-item>
+        <t-form-item label="手机号">
+          <t-input v-model="profileForm.phone" placeholder="手机号" />
+        </t-form-item>
+        <t-form-item label-width="0">
+          <t-button theme="primary" :loading="profileSaving" @click="saveProfile">
+            保存个人信息
+          </t-button>
+        </t-form-item>
+      </t-form>
+      <t-divider>修改密码</t-divider>
+      <t-form label-width="80px" @submit.prevent>
+        <t-form-item label="旧密码">
+          <t-input v-model="pwdForm.old_password" type="password" placeholder="当前密码" />
+        </t-form-item>
+        <t-form-item label="新密码">
+          <t-input v-model="pwdForm.new_password" type="password" placeholder="至少 6 位" />
+        </t-form-item>
+        <t-form-item label="确认密码">
+          <t-input v-model="pwdForm.confirm_password" type="password" placeholder="再次输入新密码" />
+        </t-form-item>
+        <t-form-item label-width="0">
+          <t-button theme="warning" :loading="profileSaving" @click="changePassword">
+            修改密码
+          </t-button>
+        </t-form-item>
+      </t-form>
     </t-dialog>
     <t-layout>
       <t-aside :width="collapsed ? '64px' : '232px'">

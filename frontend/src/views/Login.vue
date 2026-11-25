@@ -38,7 +38,7 @@ async function onSubmit({ validateResult }) {
 <template>
   <div class="login-page">
     <t-card class="login-card" hover-shadow>
-      <h2 class="login-title">值班登记管理系统</h2>
+      <h2 class="login-title">舆情值班登记管理系统</h2>
       <p class="login-subtitle">请登录后继续使用</p>
       <t-form
         ref="formRef"

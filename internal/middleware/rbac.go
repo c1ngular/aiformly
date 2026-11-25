@@ -2,17 +2,17 @@ package middleware
 
 import (
 	"net/http"
-	"slices"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
 )
 
-// RequirePermission 按 RBAC 权限码校验当前用户，默认拒绝。
+// RequireAdmin 校验当前用户为管理员（普通用户返回 403）。
 // 需在 Session 中间件之后使用（依赖 context 中的用户信息）。
-func RequirePermission(cfg *config.Config, code string) Middleware {
+func RequireAdmin(cfg *config.Config) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !cfg.Authorization.Enabled {
+				// 开发模式关闭鉴权时放行（与原权限开关语义一致）
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -21,8 +21,8 @@ func RequirePermission(cfg *config.Config, code string) Middleware {
 				writeError(w, http.StatusUnauthorized, "未登录")
 				return
 			}
-			if !slices.Contains(u.Permissions, code) {
-				writeError(w, http.StatusForbidden, "无权限执行此操作")
+			if !u.IsAdmin() {
+				writeError(w, http.StatusForbidden, "仅管理员可执行此操作")
 				return
 			}
 			next.ServeHTTP(w, r)

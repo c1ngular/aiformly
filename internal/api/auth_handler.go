@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/auth"
@@ -43,13 +44,14 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		displayName string
 		hash        string
 		status      string
+		role        string
 		attempts    int
 		lockedUntil sql.NullString
 	)
 	err := a.handle.QueryRow(`
-		SELECT id, display_name, password_hash, status, failed_login_attempts, locked_until
+		SELECT id, display_name, password_hash, status, role, failed_login_attempts, locked_until
 		FROM users WHERE username = ?`, body.Username).
-		Scan(&id, &displayName, &hash, &status, &attempts, &lockedUntil)
+		Scan(&id, &displayName, &hash, &status, &role, &attempts, &lockedUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		a.auditLoginFailed(0, body.Username, r)
 		Error(w, http.StatusUnauthorized, "用户名或密码错误")
@@ -116,6 +118,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		"id":           id,
 		"username":     body.Username,
 		"display_name": displayName,
+		"role":         role,
 		"csrf_token":   csrfToken,
 	})
 }
@@ -137,26 +140,112 @@ func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// Me GET /api/auth/me
+// Me GET /api/auth/me —— 当前用户完整个人信息（含角色）。
 func (a *Auth) Me(w http.ResponseWriter, r *http.Request) {
 	u := middleware.FromContextUser(r.Context())
 	if u == nil {
 		Error(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if u.Roles == nil {
-		u.Roles = []string{}
-	}
-	if u.Permissions == nil {
-		u.Permissions = []string{}
+	var (
+		displayName, email, phone, role, status string
+	)
+	err := a.handle.QueryRow(`
+		SELECT display_name, email, phone, role, status
+		FROM users WHERE id = ?`, u.ID).
+		Scan(&displayName, &email, &phone, &role, &status)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询用户信息失败")
+		return
 	}
 	JSON(w, http.StatusOK, map[string]any{
 		"id":           u.ID,
 		"username":     u.Username,
-		"display_name": u.DisplayName,
-		"roles":        u.Roles,
-		"permissions":  u.Permissions,
+		"display_name": displayName,
+		"email":        email,
+		"phone":        phone,
+		"role":         role,
+		"status":       status,
 	})
+}
+
+// UpdateMe PUT /api/me —— 本人修改个人信息（姓名/邮箱/手机号，不含角色与状态）。
+func (a *Auth) UpdateMe(w http.ResponseWriter, r *http.Request) {
+	u := middleware.FromContextUser(r.Context())
+	if u == nil {
+		Error(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	var body struct {
+		DisplayName string `json:"display_name"`
+		Email       string `json:"email"`
+		Phone       string `json:"phone"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := a.handle.Exec(`
+		UPDATE users SET display_name = ?, email = ?, phone = ?,
+		                 updated_at = datetime('now')
+		WHERE id = ?`,
+		strings.TrimSpace(body.DisplayName), body.Email, body.Phone, u.ID); err != nil {
+		Error(w, http.StatusInternalServerError, "更新个人信息失败")
+		return
+	}
+	if a.cfg.Audit.Enabled && a.cfg.Audit.RecordDataChanges {
+		WriteAudit(a.handle, u.ID, u.Username, "me:update", "user",
+			strconvFormatInt(u.ID), "", clientIP(r), r.UserAgent())
+	}
+	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// ChangeMyPassword PUT /api/me/password —— 本人修改密码（需校验旧密码）。
+func (a *Auth) ChangeMyPassword(w http.ResponseWriter, r *http.Request) {
+	u := middleware.FromContextUser(r.Context())
+	if u == nil {
+		Error(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	var body struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(body.NewPassword) < 6 {
+		Error(w, http.StatusBadRequest, "新密码长度至少 6 位")
+		return
+	}
+	var hash string
+	if err := a.handle.QueryRow(
+		`SELECT password_hash FROM users WHERE id = ?`, u.ID).Scan(&hash); err != nil {
+		Error(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+	ok, err := auth.VerifyPassword(body.OldPassword, hash)
+	if err != nil || !ok {
+		Error(w, http.StatusBadRequest, "旧密码错误")
+		return
+	}
+	newHash, err := auth.HashPassword(body.NewPassword, a.cfg.Security.PasswordHash)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "密码加密失败")
+		return
+	}
+	if _, err := a.handle.Exec(`
+		UPDATE users SET password_hash = ?, updated_at = datetime('now')
+		WHERE id = ?`, newHash, u.ID); err != nil {
+		Error(w, http.StatusInternalServerError, "修改密码失败")
+		return
+	}
+	if a.cfg.Audit.Enabled && a.cfg.Audit.RecordDataChanges {
+		WriteAudit(a.handle, u.ID, u.Username, "me:change_password", "user",
+			strconvFormatInt(u.ID), "", clientIP(r), r.UserAgent())
+	}
+	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (a *Auth) auditLoginFailed(userID int64, username string, r *http.Request) {

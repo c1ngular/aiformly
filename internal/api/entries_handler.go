@@ -1,0 +1,540 @@
+package api
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/microcosm-cc/bluemonday"
+
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
+)
+
+// Entries 登记记录接口：动态字段的增删改查 + 按字段筛选。
+// 权限模型：登录即可查看全部记录与新建；编辑/删除仅限本人创建的记录
+// 或管理员。
+type Entries struct {
+	cfg    *config.Config
+	handle *sql.DB
+}
+
+func NewEntries(cfg *config.Config, handle *sql.DB) *Entries {
+	return &Entries{cfg: cfg, handle: handle}
+}
+
+// richtextPolicy 富文本入库净化白名单（UGC 级：段落/标题/加粗/斜体/列表/
+// 链接/图片/表格等结构性标签，剥 script/style/事件属性）。
+var richtextPolicy = bluemonday.UGCPolicy()
+
+type entryRow struct {
+	ID            int64           `json:"id"`
+	CreatedBy     int64           `json:"created_by"`
+	Values        json.RawMessage `json:"values"`
+	CreatedByName string          `json:"created_by_name"`
+	UpdatedByName string          `json:"updated_by_name"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
+}
+
+const entrySelect = `
+	SELECT e.id, e.created_by, e.created_at, e.updated_at,
+	       cu.display_name, uu.display_name
+	FROM entries e
+	JOIN users cu ON cu.id = e.created_by
+	JOIN users uu ON uu.id = e.updated_by`
+
+// List GET /api/registry-types/{id}/entries
+func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
+	typeID, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		return
+	}
+	page := queryInt(r, "page", 1)
+	pageSize := queryInt(r, "page_size", 20)
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
+
+	where := []string{"e.registry_type_id = ?"}
+	args := []any{typeID}
+	if from := r.URL.Query().Get("from"); from != "" {
+		where = append(where, "e.created_at >= ?")
+		args = append(args, from)
+	}
+	if to := r.URL.Query().Get("to"); to != "" {
+		where = append(where, "e.created_at <= ?")
+		args = append(args, to+" 23:59:59")
+	}
+	// 按字段筛选：f_{field_id}=value，多选按 token 匹配
+	if _, err := h.addFieldFilters(r, typeID, &where, &args); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 关键字：对本类型文本类字段做 LIKE
+	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		where = append(where, `e.id IN (
+			SELECT DISTINCT v.entry_id FROM entry_values v
+			JOIN fields f ON f.id = v.field_id
+			WHERE f.registry_type_id = ? AND f.enabled = 1
+			  AND f.field_type IN ('text', 'textarea', 'url', 'email')
+			  AND v.value LIKE ? ESCAPE '\')`)
+		args = append(args, typeID, "%"+likeEscape(q)+"%")
+	}
+	whereSQL := "WHERE " + strings.Join(where, " AND ")
+
+	var total int
+	if err := h.handle.QueryRow(
+		`SELECT COUNT(*) FROM entries e `+whereSQL, args...).Scan(&total); err != nil {
+		Error(w, http.StatusInternalServerError, "统计登记记录失败")
+		return
+	}
+
+	listArgs := append(slices.Clone(args), pageSize, (page-1)*pageSize)
+	rows, err := h.handle.Query(entrySelect+` `+whereSQL+`
+		ORDER BY e.created_at DESC, e.id DESC LIMIT ? OFFSET ?`, listArgs...)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询登记记录失败")
+		return
+	}
+	defer rows.Close()
+
+	ids := []int64{}
+	items := []entryRow{}
+	for rows.Next() {
+		var e entryRow
+		if err := rows.Scan(&e.ID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
+			&e.CreatedByName, &e.UpdatedByName); err != nil {
+			Error(w, http.StatusInternalServerError, "读取登记记录失败")
+			return
+		}
+		ids = append(ids, e.ID)
+		items = append(items, e)
+	}
+	if err := rows.Err(); err != nil {
+		Error(w, http.StatusInternalServerError, "读取登记记录失败")
+		return
+	}
+
+	valueMaps, err := h.loadValues(ids)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取字段值失败")
+		return
+	}
+	for i := range items {
+		items[i].Values = valueMaps[items[i].ID]
+	}
+	JSON(w, http.StatusOK, map[string]any{
+		"total": total, "page": page, "page_size": pageSize, "items": items,
+	})
+}
+
+// Get GET /api/entries/{id}（登录即可查看全部记录）
+func (h *Entries) Get(w http.ResponseWriter, r *http.Request) {
+	e, ok := h.entryByID(w, r)
+	if !ok {
+		return
+	}
+	valueMaps, err := h.loadValues([]int64{e.ID})
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取字段值失败")
+		return
+	}
+	e.Values = valueMaps[e.ID]
+	JSON(w, http.StatusOK, e)
+}
+
+// Create POST /api/registry-types/{id}/entries，body: {"values": {field_id: value}}
+func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
+	typeID, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		return
+	}
+	var body struct {
+		Values map[string]string `json:"values"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 登记类型的启用字段 + 校验
+	enabled, err := h.loadEnabledFields(typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取字段定义失败")
+		return
+	}
+	clean, err := h.validateValues(enabled, body.Values)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	u := currentUser(r)
+	tx, err := h.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "开启事务失败")
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`
+		INSERT INTO entries (registry_type_id, created_by, updated_by)
+		VALUES (?, ?, ?)`, typeID, u.ID, u.ID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "创建登记记录失败")
+		return
+	}
+	entryID, _ := res.LastInsertId()
+	for fieldID, value := range clean {
+		if _, err := tx.Exec(
+			`INSERT INTO entry_values (entry_id, field_id, value) VALUES (?, ?, ?)`,
+			entryID, fieldID, value); err != nil {
+			Error(w, http.StatusInternalServerError, "写入字段值失败")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		Error(w, http.StatusInternalServerError, "提交登记记录失败")
+		return
+	}
+	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
+		detail := fmt.Sprintf("fields=%d", len(clean))
+		WriteAudit(h.handle, u.ID, u.Username, "entry:create", "entry",
+			strconvFormatInt(entryID), detail, clientIP(r), r.UserAgent())
+	}
+	JSON(w, http.StatusOK, map[string]any{"id": entryID, "status": "ok"})
+}
+
+// Update PUT /api/entries/{id}（全量替换 values）
+func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
+	e, ok := h.entryOr403(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Values map[string]string `json:"values"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	enabled, err := h.loadEnabledFields(e.RegistryTypeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取字段定义失败")
+		return
+	}
+	clean, err := h.validateValues(enabled, body.Values)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	u := currentUser(r)
+	tx, err := h.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "开启事务失败")
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+		UPDATE entries SET updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
+		u.ID, e.ID); err != nil {
+		Error(w, http.StatusInternalServerError, "更新登记记录失败")
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM entry_values WHERE entry_id = ?`, e.ID); err != nil {
+		Error(w, http.StatusInternalServerError, "更新字段值失败")
+		return
+	}
+	for fieldID, value := range clean {
+		if _, err := tx.Exec(
+			`INSERT INTO entry_values (entry_id, field_id, value) VALUES (?, ?, ?)`,
+			e.ID, fieldID, value); err != nil {
+			Error(w, http.StatusInternalServerError, "写入字段值失败")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		Error(w, http.StatusInternalServerError, "提交更新失败")
+		return
+	}
+	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
+		detail := fmt.Sprintf("fields=%d", len(clean))
+		WriteAudit(h.handle, u.ID, u.Username, "entry:update", "entry",
+			strconvFormatInt(e.ID), detail, clientIP(r), r.UserAgent())
+	}
+	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// Delete DELETE /api/entries/{id}
+func (h *Entries) Delete(w http.ResponseWriter, r *http.Request) {
+	e, ok := h.entryOr403(w, r)
+	if !ok {
+		return
+	}
+	u := currentUser(r)
+	if _, err := h.handle.Exec(`DELETE FROM entries WHERE id = ?`, e.ID); err != nil {
+		Error(w, http.StatusInternalServerError, "删除登记记录失败")
+		return
+	}
+	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
+		WriteAudit(h.handle, u.ID, u.Username, "entry:delete", "entry",
+			strconvFormatInt(e.ID), "", clientIP(r), r.UserAgent())
+	}
+	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// UserOptions GET /api/users/options —— 人员字段选择器数据源（登录即可）。
+func (h *Entries) UserOptions(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.handle.Query(
+		`SELECT id, username, display_name FROM users
+		 WHERE status = 'active' ORDER BY id`)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+	defer rows.Close()
+	type userOption struct {
+		ID          int64  `json:"id"`
+		Username    string `json:"username"`
+		DisplayName string `json:"display_name"`
+	}
+	list := []userOption{}
+	for rows.Next() {
+		var u userOption
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName); err != nil {
+			Error(w, http.StatusInternalServerError, "读取用户失败")
+			return
+		}
+		list = append(list, u)
+	}
+	JSON(w, http.StatusOK, list)
+}
+
+// ---------- 内部辅助 ----------
+
+// entryWithMeta 带登记类型的条目（内部用）。
+type entryWithMeta struct {
+	entryRow
+	RegistryTypeID int64
+	CreatedBy      int64
+}
+
+func (h *Entries) canManageAll(u *middleware.User) bool {
+	return u.IsAdmin()
+}
+
+// entryByID 取条目（不做归属校验，查看用）。
+func (h *Entries) entryByID(w http.ResponseWriter, r *http.Request) (*entryWithMeta, bool) {
+	id, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的登记记录 ID")
+		return nil, false
+	}
+	var e entryWithMeta
+	err = h.handle.QueryRow(`
+		SELECT e.id, e.registry_type_id, e.created_by, e.created_at, e.updated_at,
+		       cu.display_name, uu.display_name
+		FROM entries e
+		JOIN users cu ON cu.id = e.created_by
+		JOIN users uu ON uu.id = e.updated_by
+		WHERE e.id = ?`, id).
+		Scan(&e.ID, &e.RegistryTypeID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
+			&e.CreatedByName, &e.UpdatedByName)
+	if err == sql.ErrNoRows {
+		Error(w, http.StatusNotFound, "登记记录不存在")
+		return nil, false
+	} else if err != nil {
+		Error(w, http.StatusInternalServerError, "读取登记记录失败")
+		return nil, false
+	}
+	return &e, true
+}
+
+// entryOr403 取条目并做归属校验：管理员或本人创建方可操作。
+func (h *Entries) entryOr403(w http.ResponseWriter, r *http.Request) (*entryWithMeta, bool) {
+	e, ok := h.entryByID(w, r)
+	if !ok {
+		return nil, false
+	}
+	u := currentUser(r)
+	if !h.canManageAll(u) && e.CreatedBy != u.ID {
+		Error(w, http.StatusForbidden, "只能操作本人创建的登记记录")
+		return nil, false
+	}
+	return e, true
+}
+
+// loadEnabledFields 加载登记类型启用的字段（按排序）。
+func (h *Entries) loadEnabledFields(typeID int64) ([]Field, error) {
+	rows, err := h.handle.Query(`
+		SELECT id, registry_type_id, key, name, field_type, required,
+		       option_set_id, config, sort_order, enabled, created_at, updated_at
+		FROM fields WHERE registry_type_id = ? AND enabled = 1
+		ORDER BY sort_order, id`, typeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []Field{}
+	for rows.Next() {
+		f, err := scanField(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, f)
+	}
+	return list, rows.Err()
+}
+
+// validateValues 校验提交的字段值：
+// 未知 field_id 拒绝；required 空值拒绝；非必填空值跳过（不写行）；
+// 逐字段 ValidateValueFull；richtext 净化。返回 fieldID → 入库值。
+func (h *Entries) validateValues(enabled []Field, values map[string]string) (map[int64]string, error) {
+	byID := make(map[int64]Field, len(enabled))
+	for _, f := range enabled {
+		byID[f.ID] = f
+	}
+	clean := make(map[int64]string, len(values))
+	for key, value := range values {
+		fieldID, err := strconv.ParseInt(key, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("无效的字段 ID: %s", key)
+		}
+		f, ok := byID[fieldID]
+		if !ok {
+			return nil, fmt.Errorf("字段 %s 不存在或未启用", key)
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			if f.Required {
+				return nil, fmt.Errorf("字段 %s 为必填项", f.Name)
+			}
+			continue // 非必填空值不写行
+		}
+		var optionSetID *int64
+		if f.OptionSetID != nil {
+			optionSetID = f.OptionSetID
+		}
+		if err := fields.ValidateValueFull(h.handle, fields.FieldRef{
+			FieldType:   f.FieldType,
+			Config:      string(f.Config),
+			OptionSetID: optionSetID,
+		}, value); err != nil {
+			return nil, fmt.Errorf("字段 %s: %v", f.Name, err)
+		}
+		if f.FieldType == "richtext" {
+			value = richtextPolicy.Sanitize(value)
+		}
+		clean[fieldID] = value
+	}
+	// 漏提交的必填字段
+	for _, f := range enabled {
+		if f.Required {
+			if _, ok := clean[f.ID]; !ok {
+				return nil, fmt.Errorf("字段 %s 为必填项", f.Name)
+			}
+		}
+	}
+	return clean, nil
+}
+
+// addFieldFilters 解析 f_{field_id} 查询参数并追加 EXISTS 筛选。
+// 仅接受本类型启用字段的 ID；多选值按逗号 token 匹配。
+func (h *Entries) addFieldFilters(r *http.Request, typeID int64, where *[]string, args *[]any) (bool, error) {
+	enabled, err := h.loadEnabledFields(typeID)
+	if err != nil {
+		return false, err
+	}
+	valid := make(map[int64]bool, len(enabled))
+	for _, f := range enabled {
+		valid[f.ID] = true
+	}
+	found := false
+	for key, value := range r.URL.Query() {
+		if !strings.HasPrefix(key, "f_") || len(value) == 0 || value[0] == "" {
+			continue
+		}
+		fieldID, err := strconv.ParseInt(strings.TrimPrefix(key, "f_"), 10, 64)
+		if err != nil || !valid[fieldID] {
+			return false, fmt.Errorf("无效的筛选字段: %s", key)
+		}
+		*where = append(*where, `EXISTS (SELECT 1 FROM entry_values v
+			WHERE v.entry_id = e.id AND v.field_id = ?
+			  AND (v.value = ? OR (',' || v.value || ',') LIKE ('%,' || ? || ',%')))`)
+		*args = append(*args, fieldID, value[0], value[0])
+		found = true
+	}
+	return found, nil
+}
+
+// loadValues 批量取字段值，聚合为 entryID → {"字段ID": 值} 的 JSON。
+func (h *Entries) loadValues(ids []int64) (map[int64]json.RawMessage, error) {
+	out := make(map[int64]json.RawMessage, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := h.handle.Query(
+		`SELECT entry_id, field_id, value FROM entry_values
+		 WHERE entry_id IN (`+placeholders[:len(placeholders)-1]+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	raw := make(map[int64]map[string]string, len(ids))
+	for _, id := range ids {
+		raw[id] = map[string]string{}
+	}
+	for rows.Next() {
+		var entryID, fieldID int64
+		var value string
+		if err := rows.Scan(&entryID, &fieldID, &value); err != nil {
+			return nil, err
+		}
+		raw[entryID][strconvFormatInt(fieldID)] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for id, m := range raw {
+		b, err := json.Marshal(m)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = b
+	}
+	return out, nil
+}
+
+func likeEscape(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	return strings.ReplaceAll(s, `_`, `\_`)
+}
+
+func queryInt(r *http.Request, key string, def int) int {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}

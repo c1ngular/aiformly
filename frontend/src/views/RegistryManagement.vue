@@ -1,14 +1,646 @@
-<script setup>
-import { useRoute } from 'vue-router'
+<template>
+  <div class="page-container">
+    <t-card title="值班登记管理" bordered>
+      <template #actions>
+        <t-select
+          v-model="activeTypeId"
+          :options="registryTypes.map((t) => ({ value: t.id, label: t.name }))"
+          placeholder="切换登记类型"
+          style="width: 180px"
+          @change="onTypeChange"
+        />
+        <t-button theme="primary" :disabled="!activeTypeId" @click="openCreate">
+          <template #icon><t-icon name="add" /></template>
+          新增登记
+        </t-button>
+      </template>
 
-const route = useRoute()
+      <!-- 筛选栏 -->
+      <div class="filter-bar">
+        <t-input v-model="filters.q" clearable placeholder="关键字（文本类字段）" style="width: 220px" />
+        <t-date-picker v-model="filters.from" clearable placeholder="起始日期" style="width: 150px" />
+        <t-date-picker v-model="filters.to" clearable placeholder="截止日期" style="width: 150px" />
+        <template v-for="f in filterableFields" :key="f.id">
+          <t-select
+            v-model="filters.fields[f.id]"
+            clearable
+            :options="enabledOptionChoices(f)"
+            :placeholder="f.name"
+            style="width: 150px"
+          />
+        </template>
+        <t-button variant="outline" @click="applyFilters">筛选</t-button>
+        <t-button variant="text" @click="resetFilters">重置</t-button>
+      </div>
+
+      <t-table
+        :data="entries"
+        :columns="columns"
+        row-key="id"
+        :loading="loading"
+        :pagination="pagination"
+        hover
+      >
+        <template #op="{ row }">
+          <t-space size="small">
+            <t-link theme="primary" hover="color" @click="openEdit(row)">编辑</t-link>
+            <t-popconfirm theme="danger" content="确定删除该登记记录？" @confirm="deleteEntry(row)">
+              <t-link theme="danger" hover="color">删除</t-link>
+            </t-popconfirm>
+          </t-space>
+        </template>
+        <template #empty>
+          <span>{{ activeTypeId ? '暂无登记记录' : '请先在"登记类型"中创建类型' }}</span>
+        </template>
+      </t-table>
+    </t-card>
+
+    <!-- 新增/编辑抽屉 -->
+    <t-drawer
+      v-model:visible="drawerVisible"
+      :header="editingId ? '编辑登记' : '新增登记'"
+      size="620px"
+      :footer="true"
+    >
+      <t-form ref="formRef" label-width="120px">
+        <t-form-item
+          v-for="f in fields"
+          :key="f.id"
+          :label="f.name + (f.required ? ' *' : '')"
+        >
+          <!-- 文本类 -->
+          <t-input
+            v-if="['text', 'url', 'email'].includes(f.field_type)"
+            v-model="formModel[f.id]"
+            clearable
+            :placeholder="configOf(f).placeholder || ''"
+          />
+          <t-textarea
+            v-else-if="f.field_type === 'textarea'"
+            v-model="formModel[f.id]"
+            :autosize="{ minRows: 3 }"
+            :placeholder="configOf(f).placeholder || ''"
+          />
+          <!-- 数字 -->
+          <t-input-number
+            v-else-if="f.field_type === 'number'"
+            v-model="formModel[f.id]"
+            :min="configOf(f).min ?? undefined"
+            :max="configOf(f).max ?? undefined"
+            :precision="configOf(f).decimal_places ?? undefined"
+            theme="column"
+            style="width: 200px"
+          />
+          <!-- 日期/日期时间 -->
+          <t-date-picker
+            v-else-if="f.field_type === 'date'"
+            v-model="formModel[f.id]"
+            clearable
+            style="width: 200px"
+          />
+          <t-date-picker
+            v-else-if="f.field_type === 'datetime'"
+            v-model="formModel[f.id]"
+            clearable
+            enable-time-picker
+            format="YYYY-MM-DD HH:mm:ss"
+            style="width: 240px"
+          />
+          <!-- 单选（选项集 kind 决定平铺/级联） -->
+          <t-select
+            v-else-if="f.field_type === 'select' && !isTreeSet(f)"
+            v-model="formModel[f.id]"
+            clearable
+            :options="enabledOptionChoices(f)"
+          />
+          <t-cascader
+            v-else-if="f.field_type === 'select'"
+            v-model="formModel[f.id]"
+            clearable
+            :options="treeChoices(f, false)"
+          />
+          <!-- 多选 -->
+          <t-select
+            v-else-if="f.field_type === 'multiselect' && !isTreeSet(f)"
+            v-model="formModel[f.id]"
+            clearable
+            multiple
+            :min-collapsed-num="3"
+            :options="enabledOptionChoices(f)"
+          />
+          <t-tree-select
+            v-else-if="f.field_type === 'multiselect'"
+            v-model="formModel[f.id]"
+            clearable
+            multiple
+            :min-collapsed-num="3"
+            :data="treeChoices(f, true)"
+            :tree-props="{ keys: { label: 'label', value: 'value', children: 'children' } }"
+          />
+          <!-- 人员 -->
+          <t-select
+            v-else-if="f.field_type === 'user'"
+            v-model="formModel[f.id]"
+            clearable
+            filterable
+            :multiple="configOf(f).multiple === 1"
+            :min-collapsed-num="3"
+            :options="userChoices"
+          />
+          <!-- 上传 -->
+          <div v-else-if="isUpload(f)" class="upload-area">
+            <t-upload
+              :accept="acceptOf(f)"
+              :request-method="uploadRequest(f)"
+              :max="Number(configOf(f).max_count) || 5"
+              tips="上传成功后自动登记"
+            />
+            <div v-if="(formModel[f.id] || []).length" class="upload-files">
+              <t-tag
+                v-for="(fid, idx) in formModel[f.id]"
+                :key="fid"
+                variant="outline"
+                closable
+                @close="removeUpload(f, idx)"
+              >
+                <a :href="`/api/uploads/${fid}/content`" target="_blank" rel="noopener">文件 #{{ fid }}</a>
+              </t-tag>
+            </div>
+          </div>
+          <!-- 富文本 -->
+          <div v-else-if="f.field_type === 'richtext'" class="richtext-area">
+            <Toolbar class="richtext-toolbar" :editor="editorOf(f)" :default-config="toolbarConfig" />
+            <Editor
+              v-model="formModel[f.id]"
+              class="richtext-editor"
+              :default-config="editorConfig(f)"
+              @on-created="(editor) => onEditorCreated(f, editor)"
+            />
+          </div>
+        </t-form-item>
+        <t-empty v-if="fields.length === 0" description="该登记类型暂无启用字段，请先在字段管理中配置" />
+      </t-form>
+      <template #footer>
+        <t-space>
+          <t-button variant="outline" @click="drawerVisible = false">取消</t-button>
+          <t-button theme="primary" :loading="saving" @click="save">保存</t-button>
+        </t-space>
+      </template>
+    </t-drawer>
+  </div>
+</template>
+
+<script setup>
+import '@wangeditor/editor/dist/css/style.css'
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
+import { MessagePlugin } from 'tdesign-vue-next'
+import api from '../api/client'
+
+const UPLOAD_ACCEPT = {
+  image: '.png,.jpg,.jpeg,.gif,.webp',
+  video: '.mp4,.webm',
+  audio: '.mp3,.wav,.ogg,.m4a',
+  file: '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.csv',
+}
+
+// 当前登录用户（登录时写入 localStorage）
+const myRole = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('dutymgr_user') || '{}').role || 'normal'
+  } catch {
+    return 'normal'
+  }
+})()
+const myId = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('dutymgr_user') || '{}').id
+  } catch {
+    return null
+  }
+})()
+// 管理员可操作全部记录；普通用户仅本人创建的
+const canManageAll = computed(() => myRole === 'admin')
+
+// ========== 基础数据 ==========
+const registryTypes = ref([])
+const activeTypeId = ref(null)
+const fields = ref([])
+const usersList = ref([])
+const optionsBySet = reactive({}) // setId -> { kind, list, byValue, byId }
+
+// ========== 列表 ==========
+const entries = ref([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = 20
+const loading = ref(false)
+const filters = reactive({ q: '', from: '', to: '', fields: {} })
+
+const filterableFields = computed(() =>
+  fields.value.filter((f) => ['select', 'multiselect'].includes(f.field_type)),
+)
+
+const pagination = computed(() => ({
+  current: page.value,
+  pageSize,
+  total: total.value,
+  showJumper: true,
+  onChange(current) {
+    page.value = current
+    loadEntries()
+  },
+}))
+
+const columns = computed(() => {
+  const cols = fields.value.map((f) => ({
+    colKey: `f${f.id}`,
+    title: f.name,
+    minWidth: 140,
+    ellipsis: f.field_type !== 'richtext',
+    cell: (_h, { row }) =>
+      h('span', { innerHTML: formatCell(f, (row.values || {})[String(f.id)]) }),
+  }))
+  cols.push(
+    { colKey: 'created_by_name', title: '提交人', width: 100 },
+    { colKey: 'created_at', title: '提交时间', width: 170 },
+    { colKey: 'op', title: '操作', width: 120 },
+  )
+  return cols
+})
+
+// 行操作按权限/属主显示（服务端同样硬校验）
+const rowEditable = (row) => canManageAll.value || row.created_by === myId
+
+// ========== 值展示 ==========
+function optionLabel(setId, value) {
+  const set = optionsBySet[setId]
+  if (!set) return value
+  const opt = set.byValue[value]
+  return opt ? `${opt.label}` : value
+}
+
+function optionLabelPath(setId, value) {
+  const set = optionsBySet[setId]
+  if (!set) return value
+  let opt = set.byValue[value]
+  if (!opt) return value
+  const parts = [opt.label]
+  while (opt && opt.parent_id) {
+    opt = set.byId[opt.parent_id]
+    if (opt) parts.unshift(opt.label)
+  }
+  return parts.join(' / ')
+}
+
+function stripHtml(html) {
+  return String(html).replace(/<[^>]*>/g, '').trim() || '（富文本）'
+}
+
+function formatCell(field, raw) {
+  if (!raw) return '—'
+  const esc = (s) =>
+    String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  switch (field.field_type) {
+    case 'select':
+      return esc(isTreeSet(field) ? optionLabelPath(field.option_set_id, raw) : optionLabel(field.option_set_id, raw))
+    case 'multiselect':
+      return esc(raw.split(',').map((v) => optionLabel(field.option_set_id, v)).join('、'))
+    case 'user':
+      return esc(raw.split(',').map((id) => userName(id)).join('、'))
+    case 'richtext':
+      return esc(stripHtml(raw).slice(0, 40))
+    case 'upload': {
+      const ids = raw.split(',')
+      return ids
+        .map((id) => `<a href="/api/uploads/${esc(id)}/content" target="_blank" rel="noopener">文件#${esc(id)}</a>`)
+        .join(' ')
+    }
+    case 'url':
+      return `<a href="${esc(raw)}" target="_blank" rel="noopener noreferrer">${esc(raw.slice(0, 40))}</a>`
+    default:
+      return esc(raw)
+  }
+}
+
+function userName(id) {
+  const u = usersList.value.find((x) => String(x.id) === String(id))
+  return u ? u.display_name || u.username : `#${id}`
+}
+
+// ========== 数据加载 ==========
+async function loadRegistryTypes() {
+  registryTypes.value = await api.get('/api/registry-types')
+  if (!activeTypeId.value && registryTypes.value.length) {
+    activeTypeId.value = registryTypes.value[0].id
+  }
+}
+
+async function loadFields() {
+  if (!activeTypeId.value) {
+    fields.value = []
+    return
+  }
+  fields.value = await api.get(`/api/registry-types/${activeTypeId.value}/fields`)
+  fields.value = fields.value.filter((f) => f.enabled)
+  // 拉取关联选项集的选项（展示与表单都要用）
+  for (const f of fields.value) {
+    if (f.option_set_id && !optionsBySet[f.option_set_id]) {
+      const list = await api.get(`/api/option-sets/${f.option_set_id}/options`)
+      const byValue = {}
+      const byId = {}
+      for (const o of list) {
+        byValue[o.value] = o
+        byId[o.id] = o
+      }
+      optionsBySet[f.option_set_id] = {
+        kind: list.length && list[0].parent_id != null ? 'tree' : 'list',
+        list,
+        byValue,
+        byId,
+      }
+    }
+  }
+}
+
+async function loadUsers() {
+  usersList.value = await api.get('/api/users/options')
+}
+
+async function loadEntries() {
+  if (!activeTypeId.value) return
+  loading.value = true
+  try {
+    const params = new URLSearchParams()
+    params.set('page', page.value)
+    params.set('page_size', pageSize)
+    if (filters.q) params.set('q', filters.q)
+    if (filters.from) params.set('from', filters.from)
+    if (filters.to) params.set('to', filters.to)
+    for (const [fid, val] of Object.entries(filters.fields)) {
+      if (val != null && val !== '') params.set(`f_${fid}`, String(val))
+    }
+    const res = await api.get(`/api/registry-types/${activeTypeId.value}/entries?${params}`)
+    entries.value = res.items
+    total.value = res.total
+  } finally {
+    loading.value = false
+  }
+}
+
+function onTypeChange() {
+  page.value = 1
+  fields.value = []
+  loadFields().then(loadEntries)
+}
+
+function applyFilters() {
+  page.value = 1
+  loadEntries()
+}
+
+function resetFilters() {
+  Object.assign(filters, { q: '', from: '', to: '', fields: {} })
+  page.value = 1
+  loadEntries()
+}
+
+// ========== 表单 ==========
+const drawerVisible = ref(false)
+const editingId = ref(null)
+const saving = ref(false)
+const formRef = ref(null)
+const formModel = reactive({}) // fieldId -> 表单值（类型各异：string/array/number）
+
+const editors = reactive({}) // fieldId -> editor 实例（富文本销毁用）
+const toolbarConfig = { excludeKeys: ['group-video'] }
+const editorBase = {
+  placeholder: '输入富文本内容',
+  MENU_CONF: {},
+}
+
+function configOf(f) {
+  try {
+    return JSON.parse(f.config || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+const isTreeSet = (f) => optionsBySet[f.option_set_id]?.kind === 'tree'
+const isUpload = (f) => ['image', 'video', 'audio', 'file'].includes(f.field_type)
+
+function acceptOf(f) {
+  return UPLOAD_ACCEPT[f.field_type] || ''
+}
+
+// 启用选项（表单选择用）
+function enabledOptionChoices(f) {
+  const set = optionsBySet[f.option_set_id]
+  if (!set) return []
+  return set.list.filter((o) => o.enabled).map((o) => ({ value: o.value, label: o.label }))
+}
+
+// 树形集合 → 级联/树选择数据（仅启用节点）
+function treeChoices(f, forMulti) {
+  const set = optionsBySet[f.option_set_id]
+  if (!set) return []
+  const enabled = set.list.filter((o) => o.enabled)
+  const nodes = new Map(enabled.map((o) => [o.id, { label: o.label, value: o.value, children: [] }]))
+  const roots = []
+  for (const o of enabled) {
+    const node = nodes.get(o.id)
+    const parent = o.parent_id ? nodes.get(o.parent_id) : null
+    if (parent) parent.children.push(node)
+    else roots.push(node)
+  }
+  const stripEmpty = (n) => {
+    if (n.children.length === 0) {
+      delete n.children
+    } else {
+      n.children.forEach(stripEmpty)
+    }
+    return n
+  }
+  void forMulti
+  return roots.map(stripEmpty)
+}
+
+const userChoices = computed(() =>
+  usersList.value.map((u) => ({ value: u.id, label: u.display_name || u.username })),
+)
+
+function onEditorCreated(f, editor) {
+  editors[f.id] = editor
+}
+
+function editorOf(f) {
+  return editors[f.id] || null
+}
+
+function editorConfig(f) {
+  const cfg = { ...editorBase }
+  cfg.readonly = false
+  void f
+  return cfg
+}
+
+// 上传：kind 按字段类型，成功回填 upload id
+function uploadRequest(field) {
+  return async function (ctx) {
+    const fd = new FormData()
+    fd.append('kind', field.field_type)
+    fd.append('file', ctx.raw)
+    try {
+      const res = await api.upload('/api/uploads', fd)
+      const arr = formModel[field.id] || []
+      arr.push(res.id)
+      formModel[field.id] = arr
+      ctx.onSuccess(res)
+    } catch (e) {
+      MessagePlugin.error(e.message)
+      ctx.onFail({ error: e.message })
+    }
+  }
+}
+
+function removeUpload(field, idx) {
+  const arr = [...(formModel[field.id] || [])]
+  arr.splice(idx, 1)
+  formModel[field.id] = arr
+}
+
+function resetForm() {
+  for (const k of Object.keys(formModel)) delete formModel[k]
+  for (const f of fields.value) {
+    if (isUpload(f) || f.field_type === 'multiselect') formModel[f.id] = []
+    else if (f.field_type === 'user' && configOf(f).multiple === 1) formModel[f.id] = []
+    else if (f.field_type === 'richtext') formModel[f.id] = ''
+    else formModel[f.id] = undefined
+  }
+}
+
+function openCreate() {
+  editingId.value = null
+  resetForm()
+  drawerVisible.value = true
+}
+
+async function openEdit(row) {
+  const detail = await api.get(`/api/entries/${row.id}`)
+  editingId.value = row.id
+  resetForm()
+  for (const f of fields.value) {
+    const raw = detail.values[String(f.id)]
+    if (raw == null || raw === '') continue
+    if (isUpload(f) || f.field_type === 'multiselect') {
+      formModel[f.id] = raw.split(',')
+      formModel[f.id] = f.field_type === 'multiselect' ? raw.split(',') : raw.split(',').map(Number)
+    } else if (f.field_type === 'user' && configOf(f).multiple === 1) {
+      formModel[f.id] = raw.split(',').map(Number)
+    } else if (f.field_type === 'number') {
+      formModel[f.id] = Number(raw)
+    } else {
+      formModel[f.id] = raw
+    }
+  }
+  drawerVisible.value = true
+}
+
+// 表单值 → 提交值（统一字符串）
+function serializeForm() {
+  const values = {}
+  for (const f of fields.value) {
+    const v = formModel[f.id]
+    if (v == null || v === '' || (Array.isArray(v) && v.length === 0)) continue
+    if (Array.isArray(v)) values[String(f.id)] = v.join(',')
+    else if (typeof v === 'number') values[String(f.id)] = String(v)
+    else values[String(f.id)] = v
+  }
+  return values
+}
+
+async function save() {
+  saving.value = true
+  try {
+    const values = serializeForm()
+    if (editingId.value) {
+      await api.put(`/api/entries/${editingId.value}`, { values })
+    } else {
+      await api.post(`/api/registry-types/${activeTypeId.value}/entries`, { values })
+    }
+    MessagePlugin.success('保存成功')
+    drawerVisible.value = false
+    await loadEntries()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function deleteEntry(row) {
+  try {
+    await api.del(`/api/entries/${row.id}`)
+    MessagePlugin.success('已删除')
+    await loadEntries()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+onMounted(async () => {
+  try {
+    await Promise.all([loadRegistryTypes(), loadUsers()])
+    if (activeTypeId.value) {
+      await loadFields()
+      await loadEntries()
+    }
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+})
+
+onBeforeUnmount(() => {
+  for (const editor of Object.values(editors)) editor?.destroy?.()
+})
 </script>
 
-<template>
-  <t-card :title="route.meta.title" hover-shadow>
-    <template #actions>
-      <t-button theme="primary">新增</t-button>
-    </template>
-    页面建设中
-  </t-card>
-</template>
+<style scoped>
+.page-container {
+  padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
+}
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--td-comp-margin-s);
+  margin-bottom: var(--td-comp-margin-m);
+  align-items: center;
+}
+.upload-area {
+  width: 100%;
+}
+.upload-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--td-comp-margin-s);
+  margin-top: var(--td-comp-margin-s);
+}
+.upload-files a {
+  color: var(--td-text-color-primary);
+  text-decoration: none;
+}
+.richtext-area {
+  width: 100%;
+  border: 1px solid var(--td-component-border);
+  border-radius: var(--td-radius-medium);
+  z-index: 2;
+}
+.richtext-toolbar {
+  border-bottom: 1px solid var(--td-component-border);
+}
+.richtext-editor {
+  height: 240px;
+  overflow-y: hidden;
+}
+</style>

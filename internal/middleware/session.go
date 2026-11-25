@@ -17,14 +17,24 @@ const (
 	ctxKeySession
 )
 
-// User 会话中间件注入的当前用户（含角色与权限码）。
+// Role 用户角色：admin（管理员）/ normal（普通用户）。
+const (
+	RoleAdmin   = "admin"
+	RoleNormal  = "normal"
+	RoleBuiltin = "系统" // 内置管理员登录名，不可删除/停用/降级
+)
+
+// User 会话中间件注入的当前用户（含角色）。
 type User struct {
 	ID          int64
 	Username    string
 	DisplayName string
-	Roles       []string
-	Permissions []string
+	Role        string
+	IsBuiltin   bool
 }
+
+// IsAdmin 是否管理员。
+func (u *User) IsAdmin() bool { return u.Role == RoleAdmin }
 
 // SessionInfo 当前服务端会话。
 type SessionInfo = auth.Session
@@ -41,7 +51,7 @@ func FromContextSession(ctx context.Context) *SessionInfo {
 	return s
 }
 
-// Session 校验会话 Cookie，加载用户（含角色/权限）注入 context，并滑动续期。
+// Session 校验会话 Cookie，加载用户（含角色）注入 context，并滑动续期。
 func Session(cfg *config.Config, handle *sql.DB) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,22 +70,11 @@ func Session(cfg *config.Config, handle *sql.DB) Middleware {
 			var u User
 			var status string
 			err = handle.QueryRow(`
-				SELECT id, username, display_name, status
+				SELECT id, username, display_name, role, is_builtin, status
 				FROM users WHERE id = ?`,
-				sess.UserID).Scan(&u.ID, &u.Username, &u.DisplayName, &status)
+				sess.UserID).Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.IsBuiltin, &status)
 			if err != nil || status != "active" {
 				writeError(w, http.StatusUnauthorized, "账号不可用")
-				return
-			}
-
-			u.Roles, err = loadRoles(handle, u.ID)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "加载角色失败")
-				return
-			}
-			u.Permissions, err = loadPermissions(handle, u.ID)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "加载权限失败")
 				return
 			}
 
@@ -86,41 +85,4 @@ func Session(cfg *config.Config, handle *sql.DB) Middleware {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
-}
-
-func loadRoles(handle *sql.DB, userID int64) ([]string, error) {
-	rows, err := handle.Query(`
-		SELECT r.code FROM roles r
-		JOIN user_roles ur ON ur.role_id = r.id
-		WHERE ur.user_id = ?`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return collectStrings(rows)
-}
-
-func loadPermissions(handle *sql.DB, userID int64) ([]string, error) {
-	rows, err := handle.Query(`
-		SELECT DISTINCT p.code FROM permissions p
-		JOIN role_permissions rp ON rp.permission_id = p.id
-		JOIN user_roles ur ON ur.role_id = rp.role_id
-		WHERE ur.user_id = ?`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return collectStrings(rows)
-}
-
-func collectStrings(rows *sql.Rows) ([]string, error) {
-	var out []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
 }

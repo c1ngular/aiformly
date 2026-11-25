@@ -129,6 +129,12 @@ func DeleteSessionByID(handle *sql.DB, id string) error {
 	return err
 }
 
+// DeleteSessionsByUser 删除某用户的全部会话（停用/重置密码后强制下线）。
+func DeleteSessionsByUser(handle *sql.DB, userID int64) error {
+	_, err := handle.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID)
+	return err
+}
+
 // CleanupSessions 清理全部过期会话。
 func CleanupSessions(handle *sql.DB) error {
 	now := time.Now().UTC().Format(timeFormat)
