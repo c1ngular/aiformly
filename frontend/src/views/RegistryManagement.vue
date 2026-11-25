@@ -274,7 +274,7 @@ import '@wangeditor/editor/dist/css/style.css'
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
-import api from '../api/client'
+import api, { getCookie } from '../api/client'
 
 const UPLOAD_ACCEPT = {
   image: '.png,.jpg,.jpeg,.gif,.webp',
@@ -787,7 +787,10 @@ async function doExport() {
       `/api/registry-types/${activeTypeId.value}/entries/export?${exportFilterParams()}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': getCookie('dutymgr_session_csrf'),
+        },
         credentials: 'same-origin',
         body: JSON.stringify({
           mode: exportForm.scope,

@@ -2,7 +2,8 @@
 const USER_KEY = 'dutymgr_user'
 
 // 从 cookie 中读取指定名称的值（登录后服务端下发 dutymgr_session_csrf）
-function getCookie(name) {
+// 供组件内的原生 fetch（如文件下载）自行携带 CSRF 头
+export function getCookie(name) {
   const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`))
   return match ? decodeURIComponent(match[1]) : ''
 }
