@@ -1,0 +1,21 @@
+.git
+.gitignore
+.dockerignore
+
+# 构建产物与本地证书
+bin/
+certs/
+installer/
+docker/test-certs/
+
+# 前端源码与依赖不入构建上下文（只携带 embed.go 与已构建的 dist）
+frontend/node_modules/
+frontend/src/
+frontend/public/
+frontend/index.html
+frontend/package.json
+frontend/package-lock.json
+frontend/vite.config.js
+
+# 文档
+*.md

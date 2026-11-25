@@ -1,0 +1,24 @@
+# DutyMgr Docker 测试环境
+# 用法:
+#   docker/setup-certs.sh        # 先生成本地测试证书（localhost SAN）
+#   docker compose -f docker/docker-compose.yml up -d --build
+# 访问: https://localhost/api/health（自签证书，浏览器需信任 docker/test-certs/ca/ca.crt）
+
+services:
+  dutymgr:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: dutymgr:local
+    container_name: dutymgr-test
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../config/app.yaml:/etc/dutymgr/app.yaml:ro
+      - ./test-certs/https:/opt/dutymgr/certs:ro
+      - dutymgr-data:/var/lib/dutymgr
+    restart: unless-stopped
+
+volumes:
+  dutymgr-data:

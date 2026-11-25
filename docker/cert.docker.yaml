@@ -1,0 +1,28 @@
+# ==========================================
+# DutyMgr - Docker 测试环境证书配置
+# 仅用于本地 Docker 测试（SAN 为 localhost），
+# 生产部署仍使用 config/cert.yaml。
+# ==========================================
+
+certificate:
+  organization: "DutyMgr"
+  common_name: "dutymgr-test"
+  dns_san:
+    - "localhost"
+  ip_san:
+    - "127.0.0.1"
+
+  ca:
+    key_bits: 4096
+    validity_years: 20
+
+  https:
+    key_bits: 3072
+    validity_years: 10
+
+paths:
+  ca_cert: "docker/test-certs/ca/ca.crt"
+  ca_key: "docker/test-certs/ca/ca.key"
+  server_cert: "docker/test-certs/https/server.crt"
+  server_key: "docker/test-certs/https/server.key"
+  server_csr: "docker/test-certs/https/server.csr"

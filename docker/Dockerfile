@@ -1,0 +1,39 @@
+# ==========================================
+# DutyMgr 服务端测试镜像（多阶段构建）
+# SQLite 驱动为纯 Go 实现（modernc.org/sqlite），
+# 关闭 CGO 即可产出静态二进制。
+# ==========================================
+
+# 构建阶段
+FROM golang:1.27.4-alpine AS build
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY cmd ./cmd
+COPY internal ./internal
+COPY migrations ./migrations
+COPY frontend/embed.go ./frontend/
+COPY frontend/dist/ ./frontend/dist/
+
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/dutymgr ./cmd/dutymgr
+
+# 运行阶段
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates \
+    && adduser -D -H -u 10001 dutymgr \
+    && mkdir -p /var/lib/dutymgr /opt/dutymgr/certs /etc/dutymgr \
+    && chown -R dutymgr:dutymgr /var/lib/dutymgr /opt/dutymgr/certs
+
+COPY --from=build /out/dutymgr /usr/local/bin/dutymgr
+
+USER dutymgr
+
+EXPOSE 80 443
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q --no-check-certificate -O /dev/null https://127.0.0.1/api/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/dutymgr", "-config", "/etc/dutymgr/app.yaml"]
