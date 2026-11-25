@@ -66,7 +66,7 @@ const adminMenus = [
 ]
 const menus = computed(() => {
   const common = [
-    { path: '/dashboard', title: '仪表盘', icon: () => DashboardIcon },
+    { path: '/dashboard', title: '数据概览', icon: () => DashboardIcon },
     { path: '/registry', title: '登记管理', icon: () => EditIcon },
   ]
   return isAdmin.value ? [...common, ...adminMenus] : common

@@ -21,4 +21,6 @@ export function initTheme() {
 export function setTheme(mode) {
   localStorage.setItem(THEME_KEY, mode)
   applyTheme(mode)
+  // 通知图表等组件按新主题重新渲染
+  window.dispatchEvent(new CustomEvent('dutymgr:theme-change', { detail: mode }))
 }

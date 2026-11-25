@@ -85,6 +85,14 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	// 人员选择器数据源（user 类型字段用，登录即可）
 	authed.HandleFunc("GET /api/users/options", entriesH.UserOptions)
 
+	// 概览统计（用户排行仅管理员；汇总/趋势/分布/最近动态登录即可）
+	statsH := api.NewStats(handle)
+	authed.HandleFunc("GET /api/stats/summary", statsH.Summary)
+	authed.HandleFunc("GET /api/stats/trend", statsH.Trend)
+	authed.Handle("GET /api/stats/by-user", adminOnly(cfg, statsH.ByUser))
+	authed.HandleFunc("GET /api/stats/distribution", statsH.Distribution)
+	authed.HandleFunc("GET /api/stats/recent", statsH.Recent)
+
 	// 系统管理（仅管理员）：审计日志 / 会话 / 备份 / 运行配置
 	sysH := api.NewSystem(cfg, handle)
 	auditH := api.NewAuditLogs(cfg, handle)

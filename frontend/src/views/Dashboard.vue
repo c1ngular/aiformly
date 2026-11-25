@@ -1,50 +1,564 @@
 <script setup>
-const stats = [
-  { label: '用户总数', value: '--' },
-  { label: '角色总数', value: '--' },
-  { label: '本月登记', value: '--' },
-  { label: '待办事项', value: '--' },
-]
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
+import { MessagePlugin } from 'tdesign-vue-next'
+import { echarts, chartTheme, axisStyle, tooltipStyle } from '../charts'
+
+const router = useRouter()
+
+// 当前登录用户（登录时写入 localStorage）
+const currentUser = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('dutymgr_user') || 'null') || {}
+  } catch {
+    return {}
+  }
+})()
+const isAdmin = computed(() => currentUser.role === 'admin')
+
+// ========== 统计卡片 ==========
+const summary = ref(null)
+const trendRange = ref('7d') // 7d / 30d / 12m / custom
+const customFrom = ref('')
+const customTo = ref('')
+const trendLoading = ref(false)
+
+const statCards = computed(() => {
+  const g = summary.value?.global || {}
+  return [
+    { label: '登记总数', value: g.total ?? 0 },
+    { label: '今日登记', value: g.today ?? 0 },
+    { label: '本周登记', value: g.week ?? 0 },
+    { label: '本月登记', value: g.month ?? 0, ratio: summary.value?.month_ratio ?? null },
+    { label: '本月活跃人数', value: summary.value?.active_users ?? 0 },
+  ]
+})
+const mineCards = computed(() => {
+  const m = summary.value?.mine || {}
+  return [
+    { label: '我的提交总数', value: m.total ?? 0 },
+    { label: '我今日提交', value: m.today ?? 0 },
+    { label: '我本周提交', value: m.week ?? 0 },
+    { label: '我本月提交', value: m.month ?? 0 },
+  ]
+})
+
+// 环比展示：上月为 0 时显示 —；否则带符号百分比
+function ratioText(v) {
+  if (v === null || v === undefined) return '—'
+  return `${v > 0 ? '+' : ''}${v.toFixed(1)}%`
+}
+
+// ========== 趋势图 ==========
+const trendRef = ref(null)
+let trendChart = null
+const trendData = ref(null)
+
+async function loadTrend() {
+  trendLoading.value = true
+  try {
+    const params = new URLSearchParams()
+    if (trendRange.value === '7d') {
+      params.set('granularity', 'day')
+    } else if (trendRange.value === '30d') {
+      params.set('granularity', 'day')
+      const from = new Date(Date.now() - 29 * 86400000)
+      params.set('from', formatDate(from))
+    } else if (trendRange.value === '12m') {
+      params.set('granularity', 'month')
+    } else if (customFrom.value && customTo.value) {
+      params.set('granularity', 'day')
+      params.set('from', customFrom.value)
+      params.set('to', customTo.value)
+    }
+    trendData.value = await apiGet(`/api/stats/trend?${params}`)
+    renderTrend()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    trendLoading.value = false
+  }
+}
+
+function renderTrend() {
+  if (!trendChart || !trendData.value) return
+  const t = chartTheme()
+  trendChart.setOption({
+    color: [t.brand, t.success],
+    tooltip: { trigger: 'axis', ...tooltipStyle() },
+    legend: { top: 0, right: 0, textStyle: { color: t.textSecondary } },
+    grid: { left: 40, right: 16, top: 32, bottom: 24 },
+    xAxis: { type: 'category', data: trendData.value.labels, ...axisStyle() },
+    yAxis: { type: 'value', minInterval: 1, ...axisStyle() },
+    series: [
+      {
+        name: '全部登记',
+        type: 'line',
+        smooth: true,
+        data: trendData.value.global,
+        areaStyle: { opacity: 0.08 },
+        symbolSize: 6,
+      },
+      {
+        name: '我的登记',
+        type: 'line',
+        smooth: true,
+        data: trendData.value.mine,
+        areaStyle: { opacity: 0.08 },
+        symbolSize: 6,
+      },
+    ],
+  })
+}
+
+function onTrendRangeChange() {
+  if (trendRange.value === 'custom') return // 等用户选好日期点查询
+  loadTrend()
+}
+
+function applyCustomRange() {
+  if (!customFrom.value || !customTo.value) {
+    MessagePlugin.warning('请选择起止日期')
+    return
+  }
+  if (customFrom.value > customTo.value) {
+    MessagePlugin.warning('起始日期不能晚于截止日期')
+    return
+  }
+  loadTrend()
+}
+
+// ========== 选项分布 ==========
+const distRef = ref(null)
+let distChart = null
+const distFields = ref([]) // [{label: "类型/字段", value: fieldId}]
+const distFieldId = ref(null)
+const distItems = ref([])
+const distLoading = ref(false)
+
+async function loadDistFields() {
+  const types = (await apiGet('/api/registry-types')).filter((t) => t.enabled)
+  const opts = []
+  for (const t of types) {
+    const fields = (await apiGet(`/api/registry-types/${t.id}/fields`)).filter(
+      (f) => f.enabled && ['select', 'multiselect'].includes(f.field_type),
+    )
+    for (const f of fields) {
+      opts.push({ label: `${t.name} / ${f.name}`, value: f.id })
+    }
+  }
+  distFields.value = opts
+  if (opts.length) distFieldId.value = opts[0].value
+}
+
+async function loadDistribution() {
+  if (!distFieldId.value) {
+    distItems.value = []
+    renderDistribution()
+    return
+  }
+  distLoading.value = true
+  try {
+    distItems.value = await apiGet(
+      `/api/stats/distribution?field_id=${distFieldId.value}`,
+    )
+    await nextTick()
+    initCharts()
+    renderDistribution()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    distLoading.value = false
+  }
+}
+
+function renderDistribution() {
+  if (!distChart) return
+  const t = chartTheme()
+  if (!distItems.value.length) {
+    distChart.clear()
+    return
+  }
+  distChart.setOption({
+    color: t.palette,
+    tooltip: {
+      trigger: 'item',
+      formatter: '{b}：{c}（{d}%）',
+      ...tooltipStyle(),
+    },
+    legend: { bottom: 0, type: 'scroll', textStyle: { color: t.textSecondary } },
+    series: [
+      {
+        type: 'pie',
+        radius: ['42%', '68%'],
+        center: ['50%', '44%'],
+        label: { show: false },
+        data: distItems.value.map((it) => ({ name: it.label, value: it.count })),
+      },
+    ],
+  })
+}
+
+// ========== 用户排行（管理员） ==========
+const rankRef = ref(null)
+let rankChart = null
+const rankItems = ref([])
+
+async function loadRanks() {
+  if (!isAdmin.value) return
+  try {
+    rankItems.value = await apiGet('/api/stats/by-user')
+    await nextTick()
+    initCharts()
+    renderRanks()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+function renderRanks() {
+  if (!rankChart || !rankItems.value.length) return
+  const t = chartTheme()
+  const items = [...rankItems.value].reverse() // 横向条形图自下而上
+  rankChart.setOption({
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, ...tooltipStyle() },
+    grid: { left: 90, right: 40, top: 8, bottom: 24 },
+    xAxis: { type: 'value', minInterval: 1, ...axisStyle() },
+    yAxis: {
+      type: 'category',
+      data: items.map((it) => it.display_name || it.username),
+      ...axisStyle(),
+      splitLine: { show: false },
+    },
+    series: [
+      {
+        type: 'bar',
+        data: items.map((it) => it.count),
+        barMaxWidth: 18,
+        itemStyle: { color: t.brand, borderRadius: [0, 4, 4, 0] },
+        label: { show: true, position: 'right', color: t.textSecondary },
+      },
+    ],
+  })
+}
+
+// ========== 最近动态 ==========
+const recentItems = ref([])
+
+async function loadRecent() {
+  recentItems.value = await apiGet('/api/stats/recent?limit=10')
+}
+
+// created_at 为 UTC 文本，转换为本地时区展示
+function fmtTime(s) {
+  const d = new Date(String(s).replace(' ', 'T') + 'Z')
+  if (Number.isNaN(d.getTime())) return s
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+// ========== 通用 ==========
+async function apiGet(path) {
+  const res = await fetch(path, { credentials: 'same-origin' })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || '请求失败')
+  return data
+}
+
+function formatDate(d) {
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+function initCharts() {
+  const skin = chartTheme()
+  const common = { backgroundColor: 'transparent', textStyle: { color: skin.textPrimary } }
+  if (trendRef.value && !trendChart) {
+    trendChart = echarts.init(trendRef.value)
+    trendChart.setOption(common)
+  }
+  if (distRef.value && !distChart) {
+    distChart = echarts.init(distRef.value)
+    distChart.setOption(common)
+  }
+  if (isAdmin.value && rankRef.value && !rankChart) {
+    rankChart = echarts.init(rankRef.value)
+    rankChart.setOption(common)
+  }
+}
+
+function renderAll() {
+  renderTrend()
+  renderDistribution()
+  renderRanks()
+}
+
+function onResize() {
+  trendChart?.resize()
+  distChart?.resize()
+  rankChart?.resize()
+}
+
+function onThemeChange() {
+  // 主题切换后按新配色重渲染
+  nextTick(renderAll)
+}
+
+onMounted(async () => {
+  window.addEventListener('resize', onResize)
+  window.addEventListener('dutymgr:theme-change', onThemeChange)
+  try {
+    const tasks = [loadTrend(), loadRecent()]
+    if (isAdmin.value) tasks.push(loadRanks())
+    await Promise.all([
+      apiGet('/api/stats/summary').then((d) => (summary.value = d)).catch((e) => MessagePlugin.error(e.message)),
+      loadDistFields().catch((e) => MessagePlugin.error(e.message)),
+      ...tasks,
+    ])
+    await nextTick()
+    initCharts()
+    renderAll()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize)
+  window.removeEventListener('dutymgr:theme-change', onThemeChange)
+  trendChart?.dispose()
+  distChart?.dispose()
+  rankChart?.dispose()
+})
+
+watch(distFieldId, () => loadDistribution())
 </script>
 
 <template>
-  <div class="dashboard">
-    <t-row :gutter="[16, 16]">
-      <t-col v-for="stat in stats" :key="stat.label" :span="3">
-        <t-card hover-shadow>
-          <t-space direction="vertical" size="8">
-            <span class="stat-label">{{ stat.label }}</span>
-            <span class="stat-value">{{ stat.value }}</span>
-          </t-space>
+  <div class="page-container">
+    <t-card title="数据概览" bordered>
+      <template #actions>
+        <t-button theme="primary" @click="router.push('/registry')">
+          新增登记
+        </t-button>
+      </template>
+
+      <!-- 全局统计卡片 -->
+      <div class="stat-cards">
+        <t-card v-for="card in statCards" :key="card.label" class="stat-card" hover-shadow>
+          <div class="stat-label">{{ card.label }}</div>
+          <div class="stat-value-row">
+            <span class="stat-value">{{ card.value }}</span>
+            <t-tag
+              v-if="card.ratio !== undefined"
+              :theme="card.ratio === null || card.ratio === 0 ? 'default' : card.ratio > 0 ? 'success' : 'warning'"
+              variant="light"
+              size="small"
+            >
+              环比 {{ ratioText(card.ratio) }}
+            </t-tag>
+          </div>
         </t-card>
-      </t-col>
-    </t-row>
-    <t-row :gutter="[16, 16]">
-      <t-col :span="8">
-        <t-card title="值班动态" hover-shadow>页面建设中</t-card>
-      </t-col>
-      <t-col :span="4">
-        <t-card title="快捷操作" hover-shadow>页面建设中</t-card>
-      </t-col>
-    </t-row>
+      </div>
+
+      <!-- 我的统计 -->
+      <div class="stat-cards mine-cards">
+        <div v-for="card in mineCards" :key="card.label" class="mine-card">
+          <span class="mine-label">{{ card.label }}</span>
+          <span class="mine-value">{{ card.value }}</span>
+        </div>
+      </div>
+
+      <!-- 趋势 + 分布 -->
+      <t-row :gutter="[16, 16]" class="chart-row">
+        <t-col :span="8">
+          <t-card title="登记趋势" hover-shadow :loading="trendLoading">
+            <template #actions>
+              <t-space size="small">
+                <t-radio-group
+                  v-if="trendRange !== 'custom'"
+                  :value="trendRange"
+                  variant="default-filled"
+                  @change="(v) => { trendRange = v; onTrendRangeChange() }"
+                >
+                  <t-radio-button value="7d">近7日</t-radio-button>
+                  <t-radio-button value="30d">近30日</t-radio-button>
+                  <t-radio-button value="12m">近12个月</t-radio-button>
+                  <t-radio-button value="custom">自定义</t-radio-button>
+                </t-radio-group>
+                <template v-else>
+                  <t-date-picker v-model="customFrom" clearable placeholder="起始日期" style="width: 130px" />
+                  <t-date-picker v-model="customTo" clearable placeholder="截止日期" style="width: 130px" />
+                  <t-button variant="outline" size="small" @click="applyCustomRange">查询</t-button>
+                  <t-button variant="text" size="small" @click="trendRange = '7d'">返回</t-button>
+                </template>
+              </t-space>
+            </template>
+            <div ref="trendRef" class="chart trend-chart"></div>
+          </t-card>
+        </t-col>
+        <t-col :span="4">
+          <t-card title="选项分布" hover-shadow>
+            <template #actions>
+              <t-select
+                v-model="distFieldId"
+                :options="distFields"
+                :placeholder="distFields.length ? '选择字段' : '暂无选项字段'"
+                style="width: 160px"
+                size="small"
+              />
+            </template>
+            <div v-if="distFields.length === 0" class="chart-empty">
+              暂无选项类字段
+            </div>
+            <div v-else-if="distItems.length === 0" class="chart-empty">
+              该字段暂无登记数据
+            </div>
+            <div v-else ref="distRef" class="chart dist-chart"></div>
+          </t-card>
+        </t-col>
+      </t-row>
+
+      <!-- 排行 + 最近动态 -->
+      <t-row :gutter="[16, 16]" class="chart-row">
+        <t-col v-if="isAdmin" :span="4">
+          <t-card title="用户排行（Top 10）" hover-shadow>
+            <div v-if="rankItems.length === 0" class="chart-empty">暂无登记数据</div>
+            <div v-else ref="rankRef" class="chart rank-chart"></div>
+          </t-card>
+        </t-col>
+        <t-col :span="isAdmin ? 8 : 12">
+          <t-card title="最近登记" hover-shadow>
+            <t-list v-if="recentItems.length" :split="true">
+              <t-list-item v-for="item in recentItems" :key="item.id">
+                <div class="recent-row" @click="router.push('/registry')">
+                  <t-tag variant="light" theme="primary" size="small">{{ item.type_name }}</t-tag>
+                  <span class="recent-summary" :title="item.summary">
+                    {{ item.summary || '（无文本摘要）' }}
+                  </span>
+                  <span class="recent-meta">
+                    {{ item.created_by_name }} · {{ fmtTime(item.created_at) }}
+                  </span>
+                </div>
+              </t-list-item>
+            </t-list>
+            <t-empty v-else description="暂无登记记录" />
+          </t-card>
+        </t-col>
+      </t-row>
+    </t-card>
   </div>
 </template>
 
 <style scoped>
-.dashboard {
+.page-container {
+  padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
+}
+
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--td-comp-margin-s);
+}
+
+/* 我的统计：紧凑条 */
+.mine-cards {
+  margin-top: var(--td-comp-margin-m);
+  padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-l);
+  background: var(--td-bg-color-secondarycontainer);
+  border-radius: var(--td-radius-medium);
+}
+
+.mine-card {
   display: flex;
-  flex-direction: column;
-  gap: var(--td-comp-margin-l);
+  align-items: baseline;
+  justify-content: center;
+  gap: var(--td-comp-margin-s);
+}
+
+.mine-label {
+  color: var(--td-text-color-secondary);
+  font-size: var(--td-font-size-body-small);
+}
+
+.mine-value {
+  color: var(--td-text-color-primary);
+  font-size: var(--td-font-size-title-medium);
+  font-weight: 600;
+}
+
+.stat-card :deep(.t-card__body) {
+  padding: var(--td-comp-paddingTB-m) var(--td-comp-paddingLR-l);
 }
 
 .stat-label {
   color: var(--td-text-color-secondary);
-  font-size: var(--td-font-size-body-medium);
+  font-size: var(--td-font-size-body-small);
+  white-space: nowrap;
+}
+
+.stat-value-row {
+  display: flex;
+  align-items: center;
+  gap: var(--td-comp-margin-s);
+  margin-top: var(--td-comp-margin-xs);
 }
 
 .stat-value {
+  color: var(--td-text-color-primary);
   font-size: var(--td-font-size-headline-medium);
   font-weight: 600;
+}
+
+.chart-row {
+  margin-top: var(--td-comp-margin-m);
+}
+
+.chart {
+  width: 100%;
+}
+
+.trend-chart {
+  height: 300px;
+}
+
+.dist-chart {
+  height: 300px;
+}
+
+.rank-chart {
+  height: 300px;
+}
+
+.chart-empty {
+  height: 300px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--td-text-color-placeholder);
+}
+
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: var(--td-comp-margin-s);
+  width: 100%;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.recent-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--td-text-color-primary);
+}
+
+.recent-meta {
+  flex-shrink: 0;
+  color: var(--td-text-color-secondary);
+  font-size: var(--td-font-size-body-small);
 }
 </style>
