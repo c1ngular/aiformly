@@ -29,6 +29,7 @@
         <t-date-picker v-model="filters.from" clearable placeholder="起始日期" style="width: 150px" />
         <t-date-picker v-model="filters.to" clearable placeholder="截止日期" style="width: 150px" />
         <t-select
+          v-if="canManageAll"
           v-model="filters.created_by"
           clearable
           filterable

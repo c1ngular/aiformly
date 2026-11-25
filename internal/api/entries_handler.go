@@ -62,8 +62,13 @@ func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any
 		where = append(where, "e.created_at <= ?")
 		args = append(args, to+" 23:59:59")
 	}
-	// 按创建者筛选：created_by={user_id}
-	if createdBy := r.URL.Query().Get("created_by"); createdBy != "" {
+	// 数据可见性：普通用户仅能看到本人创建的登记（强制按本人过滤，
+	// 忽略请求里的 created_by 参数）；管理员可按任意创建者筛选。
+	u := currentUser(r)
+	if !h.canManageAll(u) {
+		where = append(where, "e.created_by = ?")
+		args = append(args, u.ID)
+	} else if createdBy := r.URL.Query().Get("created_by"); createdBy != "" {
 		uid, err := strconv.ParseInt(createdBy, 10, 64)
 		if err != nil || uid < 1 {
 			return "", nil, fmt.Errorf("无效的创建者筛选")
