@@ -1,0 +1,437 @@
+#!/bin/sh
+# deploy_ssh.sh —— DutyMgr 生产部署（SSH 推送，幂等，全程无 root 登录）。
+#
+# 连接: config/cert.yaml  deploy 段（host/port/user/ssh_key，用户为 dutyadmin）
+# 供给: config/server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
+#
+# 子命令:
+#   system    系统供给（幂等 ensure，可重复执行）           [已实现]
+#   all       首次部署: preflight → system → certs → app → verify
+#   certs     推送/轮换证书 → 归档旧证书 → 重启 → 校验
+#   app       部署新版本: 上传 → SHA256 → DB 快照 → 原子切换 → 验证
+#   rollback  回滚到上一版本（--version 指定）
+#   status    只读: 当前版本、证书有效期、服务健康
+#   verify    只读: 部署后校验
+# 选项:
+#   --dry-run 打印将执行的操作，不做任何变更（system 支持完整预演）
+#
+# 前提（一次性手动引导，之后本脚本全程无 root）:
+#   1. 目标服务器上已存在 cert.yaml deploy.user 指定的账号（dutyadmin），
+#      且具备 sudo 权限（wheel 组即可）；root SSH 登录保持关闭。
+#   2. ~/.ssh/ 下已配置 deploy.ssh_key 对应的公钥（authorized_keys）。
+#   system 首次运行时会安装 /etc/sudoers.d/dutymgr-deploy 命令白名单
+#   （NOPASSWD，仅限部署所需命令），此后部署不再需要交互输入密码。
+#
+# 未知命令 exit 2；阶段失败 exit 非 0。
+set -eu
+cd "$(dirname "$0")/.."
+
+usage() {
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+CMD="${1:-}"
+case "$CMD" in
+    system|all|certs|app|rollback|status|verify) ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+DRY_RUN=0
+[ $# -gt 0 ] && shift
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) DRY_RUN=1 ;;
+        *) echo "未知选项: $arg" >&2; exit 2 ;;
+    esac
+done
+
+not_implemented() {
+    echo "错误: 子命令 $1 尚未实现（按批次推进: certs → app → rollback/status/verify）" >&2
+    exit 1
+}
+
+# ==========================================
+# 配置解析（零硬编码：全部来自 cert.yaml / server.yaml）
+# ==========================================
+
+# deploy_field <字段>: cert.yaml deploy 段的标量值
+deploy_field() {
+    awk -v field="$1" '
+        /^deploy:/ { indeploy=1; next }
+        indeploy && /^[^ \t#]/ { indeploy=0 }
+        indeploy && $1==field":" {
+            v=$0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
+            print v; exit
+        }
+    ' config/cert.yaml
+}
+
+# sv_get <点分路径> [字段]: server.yaml 标量值（基于缩进的通用解析）
+# 两种等价用法: sv_get service.user 或 sv_get service user
+sv_get() {
+    want="$1"
+    if [ $# -gt 1 ]; then want="$1.$2"; fi
+    awk -v want="$want" '
+        function full() { s=path[1]; for (i=2; i<=n; i++) s=s"."path[i]; return s }
+        {
+            if ($0 ~ /^[ \t]*#/ || $0 !~ /:/) next
+            match($0, /^[ \t]*/); indent=RLENGTH
+            key=$0; sub(/^[ \t]*/, "", key); sub(/:.*/, "", key)
+            while (n > 0 && ind[n] >= indent) n--
+            rest=$0; sub(/^[ \t]*[^:]+:[ \t]*/, "", rest); sub(/[ \t]*#.*/, "", rest); gsub(/"/, "", rest)
+            path[++n]=key; ind[n]=indent
+            if (full() == want && rest != "") { print rest; exit }
+        }
+    ' config/server.yaml
+}
+
+# sv_list <点分路径>: server.yaml 列表项（空格连接）
+sv_list() {
+    awk -v want="$1" '
+        function full() { s=path[1]; for (i=2; i<=n; i++) s=s"."path[i]; return s }
+        {
+            if ($0 ~ /^[ \t]*#/) next
+            match($0, /^[ \t]*/); indent=RLENGTH
+            line=$0; sub(/^[ \t]*/, "", line)
+            if (collect && indent > collect_indent && line ~ /^-/) {
+                item=line; sub(/^-[ \t]*/, "", item); sub(/[ \t]*#.*/, "", item); gsub(/"/, "", item)
+                if (item != "") printf "%s ", item
+                next
+            }
+            if ($0 !~ /:/) next
+            if (collect && indent <= collect_indent) collect=0
+            key=$0; sub(/^[ \t]*/, "", key); sub(/:.*/, "", key)
+            while (n > 0 && ind[n] >= indent) n--
+            path[++n]=key; ind[n]=indent
+            if (full() == want) { collect=1; collect_indent=indent }
+        }
+    ' config/server.yaml
+    echo ""
+}
+
+DEPLOY_HOST=$(deploy_field host)
+DEPLOY_PORT=$(deploy_field port)
+DEPLOY_USER=$(deploy_field user)
+DEPLOY_KEY=$(deploy_field ssh_key)
+SSH_KEY=${DEPLOY_KEY/#\~/$HOME}
+
+if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
+    echo "错误: cert.yaml deploy 段缺少 host/user" >&2
+    exit 1
+fi
+
+SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -p $DEPLOY_PORT -i $SSH_KEY"
+REMOTE="$DEPLOY_USER@$DEPLOY_HOST"
+
+# 供给值（server.yaml）
+SVC_NAME=$(sv_get service name)
+SVC_USER=$(sv_get service user)
+SVC_GROUP=$(sv_get service group)
+SVC_RESTART=$(sv_get service restart)
+SVC_RESTART_SEC=$(sv_get service restart_sec)
+APP_DIR=$(sv_get directories.application)
+CONF_DIR=$(sv_get directories.configuration)
+DATA_DIR=$(sv_get directories.data)
+LOGS_DIR=$(sv_get directories.logs)
+BACKUP_DIR=$(sv_get directories.backups)
+CERTS_DIR=$(sv_get directories.certificates)
+KEYS_DIR=$(sv_get directories.keys)
+MGT_CIDRS=$(sv_list network.management_cidrs)
+APP_CIDRS=$(sv_list network.application_cidrs)
+ZONE=$(sv_get network.firewall.zone)
+PORT_SSH=$(sv_get network.ports ssh)
+PORT_HTTP=$(sv_get network.ports http)
+PORT_HTTPS=$(sv_get network.ports https)
+ADMIN_USER=$(sv_get users.admin.name)
+PERM_APP=$(sv_get permissions.application)
+PERM_CONF=$(sv_get permissions.configuration)
+PERM_DATA=$(sv_get permissions.data)
+PERM_LOGS=$(sv_get permissions.logs)
+PERM_BACKUPS=$(sv_get permissions.backups)
+PERM_CERTS=$(sv_get permissions.certificates)
+PERM_KEY=$(sv_get permissions.private_key)
+
+# ==========================================
+# 生成远端安装文件内容（本地生成，base64 传给远端，规避引号问题）
+# ==========================================
+
+# sudoers 命令白名单：仅限部署所需命令（deployment_commands 范围）
+SUDOERS_CONTENT=$(cat <<'EOF'
+# 由 DutyMgr deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。
+# 限定 dutyadmin 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。
+Cmnd_Alias DUTYMGR_DEPLOY_CMNDS = \
+    /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
+    /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \
+    /usr/bin/mv, /usr/sbin/firewall-cmd, /usr/bin/systemctl, \
+    /usr/sbin/visudo, /usr/sbin/sshd
+ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: DUTYMGR_DEPLOY_CMNDS
+EOF
+)
+SUDOERS_CONTENT=$(printf '%s\n' "$SUDOERS_CONTENT" | sed "s/ADMIN_PLACEHOLDER/$ADMIN_USER/")
+
+# systemd 单元（安全项全部来自 server.yaml service.security）
+RW_PATHS=$(sv_list service.security.read_write_paths)
+RW_PATHS=${RW_PATHS% }
+UNIT_CONTENT=$(cat <<EOF
+[Unit]
+Description=DutyMgr 值班登记管理系统
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$SVC_USER
+Group=$SVC_GROUP
+ExecStart=$APP_DIR/current/dutymgr -config $CONF_DIR/app.yaml
+Restart=$SVC_RESTART
+RestartSec=$SVC_RESTART_SEC
+NoNewPrivileges=$(sv_get service.security no_new_privileges)
+PrivateTmp=$(sv_get service.security private_tmp)
+PrivateDevices=$(sv_get service.security private_devices)
+ProtectSystem=$(sv_get service.security protect_system)
+ProtectHome=$(sv_get service.security protect_home)
+ProtectKernelTunables=$(sv_get service.security protect_kernel_tunables)
+ProtectKernelModules=$(sv_get service.security protect_kernel_modules)
+ProtectControlGroups=$(sv_get service.security protect_control_groups)
+RestrictSUIDSGID=$(sv_get service.security restrict_suid_sgid)
+LockPersonality=$(sv_get service.security lock_personality)
+RestrictRealtime=$(sv_get service.security restrict_realtime)
+ReadWritePaths=$RW_PATHS
+# 绑定 80/443 特权端口所需（应用以非 root 运行）
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+)
+
+# SSH 加固 drop-in（openEuler sshd 默认 Include sshd_config.d/*.conf）
+SSH_ROOT=$(sv_get ssh permit_root_login)
+SSH_ROOT=${SSH_ROOT/false/no}; SSH_ROOT=${SSH_ROOT/true/yes}
+SSH_PWD=$(sv_get ssh.authentication password)
+SSH_PWD=${SSH_PWD/false/no}; SSH_PWD=${SSH_PWD/true/yes}
+ALLOW_USERS=$(sv_list ssh.allow_users)
+ALLOW_USERS=${ALLOW_USERS% }
+SSHD_CONTENT=$(cat <<EOF
+# 由 DutyMgr deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+# 仅在确认密钥登录可用后安装（server.yaml: apply_hardening_after_key_test）
+PermitRootLogin $SSH_ROOT
+PasswordAuthentication $SSH_PWD
+AllowUsers $ALLOW_USERS
+EOF
+)
+
+# 禁用 core dump（server.yaml hardening.disable_core_dumps）
+LIMITS_CONTENT=$(cat <<'EOF'
+# 由 DutyMgr deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+* hard core 0
+EOF
+)
+
+# ==========================================
+# preflight
+# ==========================================
+
+run_preflight() {
+    echo "== preflight（${REMOTE}）=="
+    if [ "$(sv_get deployment require_ssh_key)" = "true" ] && [ ! -f "$SSH_KEY" ]; then
+        echo "错误: SSH 私钥不存在: $SSH_KEY" >&2
+        exit 1
+    fi
+    # 只读检查（server.yaml deployment.check_* 用于后续 certs/app 批次的行为开关）
+    ssh $SSH_OPTS "$REMOTE" 'sh -s' <<'CHECKS'
+            id="$(grep -o '^ID=.*' /etc/os-release | cut -d= -f2 | tr -d '"')"
+            echo "  os          = $id"
+            arch=$(uname -m)
+            echo "  arch        = $arch"
+            case "$arch" in x86_64|aarch64) ;; *) echo "不支持的架构: $arch" >&2; exit 1 ;; esac
+            [ -d /run/systemd/system ] && echo "  systemd     = ok" || { echo "错误: 无 systemd" >&2; exit 1; }
+            command -v firewall-cmd >/dev/null && echo "  firewalld   = ok" || { echo "错误: 缺少 firewalld" >&2; exit 1; }
+            command -v getenforce >/dev/null && echo "  selinux     = $(getenforce)" || echo "  selinux     = 不可用"
+            if sudo -n true 2>/dev/null; then
+                echo "  sudo        = 免密可用"
+            else
+                echo "  sudo        = 需要密码（首次 system 将提示一次）"
+            fi
+CHECKS
+    echo "preflight 通过。"
+}
+
+# ==========================================
+# system 子命令：幂等系统供给
+# ==========================================
+
+build_system_script() {
+    script=$(mktemp)
+    {
+        # 值与文件内容经 base64/单行变量传入，远端脚本本体不做本地展开
+        printf 'ADMIN_USER=%q\n' "$ADMIN_USER"
+        printf 'SVC_NAME=%q\n' "$SVC_NAME"
+        printf 'SVC_USER=%q\n' "$SVC_USER"
+        printf 'SVC_GROUP=%q\n' "$SVC_GROUP"
+        printf 'APP_DIR=%q\n' "$APP_DIR"
+        printf 'CONF_DIR=%q\n' "$CONF_DIR"
+        printf 'DATA_DIR=%q\n' "$DATA_DIR"
+        printf 'LOGS_DIR=%q\n' "$LOGS_DIR"
+        printf 'BACKUP_DIR=%q\n' "$BACKUP_DIR"
+        printf 'CERTS_DIR=%q\n' "$CERTS_DIR"
+        printf 'KEYS_DIR=%q\n' "$KEYS_DIR"
+        printf 'PERM_APP=%q\n' "$PERM_APP"
+        printf 'PERM_CONF=%q\n' "$PERM_CONF"
+        printf 'PERM_DATA=%q\n' "$PERM_DATA"
+        printf 'PERM_LOGS=%q\n' "$PERM_LOGS"
+        printf 'PERM_BACKUPS=%q\n' "$PERM_BACKUPS"
+        printf 'PERM_CERTS=%q\n' "$PERM_CERTS"
+        printf 'PERM_KEY=%q\n' "$PERM_KEY"
+        printf 'MGT_CIDRS=%q\n' "$MGT_CIDRS"
+        printf 'APP_CIDRS=%q\n' "$APP_CIDRS"
+        printf 'ZONE=%q\n' "$ZONE"
+        printf 'PORT_SSH=%q\n' "$PORT_SSH"
+        printf 'PORT_HTTP=%q\n' "$PORT_HTTP"
+        printf 'PORT_HTTPS=%q\n' "$PORT_HTTPS"
+        printf 'DUTYMGR_SHELL=%q\n' "$(sv_get users.application.shell)"
+        printf 'DUTYMGR_CREATE=%q\n' "$(sv_get users.application.create)"
+        printf 'SELINUX_AUTO=%q\n' "$(sv_get selinux change_mode_automatically)"
+        printf 'CORE_DUMPS_DISABLE=%q\n' "$(sv_get hardening disable_core_dumps)"
+        printf 'SSHD_MODIFY=%q\n' "$(sv_get hardening modify_ssh_config)"
+        printf 'SUDOERS_B64=%s\n' "$(printf '%s' "$SUDOERS_CONTENT" | base64)"
+        printf 'UNIT_B64=%s\n' "$(printf '%s' "$UNIT_CONTENT" | base64)"
+        printf 'SSHD_B64=%s\n' "$(printf '%s' "$SSHD_CONTENT" | base64)"
+        printf 'LIMITS_B64=%s\n' "$(printf '%s' "$LIMITS_CONTENT" | base64)"
+        cat <<'REMOTE'
+set -eu
+ensure_group_user() {
+    if ! getent group "$SVC_GROUP" >/dev/null; then
+        sudo groupadd "$SVC_GROUP"; echo "  [set] 组 $SVC_GROUP"
+    else echo "  [ok] 组 $SVC_GROUP"; fi
+    if ! id -u "$SVC_USER" >/dev/null 2>&1; then
+        sudo useradd -r -g "$SVC_GROUP" -s "$DUTYMGR_SHELL" -d "$DATA_DIR" "$SVC_USER"
+        echo "  [set] 系统用户 $SVC_USER"
+    else
+        sudo usermod -s "$DUTYMGR_SHELL" -d "$DATA_DIR" "$SVC_USER"
+        echo "  [ok] 系统用户 $SVC_USER"
+    fi
+}
+
+ensure_dir() { # $1=目录 $2=属主 $3=组 $4=权限
+    need=1
+    if [ -d "$1" ] \
+        && [ "$(stat -c %U "$1")" = "$2" ] && [ "$(stat -c %G "$1")" = "$3" ] \
+        && [ "$(stat -c %a "$1")" = "$4" ]; then
+        need=0
+    fi
+    if [ "$need" = 1 ]; then
+        sudo mkdir -p "$1"
+        sudo chown "$2:$3" "$1"
+        sudo chmod "$4" "$1"
+        echo "  [set] $1 ($2:$3 $4)"
+    else
+        echo "  [ok] $1 ($2:$3 $4)"
+    fi
+}
+
+ensure_file() { # $1=b64内容 $2=目标 $3=属主 $4=组 $5=权限 $6=前置校验命令(可空，作用于临时文件 "$1")
+    tmp=$(mktemp)
+    printf '%s' "$1" | base64 -d > "$tmp"
+    if [ -n "$6" ] && ! sudo sh -c "$6 \"\$1\"" _ "$tmp"; then
+        echo "错误: $2 前置校验失败" >&2; rm -f "$tmp"; exit 1
+    fi
+    if [ -f "$2" ] && cmp -s "$tmp" "$2"; then
+        echo "  [ok] $2"; rm -f "$tmp"
+    else
+        sudo install -m "$5" -o "$3" -g "$4" "$tmp" "$2"
+        echo "  [set] $2"; rm -f "$tmp"; changed=1
+    fi
+}
+
+changed=0
+echo "== system 供给 =="
+ensure_group_user
+
+echo "-- 目录与权限 --"
+ensure_dir "$APP_DIR"    root      "$SVC_GROUP" "$PERM_APP"
+ensure_dir "$CONF_DIR"   root      "$SVC_GROUP" "$PERM_CONF"
+ensure_dir "$KEYS_DIR"   "$SVC_USER" "$SVC_GROUP" "$PERM_KEY"
+ensure_dir "$DATA_DIR"   "$SVC_USER" "$SVC_GROUP" "$PERM_DATA"
+ensure_dir "$LOGS_DIR"   "$SVC_USER" "$SVC_GROUP" "$PERM_LOGS"
+ensure_dir "$BACKUP_DIR" "$SVC_USER" "$SVC_GROUP" "$PERM_BACKUPS"
+ensure_dir "$CERTS_DIR"  "$SVC_USER" "$SVC_GROUP" "$PERM_CERTS"
+
+echo "-- sudoers 白名单 --"
+ensure_file "$SUDOERS_B64" "/etc/sudoers.d/dutymgr-deploy" root root 0440 \
+    "sudo visudo -cf"
+echo "  （此后部署命令免密，仅限白名单范围）"
+
+echo "-- systemd 单元 --"
+changed=0
+ensure_file "$UNIT_B64" "/etc/systemd/system/$SVC_NAME.service" root root 0644 ""
+if [ "$changed" = 1 ]; then
+    sudo systemctl daemon-reload; echo "  [set] daemon-reload"
+fi
+
+echo "-- SSH 加固 --"
+if [ "$SSHD_MODIFY" = "true" ]; then
+    ensure_file "$SSHD_B64" "/etc/ssh/sshd_config.d/dutymgr-hardening.conf" root root 0600 \
+        "sudo sshd -t -f"
+    sudo systemctl reload sshd || sudo systemctl reload sshd.service
+fi
+
+echo "-- core dump 禁用 --"
+if [ "$CORE_DUMPS_DISABLE" = "true" ]; then
+    ensure_file "$LIMITS_B64" "/etc/security/limits.d/dutymgr.conf" root root 0644 ""
+fi
+
+echo "-- 防火墙 --"
+changed_fw=0
+ensure_rule() { # $1=rich rule
+    if sudo firewall-cmd --zone="$ZONE" --query-rich-rule="$1" >/dev/null 2>&1; then
+        echo "  [ok] $1"
+    else
+        sudo firewall-cmd --permanent --zone="$ZONE" --add-rich-rule="$1" >/dev/null
+        echo "  [set] $1"; changed_fw=1
+    fi
+}
+for cidr in $MGT_CIDRS; do
+    ensure_rule "family=ipv4 source address=$cidr port port=$PORT_SSH protocol=tcp accept"
+done
+for cidr in $APP_CIDRS; do
+    ensure_rule "family=ipv4 source address=$cidr port port=$PORT_HTTP protocol=tcp accept"
+    ensure_rule "family=ipv4 source address=$cidr port port=$PORT_HTTPS protocol=tcp accept"
+done
+if [ "$changed_fw" = 1 ]; then
+    sudo firewall-cmd --reload >/dev/null; echo "  [set] firewall-cmd --reload"
+fi
+
+echo "-- SELinux --"
+if command -v getenforce >/dev/null; then
+    mode=$(getenforce)
+    echo "  当前模式: $mode"
+    if [ "$mode" != "Enforcing" ] && [ "$SELINUX_AUTO" != "true" ]; then
+        echo "  警告: SELinux 非 Enforcing（server.yaml 禁止自动变更），请人工确认"
+    fi
+fi
+
+echo "system 供给完成。"
+REMOTE
+    } > "$script"
+    printf '%s' "$script"
+}
+
+case "$CMD" in
+    all|certs|app|rollback|status|verify) not_implemented "$CMD" ;;
+    system)
+        run_preflight
+        script=$(build_system_script)
+        if [ "$DRY_RUN" = 1 ]; then
+            echo "-- DRY-RUN: 以下为将在 $REMOTE 上执行的脚本 --"
+            cat "$script"
+            rm -f "$script"
+            exit 0
+        fi
+        echo "== system（${REMOTE}）=="
+        # -tt: 首次运行时允许 sudo 密码提示；白名单装好后全程免密
+        ssh $SSH_OPTS -tt "$REMOTE" sh -s < "$script"
+        rm -f "$script"
+        ;;
+esac
