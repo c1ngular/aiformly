@@ -5,15 +5,17 @@
 # 供给: config/server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
 #
 # 子命令:
-#   system    系统供给（幂等 ensure，可重复执行）           [已实现]
-#   all       首次部署: preflight → system → certs → app → verify
+#   system    系统供给（幂等 ensure，可重复执行）
+#   all       首次部署: system → certs → app
 #   certs     推送/轮换证书 → 归档旧证书 → 重启 → 校验
-#   app       部署新版本: 上传 → SHA256 → DB 快照 → 原子切换 → 验证
-#   rollback  回滚到上一版本（--version 指定）
-#   status    只读: 当前版本、证书有效期、服务健康
-#   verify    只读: 部署后校验
+#   app       部署新版本: 上传 → SHA256 → DB 快照 → 原子切换 → 验证 → 失败回滚
+#   rollback  回滚（--version 指定目标版本，缺省自动选上一版本）
+#   status    只读: 当前版本、证书有效期、服务健康、最近备份
+#   verify    只读: 部署后校验（服务/health/证书/私钥/sshd/防火墙），失败 exit 1
 # 选项:
-#   --dry-run 打印将执行的操作，不做任何变更（system 支持完整预演）
+#   --dry-run          打印将执行的操作，不做任何变更
+#   --release <目录>   app 指定 Release Bundle（缺省取最新的）
+#   --version <v>      rollback 指定目标版本
 #
 # 前提（一次性手动引导，之后本脚本全程无 root）:
 #   1. 目标服务器上已存在 cert.yaml deploy.user 指定的账号（dutyadmin），
@@ -38,6 +40,7 @@ esac
 
 DRY_RUN=0
 RELEASE_DIR=""
+ROLLBACK_VERSION=""
 SHA256=""
 [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do
@@ -49,6 +52,14 @@ while [ $# -gt 0 ]; do
                 exit 2
             fi
             RELEASE_DIR=$2
+            shift
+            ;;
+        --version)
+            if [ $# -lt 2 ]; then
+                echo "错误: --version 需要版本参数" >&2
+                exit 2
+            fi
+            ROLLBACK_VERSION=$2
             shift
             ;;
         *) echo "未知选项: $1" >&2; exit 2 ;;
@@ -65,11 +76,6 @@ else
     echo "错误: 需要 sha256sum 或 shasum" >&2
     exit 1
 fi
-
-not_implemented() {
-    echo "错误: 子命令 $1 尚未实现（按批次推进: certs → app → rollback/status/verify）" >&2
-    exit 1
-}
 
 # ==========================================
 # 配置解析（零硬编码：全部来自 cert.yaml / server.yaml）
@@ -759,14 +765,232 @@ run_app() {
         rm -f "$script"
 }
 
+# ==========================================
+# status 子命令：只读状态查看
+# ==========================================
+
+build_status_script() {
+    script=$(mktemp)
+    {
+        printf 'APP_DIR=%q\n' "$APP_DIR"
+        printf 'BACKUP_DIR=%q\n' "$BACKUP_DIR"
+        printf 'SVC_NAME=%q\n' "$SVC_NAME"
+        printf 'SVC_USER=%q\n' "$SVC_USER"
+        cat <<'REMOTE'
+set -eu
+echo "服务: $(systemctl is-active "$SVC_NAME" 2>/dev/null || echo inactive)/$(systemctl is-enabled "$SVC_NAME" 2>/dev/null || echo disabled)"
+if [ -e "$APP_DIR/current" ]; then
+    echo "当前版本: $(tr -d ' \t\n' < "$APP_DIR/current/VERSION" 2>/dev/null || echo 未知)（$APP_DIR/current -> $(readlink "$APP_DIR/current")）"
+else
+    echo "当前版本: 未部署"
+fi
+echo "已安装版本:"
+ls -1 "$APP_DIR/releases" 2>/dev/null | sed 's/^/  /' || echo "  （无）"
+echo "HTTPS 证书（在线读取）:"
+served=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -dates -fingerprint -sha256 2>/dev/null || true)
+if [ -n "$served" ]; then
+    echo "$served" | sed 's/^/  /'
+else
+    echo "  （无法读取）"
+fi
+echo "健康检查: $(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)"
+echo "最近备份:"
+sudo runuser -u "$SVC_USER" -- sh -c "ls -lt '$BACKUP_DIR' 2>/dev/null | head -6" || echo "  （无）"
+REMOTE
+    } > "$script"
+    printf '%s' "$script"
+}
+
+# ==========================================
+# verify 子命令：只读部署后校验（fail>0 则 exit 1）
+# ==========================================
+
+build_verify_script() {
+    script=$(mktemp)
+    {
+        printf 'APP_DIR=%q\n' "$APP_DIR"
+        printf 'CONF_DIR=%q\n' "$CONF_DIR"
+        printf 'CERTS_DIR=%q\n' "$CERTS_DIR"
+        printf 'BACKUP_DIR=%q\n' "$BACKUP_DIR"
+        printf 'DATA_DIR=%q\n' "$DATA_DIR"
+        printf 'SVC_NAME=%q\n' "$SVC_NAME"
+        printf 'SVC_USER=%q\n' "$SVC_USER"
+        printf 'ZONE=%q\n' "$ZONE"
+        printf 'MGT_CIDRS=%q\n' "$MGT_CIDRS"
+        printf 'APP_CIDRS=%q\n' "$APP_CIDRS"
+        printf 'PORT_SSH=%q\n' "$PORT_SSH"
+        printf 'PORT_HTTP=%q\n' "$PORT_HTTP"
+        printf 'PORT_HTTPS=%q\n' "$PORT_HTTPS"
+        cat <<'REMOTE'
+set -eu
+fail=0
+check() { # $1=名称 $2=期望 $3=实际
+    if [ "$3" = "$2" ]; then
+        echo "  [pass] $1"
+    else
+        echo "  [FAIL] $1（期望 $2，实际 $3）"
+        fail=$((fail+1))
+    fi
+}
+
+svc=$(systemctl is-active "$SVC_NAME" 2>/dev/null || echo inactive)
+check "服务运行状态" active "$svc"
+check "sudoers 白名单" present "$([ -f /etc/sudoers.d/dutymgr-deploy ] && echo present || echo missing)"
+
+health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
+if echo "$health" | grep -q '"status":"ok"'; then
+    echo "  [pass] health 接口"
+else
+    echo "  [FAIL] health 接口（$health）"
+    fail=$((fail+1))
+fi
+
+served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
+if [ -n "$served_fp" ]; then
+    echo "  [pass] HTTPS 在线证书可读（$served_fp）"
+else
+    echo "  [FAIL] HTTPS 在线证书不可读"
+    fail=$((fail+1))
+fi
+expiry=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -checkend 2592000 2>/dev/null || true)
+case "$expiry" in
+    *not\ expire*) echo "  [pass] 证书有效期 > 30 天" ;;
+    *) echo "  [FAIL] 证书 30 天内到期或不可判定"; fail=$((fail+1)) ;;
+esac
+
+cert_stat=$(sudo runuser -u "$SVC_USER" -- stat -c '%a %U' "$CERTS_DIR/server.key" 2>/dev/null || echo missing)
+check "私钥权限（0600 $SVC_USER）" "600 $SVC_USER" "$cert_stat"
+db_stat=$(sudo runuser -u "$SVC_USER" -- sh -c "[ -f '$DATA_DIR/dutymgr.db' ] && echo present || echo missing" 2>/dev/null || echo unknown)
+check "数据库文件" present "$db_stat"
+
+sshd_root=$(sudo sshd -T 2>/dev/null | awk '/^permitrootlogin/{print $2}')
+check "sshd 禁止 root 登录" no "$sshd_root"
+sshd_pwd=$(sudo sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')
+check "sshd 禁止密码登录" no "$sshd_pwd"
+
+rule_ok=1
+for cidr in $MGT_CIDRS; do
+    sudo firewall-cmd --zone="$ZONE" --query-rich-rule="family=ipv4 source address=$cidr port port=$PORT_SSH protocol=tcp accept" >/dev/null 2>&1 || rule_ok=0
+done
+for cidr in $APP_CIDRS; do
+    for p in $PORT_HTTP $PORT_HTTPS; do
+        sudo firewall-cmd --zone="$ZONE" --query-rich-rule="family=ipv4 source address=$cidr port port=$p protocol=tcp accept" >/dev/null 2>&1 || rule_ok=0
+    done
+done
+check "防火墙规则齐全" 1 "$rule_ok"
+
+echo
+if [ "$fail" -gt 0 ]; then
+    echo "verify 未通过（$fail 项失败）"
+    exit 1
+fi
+echo "verify 全部通过"
+REMOTE
+    } > "$script"
+    printf '%s' "$script"
+}
+
+# ==========================================
+# rollback 子命令：显式回滚（--version 指定或自动选上一版本）
+# ==========================================
+
+build_rollback_script() {
+    script=$(mktemp)
+    {
+        printf 'APP_DIR=%q\n' "$APP_DIR"
+        printf 'CONF_DIR=%q\n' "$CONF_DIR"
+        printf 'BACKUP_DIR=%q\n' "$BACKUP_DIR"
+        printf 'SVC_NAME=%q\n' "$SVC_NAME"
+        printf 'SVC_USER=%q\n' "$SVC_USER"
+        printf 'TARGET_VERSION=%q\n' "$ROLLBACK_VERSION"
+        cat <<'REMOTE'
+set -eu
+cur=$(readlink "$APP_DIR/current" 2>/dev/null || echo "")
+if [ -z "$cur" ]; then
+    echo "错误: 未部署任何版本" >&2
+    exit 1
+fi
+if [ -n "$TARGET_VERSION" ]; then
+    target="$APP_DIR/releases/$TARGET_VERSION"
+else
+    target=$(ls -1d "$APP_DIR/releases"/*/ 2>/dev/null | grep -v "^$cur/\$" | sort | tail -1 | sed 's:/$::')
+fi
+if [ -z "${target:-}" ] || [ ! -x "$target/dutymgr" ]; then
+    echo "错误: 回滚目标不存在或不可执行: ${target:-未找到}" >&2
+    echo "可用版本:"; ls -1 "$APP_DIR/releases" 2>/dev/null | sed 's/^/  /'
+    exit 1
+fi
+curver=$(tr -d ' \t\n' < "$APP_DIR/current/VERSION" 2>/dev/null || echo 未知)
+tgtver=$(tr -d ' \t\n' < "$target/VERSION" 2>/dev/null || echo 未知)
+echo "回滚: $curver -> $tgtver"
+
+echo "-- DB 回滚前快照 --"
+sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/dutymgr" -config "$CONF_DIR/app.yaml" -backup \
+    && echo "  [ok] 快照完成" || { echo "错误: 快照失败，中止回滚" >&2; exit 1; }
+
+ln -sfn "$target" "$APP_DIR/.rollback.new"
+sudo mv -f "$APP_DIR/.rollback.new" "$APP_DIR/current"
+echo "  [set] current -> $target"
+sudo systemctl restart "$SVC_NAME"
+sleep 2
+sudo systemctl is-active --quiet "$SVC_NAME" || { echo "错误: 服务启动失败" >&2; exit 1; }
+health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
+echo "  [ok] health: $health"
+echo "回滚完成: $tgtver"
+REMOTE
+    } > "$script"
+    printf '%s' "$script"
+}
+
+run_status() {
+    script=$(build_status_script)
+    if [ "$DRY_RUN" = 1 ]; then
+        echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
+        cat "$script"
+        rm -f "$script"
+        exit 0
+    fi
+    echo "== status（${REMOTE}）=="
+    ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+    rm -f "$script"
+}
+
+run_verify() {
+    script=$(build_verify_script)
+    if [ "$DRY_RUN" = 1 ]; then
+        echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
+        cat "$script"
+        rm -f "$script"
+        exit 0
+    fi
+    echo "== verify（${REMOTE}）=="
+    ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+    rm -f "$script"
+}
+
+run_rollback() {
+    script=$(build_rollback_script)
+    if [ "$DRY_RUN" = 1 ]; then
+        echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
+        cat "$script"
+        rm -f "$script"
+        exit 0
+    fi
+    echo "== rollback（${REMOTE}）=="
+    ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+    rm -f "$script"
+}
+
 case "$CMD" in
     system) run_system ;;
     certs) run_certs ;;
     app) run_app ;;
+    status) run_status ;;
+    verify) run_verify ;;
+    rollback) run_rollback ;;
     all)
         run_system
         run_certs
         run_app
         ;;
-    rollback|status|verify) not_implemented "$CMD" ;;
 esac
