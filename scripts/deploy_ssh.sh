@@ -37,13 +37,34 @@ case "$CMD" in
 esac
 
 DRY_RUN=0
+RELEASE_DIR=""
+SHA256=""
 [ $# -gt 0 ] && shift
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --dry-run) DRY_RUN=1 ;;
-        *) echo "未知选项: $arg" >&2; exit 2 ;;
+        --release)
+            if [ $# -lt 2 ]; then
+                echo "错误: --release 需要目录参数" >&2
+                exit 2
+            fi
+            RELEASE_DIR=$2
+            shift
+            ;;
+        *) echo "未知选项: $1" >&2; exit 2 ;;
     esac
+    shift
 done
+
+# 校验和工具（macOS/Linux 通吃）
+if command -v sha256sum >/dev/null 2>&1; then
+    SHA256=sha256sum
+elif command -v shasum >/dev/null 2>&1; then
+    SHA256="shasum -a 256"
+else
+    echo "错误: 需要 sha256sum 或 shasum" >&2
+    exit 1
+fi
 
 not_implemented() {
     echo "错误: 子命令 $1 尚未实现（按批次推进: certs → app → rollback/status/verify）" >&2
@@ -164,7 +185,7 @@ Cmnd_Alias DUTYMGR_DEPLOY_CMNDS = \
     /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
     /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \
     /usr/bin/mv, /usr/bin/firewall-cmd, /usr/bin/systemctl, \
-    /usr/sbin/visudo, /usr/sbin/sshd
+    /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser
 ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: DUTYMGR_DEPLOY_CMNDS
 EOF
 )
@@ -498,9 +519,163 @@ REMOTE
     printf '%s' "$script"
 }
 
-case "$CMD" in
-    all|app|rollback|status|verify) not_implemented "$CMD" ;;
-    system)
+# ==========================================
+# app 子命令：部署新版本（上传 → SHA256 → DB 快照 → 原子切换 → 验证 → 失败回滚）
+# ==========================================
+
+# resolve_release [release_dir]: 解析要部署的 Release Bundle（缺省取最新的）
+resolve_release() {
+    if [ -n "$RELEASE_DIR" ]; then
+        echo "$RELEASE_DIR"
+        return
+    fi
+    newest=$(ls -td release/*/ 2>/dev/null | head -1 || true)
+    if [ -z "$newest" ]; then
+        echo "" >&2
+        return
+    fi
+    echo "${newest%/}"
+}
+
+build_app_script() {
+    script=$(mktemp)
+    {
+        printf 'APP_DIR=%q\n' "$APP_DIR"
+        printf 'CONF_DIR=%q\n' "$CONF_DIR"
+        printf 'CERTS_DIR=%q\n' "$CERTS_DIR"
+        printf 'UPLOAD_DIR=%q\n' "$APP_UPLOAD_DIR"
+        printf 'SVC_NAME=%q\n' "$SVC_NAME"
+        printf 'SVC_USER=%q\n' "$SVC_USER"
+        printf 'SVC_GROUP=%q\n' "$SVC_GROUP"
+        printf 'PERM_APP=%q\n' "$PERM_APP"
+        printf 'APP_SHA=%q\n' "$APP_SHA"
+        printf 'APPYAML_SHA=%q\n' "$APPYAML_SHA"
+        printf 'CRT_SHA=%q\n' "$CRT_SHA"
+        printf 'KEY_SHA=%q\n' "$KEY_SHA"
+        printf 'VERIFY_FLAG=%q\n' "$(sv_get deployment verify_https_after_install)"
+        printf 'ROLLBACK_FLAG=%q\n' "$(sv_get deployment rollback_on_failure)"
+        cat <<'REMOTE'
+set -eu
+td=$UPLOAD_DIR
+trap 'rm -rf "$td"' EXIT
+
+echo "-- SHA256 校验 --"
+check_sha() { # $1=文件 $2=期望值 $3=名称
+    actual=$(sha256sum "$1" | cut -d' ' -f1)
+    if [ "$actual" != "$2" ]; then
+        echo "错误: $3 校验和不匹配" >&2
+        exit 1
+    fi
+    echo "  [ok] $3"
+}
+check_sha "$td/dutymgr" "$APP_SHA" "dutymgr"
+check_sha "$td/app.yaml" "$APPYAML_SHA" "app.yaml"
+check_sha "$td/server.crt" "$CRT_SHA" "server.crt"
+check_sha "$td/server.key" "$KEY_SHA" "server.key"
+
+version=$(tr -d ' \t\n' < "$td/VERSION")
+rel_dir="$APP_DIR/releases/$version"
+prev=""
+if [ -e "$APP_DIR/current" ]; then
+    prev=$(readlink "$APP_DIR/current" || true)
+fi
+echo "  部署版本: $version（上一版本: ${prev:-无}）"
+
+rollback() {
+    if [ "$ROLLBACK_FLAG" != "true" ]; then
+        echo "rollback_on_failure=false，保留失败现场" >&2
+        return
+    fi
+    echo "-- 自动回滚 --"
+    if [ -n "$prev" ]; then
+        ln -sfn "$prev" "$APP_DIR/.current.rollback"
+        sudo mv -f "$APP_DIR/.current.rollback" "$APP_DIR/current"
+        sudo systemctl restart "$SVC_NAME" && echo "  [set] 已回滚到 $prev"
+    else
+        echo "  首次部署失败，无回滚目标（现场保留排查）" >&2
+    fi
+}
+
+echo "-- DB 升级前快照 --"
+if [ -x "$APP_DIR/current/dutymgr" ]; then
+    if sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/dutymgr" -config "$CONF_DIR/app.yaml" -backup; then
+        echo "  [ok] 快照完成（见 app.yaml backup.directory）"
+    else
+        echo "错误: 升级前快照失败，中止部署" >&2
+        exit 1
+    fi
+else
+    echo "  [skip] 首次部署，无数据库可快照"
+fi
+
+echo "-- 安装版本文件 --"
+sudo mkdir -p "$rel_dir"
+sudo install -m "$PERM_APP" -o root -g "$SVC_GROUP" "$td/dutymgr" "$rel_dir/dutymgr"
+sudo install -m 0644 -o root -g "$SVC_GROUP" "$td/VERSION" "$rel_dir/VERSION"
+echo "  [set] $rel_dir"
+
+echo "-- 证书就位（缺失时） --"
+if [ ! -f "$CERTS_DIR/server.crt" ]; then
+    sudo install -m 0600 -o "$SVC_USER" -g "$SVC_GROUP" "$td/server.crt" "$CERTS_DIR/server.crt"
+    sudo install -m 0600 -o "$SVC_USER" -g "$SVC_GROUP" "$td/server.key" "$CERTS_DIR/server.key"
+    echo "  [set] 首次部署，证书已从 Bundle 安装"
+else
+    echo "  [ok] 证书已存在（由 certs 阶段管理）"
+fi
+
+echo "-- 运行配置 app.yaml --"
+if [ ! -f "$CONF_DIR/app.yaml" ]; then
+    sudo install -m 0640 -o root -g "$SVC_GROUP" "$td/app.yaml" "$CONF_DIR/app.yaml"
+    echo "  [set] 首次部署，已安装基线配置"
+elif cmp -s "$td/app.yaml" "$CONF_DIR/app.yaml"; then
+    echo "  [ok] 配置与 Bundle 一致"
+else
+    echo "  [warn] 服务器现有 app.yaml 与 Bundle 不同，保留服务器版本（请人工核对差异）"
+fi
+
+echo "-- 原子切换 current --"
+ln -sfn "$rel_dir" "$APP_DIR/.current.new"
+sudo mv -f "$APP_DIR/.current.new" "$APP_DIR/current"
+echo "  [set] current -> $rel_dir"
+
+echo "-- 重启服务 --"
+sudo systemctl restart "$SVC_NAME"
+sleep 2
+if ! sudo systemctl is-active --quiet "$SVC_NAME"; then
+    echo "错误: $SVC_NAME 启动失败" >&2
+    rollback
+    exit 1
+fi
+echo "  [ok] $SVC_NAME 运行中"
+
+echo "-- 在线校验 --"
+health() {
+    curl -sk https://127.0.0.1/api/health 2>/dev/null \
+        || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null
+}
+if ! health | grep -q '"status":"ok"'; then
+    echo "错误: health 校验失败: $(health)" >&2
+    rollback
+    exit 1
+fi
+echo "  [ok] health: $(health)"
+if [ "$VERIFY_FLAG" = "true" ]; then
+    served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null \
+        | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+    if [ -n "$served_fp" ]; then
+        echo "  [ok] HTTPS 证书在线可读: $served_fp"
+    else
+        echo "  [warn] 无法读取在线证书指纹（服务可能仍在启动）"
+    fi
+fi
+
+echo "app 部署完成: $version"
+REMOTE
+    } > "$script"
+    printf '%s' "$script"
+}
+
+run_system() {
         run_preflight
         script=$(build_system_script)
         if [ "$DRY_RUN" = 1 ]; then
@@ -513,8 +688,9 @@ case "$CMD" in
         # -tt: 首次运行时允许 sudo 密码提示；白名单装好后全程免密
         ssh $SSH_OPTS -tt "$REMOTE" sh -s < "$script"
         rm -f "$script"
-        ;;
-    certs)
+}
+
+run_certs() {
         run_preflight
         # 本地门禁：证书存在且通过 cert-tool 校验（推送绝不签发）
         if [ ! -f certs/https/server.crt ] || [ ! -f certs/https/server.key ]; then
@@ -539,5 +715,58 @@ case "$CMD" in
         scp $SCP_OPTS certs/https/server.crt certs/https/server.key "$REMOTE:$CERT_UPLOAD_DIR/"
         ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
         rm -f "$script"
+}
+
+run_app() {
+        run_preflight
+        bundle=$(resolve_release)
+        if [ -z "$bundle" ]; then
+            echo "错误: 未找到 Release Bundle，请先执行 scripts/build_release.sh（或 --release 指定）" >&2
+            exit 1
+        fi
+        echo "Release Bundle: $bundle"
+        # 架构选择：远端 uname -m → Go 架构名
+        rarch=$(ssh $SSH_OPTS "$REMOTE" uname -m)
+        case "$rarch" in
+            x86_64) garch=amd64 ;;
+            aarch64) garch=arm64 ;;
+            *) echo "错误: 不支持的远端架构: $rarch" >&2; exit 1 ;;
+        esac
+        if [ ! -f "$bundle/dutymgr-linux-$garch" ]; then
+            echo "错误: Bundle 缺少 $garch 架构二进制（$bundle）" >&2
+            exit 1
+        fi
+        APP_SHA=$("$SHA256" "$bundle/dutymgr-linux-$garch" | cut -d' ' -f1)
+        APPYAML_SHA=$("$SHA256" "$bundle/app.yaml" | cut -d' ' -f1)
+        CRT_SHA=$("$SHA256" "$bundle/certs/server.crt" | cut -d' ' -f1)
+        KEY_SHA=$("$SHA256" "$bundle/certs/server.key" | cut -d' ' -f1)
+        APP_UPLOAD_DIR=""
+        script=$(build_app_script)
+        if [ "$DRY_RUN" = 1 ]; then
+            echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
+            cat "$script"
+            rm -f "$script"
+            exit 0
+        fi
+        echo "== app（${REMOTE}，linux/$garch，版本 $(cat "$bundle/VERSION")）=="
+        APP_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
+        rm -f "$script"
+        script=$(build_app_script)
+        scp $SCP_OPTS "$bundle/dutymgr-linux-$garch" "$REMOTE:$APP_UPLOAD_DIR/dutymgr"
+        scp $SCP_OPTS "$bundle/app.yaml" "$bundle/VERSION" \
+            "$bundle/certs/server.crt" "$bundle/certs/server.key" "$REMOTE:$APP_UPLOAD_DIR/"
+        ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+        rm -f "$script"
+}
+
+case "$CMD" in
+    system) run_system ;;
+    certs) run_certs ;;
+    app) run_app ;;
+    all)
+        run_system
+        run_certs
+        run_app
         ;;
+    rollback|status|verify) not_implemented "$CMD" ;;
 esac
