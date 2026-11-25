@@ -4,7 +4,7 @@ import api from '../api/client'
 const routes = [
   { path: '/', redirect: '/dashboard' },
   { path: '/login', name: 'login', meta: { title: '登录' }, component: () => import('../views/Login.vue') },
-  { path: '/dashboard', name: 'dashboard', meta: { title: '仪表盘' }, component: () => import('../views/Dashboard.vue') },
+  { path: '/dashboard', name: 'dashboard', meta: { title: '数据概览' }, component: () => import('../views/Dashboard.vue') },
   { path: '/users', name: 'users', meta: { title: '用户管理' }, component: () => import('../views/UserManagement.vue') },
   { path: '/fields', name: 'fields', meta: { title: '字段管理' }, component: () => import('../views/FieldManagement.vue') },
   { path: '/options', name: 'options', meta: { title: '选项管理' }, component: () => import('../views/OptionManagement.vue') },
@@ -17,7 +17,7 @@ const router = createRouter({
   routes,
 })
 
-// 登录守卫：未登录只能访问登录页，已登录访问登录页跳回仪表盘
+// 登录守卫：未登录只能访问登录页，已登录访问登录页跳回数据概览
 router.beforeEach((to) => {
   const loggedIn = api.isLoggedIn()
   if (!loggedIn && to.path !== '/login') {
