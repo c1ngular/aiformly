@@ -109,7 +109,61 @@ tasks:
     desc: 只读：部署后校验（失败 exit 1）
     cmd: sh scripts/deploy_ssh.sh verify
 
+  deploy:logs:
+    desc: 只读：生产服务日志（journalctl，参数透传如 -- -f / -- -n 100）
+    cmd: sh scripts/deploy_ssh.sh logs {{.CLI_ARGS}}
+
   # ---------- 数据库 ----------
   db:inspect:
     desc: 用 sqlite3 打开开发库 /tmp/dutymgr_dev.db
     cmd: sqlite3 /tmp/dutymgr_dev.db
+
+  # ---------- Docker 测试环境（生产部署前验证，详见 docs/deploy_design.md §6） ----------
+  docker:certs:
+    desc: 生成/重建 Docker 测试证书（docker/test-certs，localhost SAN）
+    cmd: sh docker/setup-certs.sh
+  docker:up:
+    desc: 启动测试容器（缺省源码镜像；DUTYMGR_IMAGE=dutymgr:bundle 用发布镜像）
+    cmd: docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
+  docker:build:bundle:
+    desc: 用最新 Release Bundle 构建 dutymgr:bundle 镜像（构建走本机代理 10808）
+    cmd: docker build -f docker/Dockerfile.release --build-arg RELEASE=$(ls -td release/*/ | head -1 | sed 's:/$::') --build-arg http_proxy=http://host.docker.internal:10808 --build-arg https_proxy=http://host.docker.internal:10808 -t dutymgr:bundle .
+  docker:up:bundle:
+    desc: 用发布包镜像启动测试容器（需先 docker:build:bundle）
+    env:
+      DUTYMGR_IMAGE: dutymgr:bundle
+    cmd: docker compose -f docker/docker-compose.yml up -d
+  docker:verify:
+    desc: 部署后验证（80 重定向/health/前端/登录链路，任一失败 exit 1）
+    cmd: sh docker/verify.sh
+  docker:logs:
+    desc: 跟踪测试容器日志（含首次引导的初始管理员密码）
+    cmd: docker logs -f dutymgr-test
+  docker:ssh:
+    desc: 进入测试容器排查（alpine sh）
+    cmd: docker exec -it dutymgr-test sh
+  docker:down:
+    desc: 停止测试容器（保留数据卷）
+    cmd: docker compose -f docker/docker-compose.yml down
+  docker:reset:
+    desc: 停止并清空数据卷（全新引导，重新生成初始管理员密码）
+    cmd: docker compose -f docker/docker-compose.yml down -v
+  docker:fresh:
+    desc: 全新安装演练（清卷→Bundle 镜像→起容器→验证，模拟首次部署；需先有 bundle 镜像）
+    cmds:
+      - task: docker:reset
+      - task: docker:up:bundle
+      - task: docker:verify
+  docker:upgrade:
+    desc: 升级演练（重建最新 Bundle 镜像并替换容器，保留数据卷，验证 DB 迁移与数据存活）
+    cmds:
+      - task: docker:build:bundle
+      - task: docker:up:bundle
+      - task: docker:verify
+  docker:release:
+    desc: 一键生产 parity 工作流：构建发布包 → Bundle 镜像 → 起容器 → 验证（生产部署仍手动 deploy:app）
+    cmds:
+      - task: build:release
+      - task: docker:build:bundle
+      - task: docker:up:bundle
+      - task: docker:verify

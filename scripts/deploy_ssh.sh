@@ -12,6 +12,7 @@
 #   rollback  回滚（--version 指定目标版本，缺省自动选上一版本）
 #   status    只读: 当前版本、证书有效期、服务健康、最近备份
 #   verify    只读: 部署后校验（服务/health/证书/私钥/sshd/防火墙），失败 exit 1
+#   logs      只读: 服务日志（journalctl，参数透传，如 -f / -n 100）
 # 选项:
 #   --dry-run          打印将执行的操作，不做任何变更
 #   --release <目录>   app 指定 Release Bundle（缺省取最新的）
@@ -35,9 +36,17 @@ usage() {
 
 CMD="${1:-}"
 case "$CMD" in
-    system|all|certs|app|rollback|status|verify) ;;
+    system|all|certs|app|rollback|status|verify|logs) ;;
     *) usage >&2; exit 2 ;;
 esac
+
+# logs 子命令的参数整体透传给远端 journalctl，不走全局选项解析
+LOG_ARGS=""
+if [ "$CMD" = "logs" ] && [ $# -gt 1 ]; then
+    shift
+    LOG_ARGS="$*"
+    set --
+fi
 
 DRY_RUN=0
 RELEASE_DIR=""
@@ -192,7 +201,8 @@ Cmnd_Alias DUTYMGR_DEPLOY_CMNDS = \
     /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
     /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \
     /usr/bin/mv, /usr/bin/firewall-cmd, /usr/bin/systemctl, \
-    /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser
+    /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser, \
+    /usr/bin/journalctl
 ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: DUTYMGR_DEPLOY_CMNDS
 EOF
 )
@@ -982,6 +992,17 @@ run_rollback() {
     rm -f "$script"
 }
 
+run_logs() {
+    # 只读：远端服务日志（journalctl，参数透传）。
+    # sudoers 白名单已含 journalctl；若服务器端白名单仍是旧版，
+    # 重跑 system 阶段即可更新（ensure 语义，幂等）。
+    echo "== logs（${REMOTE}，${SVC_NAME}）=="
+    if ! ssh $SSH_OPTS "$REMOTE" "sudo /usr/bin/journalctl -u '$SVC_NAME' --no-pager ${LOG_ARGS:-}"; then
+        echo "提示: journalctl 失败通常是服务器端 sudoers 白名单为旧版，重跑 task deploy:system 更新" >&2
+        exit 1
+    fi
+}
+
 case "$CMD" in
     system) run_system ;;
     certs) run_certs ;;
@@ -989,6 +1010,7 @@ case "$CMD" in
     status) run_status ;;
     verify) run_verify ;;
     rollback) run_rollback ;;
+    logs) run_logs ;;
     all)
         run_system
         run_certs

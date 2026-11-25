@@ -73,6 +73,7 @@ backend:  go build (CGO=0) ◄────┘─ go:embed ──► dutymgr-linu
   rollback  回滚到上一版本（--version 指定）
   status    只读: 当前版本、证书有效期、服务健康
   verify    只读: 运行部署后校验（verify_https_after_install）
+  logs      只读: 服务日志（journalctl，参数透传；sudoers 白名单已含 journalctl）
 
 选项:
   --config <路径>    cert.yaml 路径，默认 config/cert.yaml
@@ -125,10 +126,11 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
 2. ✅ **DB 备份实现**：`internal/db/backup.go`（VACUUM INTO + AES-GCM + 保留期 + 单测）；`dutymgr -backup` CLI 一次性入口。
 3. ✅ **build_release.sh**：DAG、amd64/arm64 矩阵、SHA256SUMS、证书只读门禁 + CA 新鲜度门禁。
 4. ✅ **deploy_ssh.sh**：全部子命令（system/certs/app/rollback/status/verify/all + --dry-run/--release/--version）。
-5. ⏳ 验证阶梯（待真实服务器）：全新 VM 跑 `all` → 第二次跑 `system`/`certs`/`app`（兼作幂等测试）→ `verify` 全 pass → Docker Bundle 模式复验同一产物。
+5. 🔶 验证阶梯：✅ Docker Bundle 模式复验同一产物（2026-11-25 本机完成：`task docker:release` 全链路 + `docker/verify.sh` 4 项检查全 PASS，含清卷重置后全新引导复验）；⏳ 全新 VM 跑 `all` → 第二次跑 `system`/`certs`/`app`（兼作幂等测试）→ `verify` 全 pass（待真实服务器）。
 
 ## 8. 已知依赖与风险
 
 - 拉取基础镜像需经镜像源（docker.m.daocloud.io）后 retag；本机代理 127.0.0.1:10808 需在线。
+- Docker 构建阶段 `apk add` 同样走代理：`docker:build:bundle` 已内置 `--build-arg http(s)_proxy=http://host.docker.internal:10808`（小写变量，apk 只认小写）；容器运行时不需要外网。
 - Windows 安装包与 CA 的一致性依赖构建顺序，由 §4 门禁兜底。
 - SQLite 无主从：单实例假设；备份/快照是唯一恢复手段，app 阶段强制先快照。
