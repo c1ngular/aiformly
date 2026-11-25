@@ -112,11 +112,12 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding-top: 8px;
 }
 .filter-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--td-comp-margin-s);
   flex-wrap: wrap;
 }
 </style>

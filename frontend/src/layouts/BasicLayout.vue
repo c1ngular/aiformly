@@ -362,7 +362,7 @@ async function changePassword() {
 }
 
 .logo-title {
-  font-size: var(--td-font-size-headline-medium);
+  font-size: var(--td-font-size-headline-small);
   font-weight: 600;
   color: var(--td-brand-color);
 }

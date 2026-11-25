@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <t-card title="登记管理" bordered>
+    <t-card title="登记管理" hover-shadow>
       <template #actions>
         <t-space size="small">
           <t-button
@@ -863,9 +863,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.page-container {
-  padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
-}
+/* 内容区间距由布局层 page-content 统一提供，页面不再叠加 padding */
 
 .export-system-hint {
   margin-left: var(--td-comp-margin-s);
@@ -876,7 +874,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: var(--td-comp-margin-s);
-  margin-bottom: var(--td-comp-margin-m);
+  margin-bottom: var(--td-comp-margin-l);
   align-items: center;
 }
 .upload-area {

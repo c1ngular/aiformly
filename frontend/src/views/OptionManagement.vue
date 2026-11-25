@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <t-card title="选项管理" bordered>
+    <t-card title="选项管理" hover-shadow>
       <template #actions>
         <t-button theme="primary" @click="openSetCreate">
           <template #icon><t-icon name="add" /></template>
@@ -458,9 +458,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.page-container {
-  padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
-}
+/* 内容区间距由布局层 page-content 统一提供，页面不再叠加 padding */
 .option-add-form {
   margin-bottom: var(--td-comp-margin-m);
   padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-s);

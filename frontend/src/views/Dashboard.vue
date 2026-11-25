@@ -336,7 +336,7 @@ watch(distFieldId, () => loadDistribution())
 
 <template>
   <div class="page-container">
-    <t-card title="数据概览" bordered>
+    <t-card title="数据概览" hover-shadow>
       <template #actions>
         <t-button theme="primary" @click="router.push('/registry')">
           新增登记
@@ -451,10 +451,7 @@ watch(distFieldId, () => loadDistribution())
 </template>
 
 <style scoped>
-.page-container {
-  padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
-}
-
+/* 内容区间距由布局层 page-content 统一提供，页面不再叠加 padding */
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
