@@ -2,8 +2,11 @@ package app
 
 import (
 	"database/sql"
+	"io/fs"
 	"net/http"
+	"strings"
 
+	"gitea.f.lijiang.cn/ushow/dutymgr/frontend"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/api"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
@@ -51,7 +54,40 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 		middleware.CSRF(cfg),
 	))
 
+	// 内嵌前端（SPA，history 路由模式）
+	distFS, err := fs.Sub(frontend.FS, "dist")
+	if err != nil {
+		panic("内嵌前端资源缺失: " + err.Error())
+	}
+	mux.Handle("/", newSPAHandler(distFS))
+
 	return middleware.SecurityHeaders(cfg)(mux)
+}
+
+// newSPAHandler 服务内嵌前端：命中文件直接返回；未命中回退 index.html（history 路由）。
+// 哈希命名的 assets 长缓存，入口与其余路径禁止缓存。
+func newSPAHandler(distFS fs.FS) http.Handler {
+	fileServer := http.FileServerFS(distFS)
+	indexHTML, err := fs.ReadFile(distFS, "index.html")
+	if err != nil {
+		panic("内嵌前端缺少 index.html: " + err.Error())
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if r.URL.Path != "/" {
+			if f, err := distFS.Open(strings.TrimPrefix(r.URL.Path, "/")); err == nil {
+				f.Close()
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(indexHTML)
+	})
 }
 
 // perm 组合 handler 与权限校验中间件。
