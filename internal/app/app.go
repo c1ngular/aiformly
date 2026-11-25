@@ -55,6 +55,11 @@ func Run(cfg *config.Config) error {
 	defer stop()
 	go cleanupLoop(ctx, handle)
 
+	// 后台定期备份数据库（app.yaml backup 段）
+	if cfg.Backup.Enabled {
+		go backupLoop(ctx, handle, cfg.Backup)
+	}
+
 	handler := newRouter(cfg, handle)
 
 	srv := &http.Server{
@@ -116,6 +121,32 @@ func cleanupLoop(ctx context.Context, handle *sql.DB) {
 		case <-ticker.C:
 			if err := auth.CleanupSessions(handle); err != nil {
 				log.Printf("清理过期会话失败: %v", err)
+			}
+		}
+	}
+}
+
+// backupInterval 默认自动备份间隔，可由 backup.interval 覆盖。
+const backupInterval = 24 * time.Hour
+
+// backupLoop 启动时立即备份一次，之后按间隔周期备份。
+func backupLoop(ctx context.Context, handle *sql.DB, cfg config.BackupConfig) {
+	interval := cfg.Interval
+	if interval <= 0 {
+		interval = backupInterval
+	}
+	if err := db.RunBackup(handle, cfg); err != nil {
+		log.Printf("数据库备份失败: %v", err)
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := db.RunBackup(handle, cfg); err != nil {
+				log.Printf("数据库备份失败: %v", err)
 			}
 		}
 	}

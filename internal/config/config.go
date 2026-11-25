@@ -112,9 +112,9 @@ type UploadConfig struct {
 }
 
 type EncryptionConfig struct {
-	Enabled    bool   `yaml:"enabled"`
-	KeyFile    string `yaml:"key_file"`
-	Algorithm  string `yaml:"algorithm"`
+	Enabled   bool   `yaml:"enabled"`
+	KeyFile   string `yaml:"key_file"`
+	Algorithm string `yaml:"algorithm"`
 }
 
 type AuthorizationConfig struct {
@@ -124,14 +124,14 @@ type AuthorizationConfig struct {
 }
 
 type AuditConfig struct {
-	Enabled               bool   `yaml:"enabled"`
-	RecordLogin           bool   `yaml:"record_login"`
-	RecordLogout          bool   `yaml:"record_logout"`
-	RecordFailedLogin     bool   `yaml:"record_failed_login"`
-	RecordDataAccess      bool   `yaml:"record_data_access"`
-	RecordDataChanges     bool   `yaml:"record_data_changes"`
-	RecordPermissionChanges bool  `yaml:"record_permission_changes"`
-	LogFile               string `yaml:"log_file"`
+	Enabled                 bool   `yaml:"enabled"`
+	RecordLogin             bool   `yaml:"record_login"`
+	RecordLogout            bool   `yaml:"record_logout"`
+	RecordFailedLogin       bool   `yaml:"record_failed_login"`
+	RecordDataAccess        bool   `yaml:"record_data_access"`
+	RecordDataChanges       bool   `yaml:"record_data_changes"`
+	RecordPermissionChanges bool   `yaml:"record_permission_changes"`
+	LogFile                 string `yaml:"log_file"`
 }
 
 type LoggingConfig struct {
@@ -144,11 +144,12 @@ type LoggingConfig struct {
 }
 
 type BackupConfig struct {
-	Enabled           bool   `yaml:"enabled"`
-	Directory         string `yaml:"directory"`
-	RetentionDays     int    `yaml:"retention_days"`
-	Encrypt           bool   `yaml:"encrypt"`
-	EncryptionKeyFile string `yaml:"encryption_key_file"`
+	Enabled           bool          `yaml:"enabled"`
+	Interval          time.Duration `yaml:"interval"` // 自动备份间隔，缺省 24h
+	Directory         string        `yaml:"directory"`
+	RetentionDays     int           `yaml:"retention_days"`
+	Encrypt           bool          `yaml:"encrypt"`
+	EncryptionKeyFile string        `yaml:"encryption_key_file"`
 }
 
 type LimitsConfig struct {

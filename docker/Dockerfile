@@ -24,8 +24,8 @@ FROM alpine:3.21
 
 RUN apk add --no-cache ca-certificates \
     && adduser -D -H -u 10001 dutymgr \
-    && mkdir -p /var/lib/dutymgr /opt/dutymgr/certs /etc/dutymgr \
-    && chown -R dutymgr:dutymgr /var/lib/dutymgr /opt/dutymgr/certs
+    && mkdir -p /var/lib/dutymgr /var/backups/dutymgr/app /opt/dutymgr/certs /etc/dutymgr/keys \
+    && chown -R dutymgr:dutymgr /var/lib/dutymgr /var/backups/dutymgr /opt/dutymgr/certs /etc/dutymgr/keys
 
 COPY --from=build /out/dutymgr /usr/local/bin/dutymgr
 

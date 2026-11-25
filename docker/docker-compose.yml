@@ -18,7 +18,11 @@ services:
       - ../config/app.yaml:/etc/dutymgr/app.yaml:ro
       - ./test-certs/https:/opt/dutymgr/certs:ro
       - dutymgr-data:/var/lib/dutymgr
+      - dutymgr-backups:/var/backups/dutymgr/app
+      - dutymgr-keys:/etc/dutymgr/keys
     restart: unless-stopped
 
 volumes:
   dutymgr-data:
+  dutymgr-backups:
+  dutymgr-keys:
