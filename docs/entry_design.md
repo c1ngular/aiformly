@@ -3,27 +3,35 @@
 > 状态：设计定稿（2026-11-25），实现进行中。
 > 依赖：Phase 2 字段类型体系（internal/fields 值校验）、Phase 2.5 选项管理（list/tree）。
 
-## 1. 权限模型（用户决策，2026-11-25 RBAC 简化后）
+## 1. 权限模型（用户决策，2026-11-26 角色三分，迁移 0007）
 
-彻底移除角色管理/权限管理（RBAC 四表已删除，迁移 0004）。用户只分两级角色
-（`users.role`）：**admin（管理员）/ normal（普通用户）**，另有内置管理员
-`admin`（`users.is_builtin = 1`，不可删除/停用/降级，由 bootstrap 在无任何
-管理员时自动创建；登录名保留字，display_name 为"系统管理员"）。用户名规则：
-字母/数字/`_-./`，不含汉字。用户无法自助注册，全部由管理员创建；管理员可随时
-升级/降级普通用户与管理员。
+RBAC 四表已删除（迁移 0004）。用户分三级角色（`users.role`，迁移 0007 重建表）：
+**superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）**，另有内置超级管理员
+`admin`（`users.is_builtin = 1`，不可删除/停用/降级，由 bootstrap 在无任何管理员时
+自动创建；登录名保留字，display_name 为"系统管理员"；存量 admin 自动升级 superadmin）。
+用户名规则：字母/数字/`_-./`，不含汉字。用户无法自助注册，全部由管理员创建。
 
-| 操作 | 普通用户 | 管理员 |
-|---|---|---|
-| 登记列表/详情 | 全部记录（只读他人） | 全部记录 |
-| 新增登记 | ✓ | ✓ |
-| 编辑/删除登记 | 仅本人创建的 | 任何记录 |
-| 用户/字段/选项/登记类型/系统等配置 | 不可见（菜单隐藏 + 服务端 403） | ✓ |
-| 修改个人信息/改密 | 仅本人 | 仅本人 |
+层级委派：超管管理全部账号并可分配任意角色；**管理员仅能管理普通用户账号、
+只能分配普通用户角色**（触达超管/其他管理员账号 → 403）；最后一个超管不可
+降级/停用/删除。
 
-- 服务端：`RequireAdmin` 中间件（配置类端点 + 用户管理）与登录即可（entries/auth/me/uploads）
-- entries：GET 全员可见；PUT/DELETE 由 `entryOr403` 校验 owner 或 admin
-- 前端软隐藏：登录响应含 role，无 admin 角色时菜单只显示 仪表盘/值班登记管理，
-  行操作按钮按 canManageAll（role==='admin'）或属主渲染
+| 操作 | 普通用户 | 管理员 | 超级管理员 |
+|---|---|---|---|
+| 登记列表/详情 | 全部记录（只读他人） | 全部记录 | 全部记录 |
+| 新增登记 / 附件 | ✓ | ✓ | ✓ |
+| 编辑/删除/批量删除登记 | 仅本人创建的 | 任何记录 | 任何记录 |
+| 导出 Excel | 仅本人记录 | 全部 | 全部 |
+| 表单管理（类型 CRUD/启停） | ✗ | ✗ | ✓ |
+| 字段/选项管理 | ✗ | ✓ | ✓ |
+| 用户管理 | ✗ | 仅普通用户账号 | 全部 + 全角色分配 |
+| 系统管理 | ✗ | ✗ | ✓ |
+| 修改个人信息/改密 | 仅本人 | 仅本人 | 仅本人 |
+
+- 服务端：`RequireSuperAdmin`（类型 CRUD、系统管理）、`RequireAdmin`（用户管理、
+  字段/选项写、用户排行），handler 内再做层级校验；entries 登录即可 + owner/管理员校验
+- 前端：菜单按角色分段（全员：数据概览 + 每个启用类型的独立菜单项；管理员追加
+  用户/字段/选项管理；超管追加表单/系统管理），行操作按 canManageAll（superadmin/admin）
+  或属主渲染
 
 ## 2. API
 
@@ -35,10 +43,11 @@
 | `PUT /api/entries/{id}` | owner/admin | 全量更新启用字段的 values；停用字段存量值保留；未变更值原样放行（grandfathered），updated_by 刷新 |
 | `DELETE /api/entries/{id}` | owner/admin | values 随 CASCADE |
 
-用户管理（仅管理员）：`GET/POST /api/users`、`PUT /api/users/{id}`（资料/角色/状态）、
+用户管理（管理员及以上，层级受限）：`GET/POST /api/users`、`PUT /api/users/{id}`（资料/角色/状态）、
 `PUT /api/users/{id}/password`（重置并强制下线）、`DELETE /api/users/{id}`（内置管理员
-与本人不可删；名下有登记记录时拒绝）。本人端点：`PUT /api/me`（姓名/邮箱/手机）、
-`PUT /api/me/password`（需旧密码）。登录与 `/api/auth/me` 返回 `role` 字段。
+与本人不可删；名下有登记记录时拒绝；最后超管不可删）。登记类型 CRUD（仅超管）：
+`POST/PUT/DELETE /api/registry-types`（List 登录可读）。本人端点：`PUT /api/me`
+（姓名/邮箱/手机）、`PUT /api/me/password`（需旧密码）。登录与 `/api/auth/me` 返回 `role` 字段。
 
 列表返回：`{total, items: [{id, values, created_by_name, updated_by_name, created_at, updated_at}]}`，values 键为 field_id（数字转字符串）。
 
