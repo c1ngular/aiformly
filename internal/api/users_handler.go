@@ -189,10 +189,6 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "状态只能是 active 或 disabled")
 		return
 	}
-	if !validRole(body.Role, actor) {
-		Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
-		return
-	}
 	body.DisplayName = strings.TrimSpace(body.DisplayName)
 	if body.DisplayName == "" {
 		Error(w, http.StatusBadRequest, "请填写姓名")
@@ -215,9 +211,13 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "查询用户失败")
 		return
 	}
-	// 管理员只能管理普通用户账号
+	// 管理员只能管理普通用户账号（先于角色合法性校验，保证层级越权返回 403）
 	if !actor.IsSuperAdmin() && oldRole != middleware.RoleNormal {
 		Error(w, http.StatusForbidden, "管理员只能管理普通用户账号")
+		return
+	}
+	if !validRole(body.Role, actor) {
+		Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
 		return
 	}
 	// 内置管理员不可停用/降级
