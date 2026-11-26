@@ -13,7 +13,7 @@ import (
 const builtinAdminUsername = "admin"
 
 // Run 执行引导逻辑，幂等可重复执行。
-// 数据库中不存在任何管理员（role=admin）时，创建内置管理员账号 admin，
+// 数据库中不存在任何管理员（role 为 superadmin/admin）时，创建内置超级管理员账号，
 // 生成随机初始密码并返回（仅打印一次）。
 func Run(handle *sql.DB, cfg *config.Config) (createdAdmin bool, initialPassword string, err error) {
 	tx, err := handle.Begin()
@@ -23,7 +23,8 @@ func Run(handle *sql.DB, cfg *config.Config) (createdAdmin bool, initialPassword
 	defer tx.Rollback()
 
 	var adminCount int
-	if err = tx.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin'`).Scan(&adminCount); err != nil {
+	if err = tx.QueryRow(
+		`SELECT COUNT(*) FROM users WHERE role IN ('superadmin', 'admin')`).Scan(&adminCount); err != nil {
 		return false, "", fmt.Errorf("统计管理员数量: %w", err)
 	}
 
@@ -38,7 +39,7 @@ func Run(handle *sql.DB, cfg *config.Config) (createdAdmin bool, initialPassword
 		}
 		if _, err = tx.Exec(`
 			INSERT INTO users (username, password_hash, display_name, role, is_builtin)
-			VALUES (?, ?, '系统管理员', 'admin', 1)`,
+			VALUES (?, ?, '系统管理员', 'superadmin', 1)`,
 			builtinAdminUsername, hash); err != nil {
 			return false, "", fmt.Errorf("创建内置管理员: %w", err)
 		}

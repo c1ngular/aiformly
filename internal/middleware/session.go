@@ -17,11 +17,15 @@ const (
 	ctxKeySession
 )
 
-// Role 用户角色：admin（管理员）/ normal（普通用户）。
+// Role 用户角色：superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）。
+// superadmin 独占类型/用户/系统管理；admin 负责数据运营与字段/选项维护；
+// normal 只能登记自己的数据。
 const (
-	RoleAdmin   = "admin"
-	RoleNormal  = "normal"
-	RoleBuiltin = "admin" // 内置管理员登录名，不可删除/停用/降级
+	RoleSuperAdmin = "superadmin"
+	RoleAdmin      = "admin"
+	RoleNormal     = "normal"
+	// RoleBuiltin 内置管理员登录名（不可删除/停用/降级），不是角色值
+	RoleBuiltin = "admin"
 )
 
 // User 会话中间件注入的当前用户（含角色）。
@@ -33,8 +37,11 @@ type User struct {
 	IsBuiltin   bool
 }
 
-// IsAdmin 是否管理员。
-func (u *User) IsAdmin() bool { return u.Role == RoleAdmin }
+// IsSuperAdmin 是否超级管理员。
+func (u *User) IsSuperAdmin() bool { return u.Role == RoleSuperAdmin }
+
+// IsAdmin 是否管理员及以上（superadmin / admin），即具备数据运营能力。
+func (u *User) IsAdmin() bool { return u.Role == RoleSuperAdmin || u.Role == RoleAdmin }
 
 // SessionInfo 当前服务端会话。
 type SessionInfo = auth.Session

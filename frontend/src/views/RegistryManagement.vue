@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <t-card title="登记管理" hover-shadow>
+    <t-card :title="activeTypeName" hover-shadow>
       <template #actions>
         <t-space size="small">
           <t-button
@@ -310,10 +310,14 @@
 <script setup>
 import '@wangeditor/editor/dist/css/style.css'
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api, { getCookie } from '../api/client'
 import { themeMode } from '../theme'
+
+const route = useRoute()
+const router = useRouter()
 
 const UPLOAD_ACCEPT = {
   image: '.png,.jpg,.jpeg,.gif,.webp',
@@ -337,8 +341,8 @@ const myId = (() => {
     return null
   }
 })()
-// 管理员可操作全部记录；普通用户仅本人创建的
-const canManageAll = computed(() => myRole === 'admin')
+// 管理员（admin 及以上）可操作全部记录；普通用户仅本人创建的
+const canManageAll = computed(() => myRole === 'admin' || myRole === 'superadmin')
 
 // ========== 基础数据 ==========
 const registryTypes = ref([])
@@ -490,13 +494,20 @@ async function loadUploadNames(rows) {
 }
 
 // ========== 数据加载 ==========
-// 当前只有一种登记：自动使用第一个启用的登记类型；
-// 以后新增登记类型时改为独立菜单页跳转。
+// 类型由路由参数决定（/registry/:typeId，动态菜单每类型一项）；
+// 无参数时（/registry）重定向到第一个启用类型。
 async function loadRegistryTypes() {
   registryTypes.value = await api.get('/api/registry-types')
-  if (!activeTypeId.value) {
-    const enabled = registryTypes.value.filter((t) => t.enabled)
-    if (enabled.length) activeTypeId.value = enabled[0].id
+  const fromRoute = Number(route.params.typeId)
+  if (fromRoute) {
+    if (fromRoute !== activeTypeId.value) {
+      activeTypeId.value = fromRoute
+    }
+    return
+  }
+  const enabled = registryTypes.value.filter((t) => t.enabled)
+  if (enabled.length) {
+    router.replace(`/registry/${enabled[0].id}`)
   }
 }
 
@@ -941,6 +952,27 @@ onMounted(async () => {
     MessagePlugin.error(err.message)
   }
 })
+
+// 动态菜单切换类型：路由参数变化时重载字段与数据
+watch(
+  () => route.params.typeId,
+  async (typeId, old) => {
+    if (!typeId || typeId === old) return
+    const id = Number(typeId)
+    if (id === activeTypeId.value) return
+    activeTypeId.value = id
+    // 切类型后筛选条件失效，重置
+    Object.assign(filters, { q: '', from: '', to: '', created_by: '', fields: {} })
+    page.value = 1
+    selectedRowKeys.value = []
+    try {
+      await loadFields()
+      await loadEntries()
+    } catch (err) {
+      MessagePlugin.error(err.message)
+    }
+  },
+)
 
 onBeforeUnmount(() => {
   for (const editor of Object.values(editors)) editor?.destroy?.()

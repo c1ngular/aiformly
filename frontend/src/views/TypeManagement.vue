@@ -1,0 +1,289 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { MessagePlugin } from 'tdesign-vue-next'
+import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next'
+import api from '../api/client'
+
+// ========== 列表 ==========
+const types = ref([])
+const loading = ref(false)
+const keyword = ref('')
+
+async function loadTypes() {
+  loading.value = true
+  try {
+    types.value = await api.get('/api/registry-types')
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(loadTypes)
+
+const filtered = computed(() => {
+  const k = keyword.value.trim().toLowerCase()
+  if (!k) return types.value
+  return types.value.filter(
+    (t) =>
+      t.name.toLowerCase().includes(k) ||
+      t.code.toLowerCase().includes(k) ||
+      (t.description || '').toLowerCase().includes(k),
+  )
+})
+
+// 类型增删/启停后广播，侧边栏动态菜单监听刷新
+function notifyTypesChanged() {
+  window.dispatchEvent(new CustomEvent('dutymgr:types-change'))
+}
+
+// 启用/停用 = 右侧菜单显示开关
+async function toggleEnabled(row) {
+  try {
+    await api.put(`/api/registry-types/${row.id}`, {
+      name: row.name,
+      description: row.description,
+      sort_order: row.sort_order,
+      enabled: !row.enabled,
+    })
+    MessagePlugin.success(row.enabled ? `「${row.name}」已停用（菜单隐藏）` : `「${row.name}」已启用`)
+    loadTypes()
+    notifyTypesChanged()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+// ========== 新增类型 ==========
+const createVisible = ref(false)
+const creating = ref(false)
+const createFormRef = ref(null)
+const createForm = reactive({ code: '', name: '', description: '', sort_order: 0, enabled: true })
+
+// 编码：小写字母/数字/_-，服务端 code 唯一
+const CODE_RE = /^[a-z][a-z0-9_-]*$/
+const createRules = {
+  code: [
+    { required: true, message: '请输入编码', trigger: 'blur' },
+    { pattern: CODE_RE, message: '小写字母开头，仅含小写字母/数字/_-（创建后不可改）', trigger: 'blur' },
+  ],
+  name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
+}
+
+function openCreate() {
+  createForm.code = ''
+  createForm.name = ''
+  createForm.description = ''
+  createForm.sort_order = 0
+  createForm.enabled = true
+  createVisible.value = true
+}
+
+async function submitCreate() {
+  if ((await createFormRef.value.validate()) !== true) return
+  creating.value = true
+  try {
+    await api.post('/api/registry-types', { ...createForm })
+    createVisible.value = false
+    MessagePlugin.success('创建成功，可在字段管理中为该类型配置字段')
+    loadTypes()
+    notifyTypesChanged()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    creating.value = false
+  }
+}
+
+// ========== 编辑类型 ==========
+const editVisible = ref(false)
+const editing = ref(false)
+const editFormRef = ref(null)
+const editForm = reactive({ id: null, code: '', name: '', description: '', sort_order: 0, enabled: true })
+
+const editRules = {
+  name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
+}
+
+function openEdit(row) {
+  editForm.id = row.id
+  editForm.code = row.code
+  editForm.name = row.name
+  editForm.description = row.description
+  editForm.sort_order = row.sort_order
+  editForm.enabled = row.enabled
+  editVisible.value = true
+}
+
+async function submitEdit() {
+  if ((await editFormRef.value.validate()) !== true) return
+  editing.value = true
+  try {
+    await api.put(`/api/registry-types/${editForm.id}`, {
+      name: editForm.name,
+      description: editForm.description,
+      sort_order: editForm.sort_order,
+      enabled: editForm.enabled,
+    })
+    editVisible.value = false
+    MessagePlugin.success('保存成功')
+    loadTypes()
+    notifyTypesChanged()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    editing.value = false
+  }
+}
+
+// ========== 删除 ==========
+async function deleteRow(row) {
+  try {
+    await api.del(`/api/registry-types/${row.id}`)
+    MessagePlugin.success(`已删除「${row.name}」`)
+    loadTypes()
+    notifyTypesChanged()
+  } catch (err) {
+    // 有登记数据时服务端 409：引导用停用代替删除
+    MessagePlugin.warning(err.message + '；可改用「停用」隐藏该类型的菜单入口')
+  }
+}
+
+// ========== 展示辅助 ==========
+const columns = [
+  { colKey: 'name', title: '名称', width: 160 },
+  { colKey: 'code', title: '编码', width: 140 },
+  { colKey: 'description', title: '描述', minWidth: 200, ellipsis: true },
+  { colKey: 'fields_count', title: '字段数', width: 90 },
+  { colKey: 'sort_order', title: '排序', width: 80 },
+  { colKey: 'enabled', title: '菜单显示', width: 110 },
+  { colKey: 'op', title: '操作', width: 130 },
+]
+</script>
+
+<template>
+  <t-card :title="$route.meta.title" hover-shadow>
+    <template #actions>
+      <t-space>
+        <t-input
+          v-model="keyword"
+          placeholder="搜索名称/编码"
+          clearable
+          style="width: 200px"
+        >
+          <template #suffixIcon>
+            <SearchIcon />
+          </template>
+        </t-input>
+        <t-button theme="primary" @click="openCreate">
+          <template #icon>
+            <AddIcon />
+          </template>
+          新增表单
+        </t-button>
+      </t-space>
+    </template>
+
+    <t-table
+      row-key="id"
+      :columns="columns"
+      :data="filtered"
+      :loading="loading"
+      hover-shadow
+    >
+      <!-- 菜单显示开关：启用中的类型出现在右侧菜单 -->
+      <template #enabled="{ row }">
+        <t-switch
+          :value="row.enabled"
+          :label="['显示', '隐藏']"
+          @change="toggleEnabled(row)"
+        />
+      </template>
+      <template #op="{ row }">
+        <t-space size="small">
+          <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
+          <t-popconfirm
+            theme="danger"
+            :content="`确定删除「${row.name}」吗？已有登记数据的类型无法删除（可停用）。`"
+            :confirm-btn="{ content: '删除', theme: 'danger' }"
+            @confirm="deleteRow(row)"
+          >
+            <t-link theme="danger">删除</t-link>
+          </t-popconfirm>
+        </t-space>
+      </template>
+      <template #empty>
+        <span>暂无表单，点击右上角「新增表单」创建</span>
+      </template>
+    </t-table>
+
+    <!-- 新增类型 -->
+    <t-dialog
+      v-model:visible="createVisible"
+      header="新增表单"
+      mode="modal"
+      width="520px"
+      :confirm-btn="{ content: '创建', theme: 'primary', loading: creating }"
+      @confirm="submitCreate"
+    >
+      <t-form
+        ref="createFormRef"
+        :data="createForm"
+        :rules="createRules"
+        label-width="90px"
+        @submit.prevent
+      >
+        <t-form-item label="名称" name="name" required-mark>
+          <t-input v-model="createForm.name" placeholder="如：舆情登记 / 发布登记" />
+        </t-form-item>
+        <t-form-item label="编码" name="code" required-mark>
+          <t-input v-model="createForm.code" placeholder="小写字母开头，创建后不可修改" />
+        </t-form-item>
+        <t-form-item label="描述" name="description">
+          <t-textarea v-model="createForm.description" :autosize="{ minRows: 2 }" placeholder="选填" />
+        </t-form-item>
+        <t-form-item label="排序" name="sort_order">
+          <t-input-number v-model="createForm.sort_order" :min="0" theme="column" style="width: 140px" />
+        </t-form-item>
+        <t-form-item label="菜单显示" name="enabled">
+          <t-switch v-model="createForm.enabled" :label="['显示', '隐藏']" />
+        </t-form-item>
+      </t-form>
+    </t-dialog>
+
+    <!-- 编辑类型 -->
+    <t-dialog
+      v-model:visible="editVisible"
+      :header="`编辑表单：${editForm.name}`"
+      mode="modal"
+      width="520px"
+      :confirm-btn="{ content: '保存', theme: 'primary', loading: editing }"
+      @confirm="submitEdit"
+    >
+      <t-form
+        ref="editFormRef"
+        :data="editForm"
+        :rules="editRules"
+        label-width="90px"
+        @submit.prevent
+      >
+        <t-form-item label="编码">
+          <t-input :value="editForm.code" disabled tips="编码创建后不可修改" />
+        </t-form-item>
+        <t-form-item label="名称" name="name" required-mark>
+          <t-input v-model="editForm.name" />
+        </t-form-item>
+        <t-form-item label="描述" name="description">
+          <t-textarea v-model="editForm.description" :autosize="{ minRows: 2 }" />
+        </t-form-item>
+        <t-form-item label="排序" name="sort_order">
+          <t-input-number v-model="editForm.sort_order" :min="0" theme="column" style="width: 140px" />
+        </t-form-item>
+        <t-form-item label="菜单显示" name="enabled">
+          <t-switch v-model="editForm.enabled" :label="['显示', '隐藏']" />
+        </t-form-item>
+      </t-form>
+    </t-dialog>
+  </t-card>
+</template>

@@ -8,7 +8,10 @@ const routes = [
   { path: '/users', name: 'users', meta: { title: '用户管理' }, component: () => import('../views/UserManagement.vue') },
   { path: '/fields', name: 'fields', meta: { title: '字段管理' }, component: () => import('../views/FieldManagement.vue') },
   { path: '/options', name: 'options', meta: { title: '选项管理' }, component: () => import('../views/OptionManagement.vue') },
-  { path: '/registry', name: 'registry', meta: { title: '登记管理' }, component: () => import('../views/RegistryManagement.vue') },
+  { path: '/types', name: 'types', meta: { title: '表单管理' }, component: () => import('../views/TypeManagement.vue') },
+  // 登记数据页按类型路由：/registry/:typeId（动态菜单每类型一项）；
+  // /registry 无参数时由页面内部重定向到第一个启用类型
+  { path: '/registry/:typeId(\\d+)?', name: 'registry', meta: { title: '数据登记' }, component: () => import('../views/RegistryManagement.vue') },
   { path: '/system', name: 'system', meta: { title: '系统管理' }, component: () => import('../views/SystemManagement.vue') },
 ]
 

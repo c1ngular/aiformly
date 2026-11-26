@@ -32,11 +32,26 @@ const currentUser = (() => {
   }
 })()
 const userName = ref(currentUser.display_name || currentUser.username || '未登录')
-const isAdmin = computed(() => currentUser.role === 'admin')
-const userRole = computed(() => (isAdmin.value ? '管理员' : '普通用户'))
+// 角色三分：superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）
+const isSuperAdmin = computed(() => currentUser.role === 'superadmin')
+const isAdmin = computed(() => currentUser.role === 'superadmin' || currentUser.role === 'admin')
+const userRole = computed(() =>
+  ({ superadmin: '超级管理员', admin: '管理员', normal: '普通用户' }[currentUser.role] || '普通用户'),
+)
 
 const profileVisible = ref(false)
 const activeMenu = computed(() => route.path)
+
+// ========== 数据类型动态菜单：每个启用中的类型一个一级菜单项 ==========
+const registryTypes = ref([])
+async function loadRegistryTypes() {
+  try {
+    registryTypes.value = (await api.get('/api/registry-types')).filter((t) => t.enabled)
+  } catch {
+    registryTypes.value = []
+  }
+}
+window.addEventListener('dutymgr:types-change', loadRegistryTypes)
 
 // ========== 深色/浅色模式 ==========
 const isDark = ref(getTheme() === 'dark')
@@ -47,6 +62,7 @@ function onToggleTheme(value) {
 
 // 启动时从服务端刷新用户信息（兼容旧版本 localStorage 缓存缺少 role 字段的情况）
 onMounted(async () => {
+  loadRegistryTypes()
   try {
     const me = await api.get('/api/auth/me')
     Object.assign(currentUser, me)
@@ -57,19 +73,30 @@ onMounted(async () => {
   }
 })
 
-// 普通用户仅可见仪表盘与登记管理，配置/用户/系统类菜单仅管理员可见
+// 菜单按角色分段：
+//   数据类（全员）：数据概览 + 每个启用中的数据类型一个独立菜单项
+//   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）
+//   超级管理员：数据类型管理 / 系统管理
 const adminMenus = [
   { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   { path: '/fields', title: '字段管理', icon: () => ViewListIcon },
   { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
+]
+const superMenus = [
+  { path: '/types', title: '表单管理', icon: () => ViewListIcon },
   { path: '/system', title: '系统管理', icon: () => SettingIcon },
 ]
 const menus = computed(() => {
-  const common = [
-    { path: '/dashboard', title: '数据概览', icon: () => DashboardIcon },
-    { path: '/registry', title: '登记管理', icon: () => EditIcon },
-  ]
-  return isAdmin.value ? [...common, ...adminMenus] : common
+  const common = [{ path: '/dashboard', title: '数据概览', icon: () => DashboardIcon }]
+  const typeMenus = registryTypes.value.map((t) => ({
+    path: `/registry/${t.id}`,
+    title: t.name,
+    icon: () => EditIcon,
+  }))
+  const rest = isAdmin.value
+    ? (isSuperAdmin.value ? [...adminMenus, ...superMenus] : adminMenus)
+    : []
+  return [...common, ...typeMenus, ...rest]
 })
 
 function onMenuChange(newValue) {

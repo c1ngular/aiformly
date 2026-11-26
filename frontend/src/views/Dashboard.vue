@@ -14,7 +14,8 @@ const currentUser = (() => {
     return {}
   }
 })()
-const isAdmin = computed(() => currentUser.role === 'admin')
+// 管理员（admin 及以上）可见用户排行（后端同步校验）
+const isAdmin = computed(() => currentUser.role === 'admin' || currentUser.role === 'superadmin')
 
 // ========== 统计卡片 ==========
 const summary = ref(null)

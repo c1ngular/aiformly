@@ -72,7 +72,8 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 目标记录 ID 集合
+	// 目标记录 ID 集合（普通用户仅能导出本人记录，与登记数据权限对齐）
+	scopedOwn := !h.entries.canManageAll(currentUser(r))
 	var ids []int64
 	switch body.Mode {
 	case "selected":
@@ -89,12 +90,19 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusInternalServerError, "读取导出记录失败")
 			return
 		}
+		if scopedOwn {
+			ids, err = h.filterIDsOwned(ids, currentUser(r).ID)
+			if err != nil {
+				Error(w, http.StatusInternalServerError, "读取导出记录失败")
+				return
+			}
+		}
 		if len(ids) == 0 {
 			Error(w, http.StatusBadRequest, "勾选的记录不存在或不属于该类型")
 			return
 		}
 	case "filtered":
-		if ids, err = h.idsByFilter(r, typeID); err != nil {
+		if ids, err = h.idsByFilter(r, typeID, scopedOwn, currentUser(r).ID); err != nil {
 			Error(w, http.StatusInternalServerError, "查询导出记录失败")
 			return
 		}
@@ -259,7 +267,7 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "存在无效或已删除的记录，请刷新后重试")
 		return
 	}
-	if u.Role != "admin" && !h.entries.canManageAll(u) {
+	if !h.entries.canManageAll(u) {
 		owners, err := h.ownersOf(valid)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "读取记录失败")
@@ -308,13 +316,19 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 // ---------- 内部辅助 ----------
 
 // idsByFilter 按查询串筛选条件取全量记录 ID（无分页），带上限保护。
-func (h *Export) idsByFilter(r *http.Request, typeID int64) ([]int64, error) {
+// scopedOwn 为 true 时仅取创建人为 ownerID 的记录（普通用户导出范围）。
+func (h *Export) idsByFilter(r *http.Request, typeID int64, scopedOwn bool, ownerID int64) ([]int64, error) {
 	whereSQL, args, err := h.entries.entryFilterQuery(r, typeID)
 	if err != nil {
 		return nil, err
 	}
+	ownerCond := ""
+	if scopedOwn {
+		ownerCond = " AND e.created_by = ?"
+		args = append(args, ownerID)
+	}
 	rows, err := h.entries.handle.Query(`
-		SELECT e.id FROM entries e `+whereSQL+`
+		SELECT e.id FROM entries e `+whereSQL+ownerCond+`
 		ORDER BY e.id DESC LIMIT `+strconv.Itoa(exportMaxRows+1), args...)
 	if err != nil {
 		return nil, err
@@ -369,6 +383,44 @@ func (h *Export) filterIDsInType(r *http.Request, typeID int64, ids []int64) ([]
 	out := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if exist[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// filterIDsOwned 过滤出创建人为 ownerID 的记录 ID（保持入参顺序）。
+func (h *Export) filterIDsOwned(ids []int64, ownerID int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ph := strings.Repeat("?,", len(ids))
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, ownerID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := h.entries.handle.Query(`
+		SELECT id FROM entries
+		WHERE created_by = ? AND id IN (`+ph[:len(ph)-1]+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	own := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		own[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if own[id] {
 			out = append(out, id)
 		}
 	}

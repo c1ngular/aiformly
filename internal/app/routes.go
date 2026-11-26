@@ -30,7 +30,8 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.HandleFunc("PUT /api/me", authH.UpdateMe)
 	authed.HandleFunc("PUT /api/me/password", authH.ChangeMyPassword)
 
-	// 用户管理（仅管理员）
+	// 用户管理：管理员可管理普通用户账号（受限视角，handler 内校验层级）；
+	// 全角色分配与超管账号操作仅超级管理员（handler 内校验）
 	usersH := api.NewUsers(cfg, handle)
 	authed.Handle("GET /api/users", adminOnly(cfg, usersH.List))
 	authed.Handle("POST /api/users", adminOnly(cfg, usersH.Create))
@@ -38,13 +39,13 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("PUT /api/users/{id}/password", adminOnly(cfg, usersH.ResetPassword))
 	authed.Handle("DELETE /api/users/{id}", adminOnly(cfg, usersH.Delete))
 
-	// 登记类型（配置类功能仅管理员可操作）
-	// List 为登录即可：普通用户登记管理页需要确定当前登记类型
+	// 登记类型（配置类功能仅超级管理员可操作）
+	// List 为登录即可：动态菜单与登记页需要类型列表
 	regH := api.NewRegistry(cfg, handle)
 	authed.HandleFunc("GET /api/registry-types", regH.List)
-	authed.Handle("POST /api/registry-types", adminOnly(cfg, regH.Create))
-	authed.Handle("PUT /api/registry-types/{id}", adminOnly(cfg, regH.Update))
-	authed.Handle("DELETE /api/registry-types/{id}", adminOnly(cfg, regH.Delete))
+	authed.Handle("POST /api/registry-types", superAdminOnly(cfg, regH.Create))
+	authed.Handle("PUT /api/registry-types/{id}", superAdminOnly(cfg, regH.Update))
+	authed.Handle("DELETE /api/registry-types/{id}", superAdminOnly(cfg, regH.Delete))
 
 	// 字段管理（写操作仅管理员；List 为登录即可：登记表单/列表渲染需要）
 	fieldsH := api.NewFields(cfg, handle)
@@ -98,17 +99,17 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.HandleFunc("GET /api/stats/distribution", statsH.Distribution)
 	authed.HandleFunc("GET /api/stats/recent", statsH.Recent)
 
-	// 系统管理（仅管理员）：审计日志 / 会话 / 备份 / 运行配置
+	// 系统管理（仅超级管理员）：审计日志 / 会话 / 备份 / 运行配置
 	sysH := api.NewSystem(cfg, handle)
 	auditH := api.NewAuditLogs(cfg, handle)
-	authed.Handle("GET /api/audit-logs", adminOnly(cfg, auditH.List))
-	authed.Handle("GET /api/sessions", adminOnly(cfg, sysH.Sessions))
-	authed.Handle("DELETE /api/sessions/{id}", adminOnly(cfg, sysH.KillSession))
-	authed.Handle("GET /api/backups", adminOnly(cfg, sysH.Backups))
-	authed.Handle("POST /api/backups", adminOnly(cfg, sysH.CreateBackup))
-	authed.Handle("GET /api/backups/{name}/download", adminOnly(cfg, sysH.DownloadBackup))
-	authed.Handle("POST /api/backups/{name}/restore", adminOnly(cfg, sysH.RestoreBackup))
-	authed.Handle("GET /api/system/config", adminOnly(cfg, sysH.Config))
+	authed.Handle("GET /api/audit-logs", superAdminOnly(cfg, auditH.List))
+	authed.Handle("GET /api/sessions", superAdminOnly(cfg, sysH.Sessions))
+	authed.Handle("DELETE /api/sessions/{id}", superAdminOnly(cfg, sysH.KillSession))
+	authed.Handle("GET /api/backups", superAdminOnly(cfg, sysH.Backups))
+	authed.Handle("POST /api/backups", superAdminOnly(cfg, sysH.CreateBackup))
+	authed.Handle("GET /api/backups/{name}/download", superAdminOnly(cfg, sysH.DownloadBackup))
+	authed.Handle("POST /api/backups/{name}/restore", superAdminOnly(cfg, sysH.RestoreBackup))
+	authed.Handle("GET /api/system/config", superAdminOnly(cfg, sysH.Config))
 
 	mux.Handle("/api/", middleware.Chain(authed,
 		middleware.Session(cfg, handle),
@@ -151,7 +152,12 @@ func newSPAHandler(distFS fs.FS) http.Handler {
 	})
 }
 
-// adminOnly 组合 handler 与管理员校验中间件。
+// adminOnly 组合 handler 与管理员校验中间件（superadmin / admin）。
 func adminOnly(cfg *config.Config, h http.HandlerFunc) http.Handler {
 	return middleware.Chain(h, middleware.RequireAdmin(cfg))
+}
+
+// superAdminOnly 组合 handler 与超级管理员校验中间件。
+func superAdminOnly(cfg *config.Config, h http.HandlerFunc) http.Handler {
+	return middleware.Chain(h, middleware.RequireSuperAdmin(cfg))
 }

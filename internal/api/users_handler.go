@@ -15,9 +15,12 @@ import (
 // 手机号：1 开头的 11 位数字
 var phoneRE = regexp.MustCompile(`^1\d{10}$`)
 
-// Users 用户管理接口（仅管理员）。
-// 用户无法自助注册，全部由管理员创建；角色分 admin / normal 两级，
-// 管理员可随时升降级。内置管理员 admin 不可删除/停用/降级。
+// Users 用户管理接口（管理员及以上）。
+// 用户无法自助注册，全部由管理员创建。层级委派规则：
+//   - 超级管理员：管理全部账号，可分配任意角色
+//   - 管理员：仅能创建/管理普通用户账号，只能分配普通用户角色
+//   - 管理员触达不了超管/其他管理员账号（403，非仅前端隐藏）
+//   - 最后一个超级管理员不可降级/停用/删除
 type Users struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -45,9 +48,17 @@ const userSelect = `
 	       COALESCE(last_login_at, ''), created_at
 	FROM users`
 
-// List GET /api/users
+// List GET /api/users —— 管理员受限视角：仅返回普通用户账号；
+// 超级管理员返回全部账号。
 func (h *Users) List(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.handle.Query(userSelect + ` ORDER BY is_builtin DESC, id`)
+	actor := currentUser(r)
+	where := ` ORDER BY is_builtin DESC, id`
+	args := []any{}
+	if !actor.IsSuperAdmin() {
+		where = ` WHERE role = ? ORDER BY id`
+		args = append(args, middleware.RoleNormal)
+	}
+	rows, err := h.handle.Query(userSelect+where, args...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "查询用户失败")
 		return
@@ -71,8 +82,20 @@ func (h *Users) List(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// validRole 角色取值合法性与层级校验。
+// 管理员（非超管）只能分配普通用户角色；超管可分配任意角色。
+func validRole(role string, actor *middleware.User) bool {
+	switch role {
+	case middleware.RoleSuperAdmin, middleware.RoleAdmin:
+		return actor.IsSuperAdmin()
+	default: // 仅允许 normal
+		return role == middleware.RoleNormal
+	}
+}
+
 // Create POST /api/users —— 管理员创建用户（可指定密码，缺省生成随机密码）。
 func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
+	actor := currentUser(r)
 	var body struct {
 		Username    string `json:"username"`
 		Password    string `json:"password"`
@@ -102,8 +125,8 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	if body.Role == "" {
 		body.Role = middleware.RoleNormal
 	}
-	if body.Role != middleware.RoleAdmin && body.Role != middleware.RoleNormal {
-		Error(w, http.StatusBadRequest, "角色只能是 admin 或 normal")
+	if !validRole(body.Role, actor) {
+		Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
 		return
 	}
 	// 内置管理员用户名保留，防止绕过保护逻辑
@@ -137,20 +160,20 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	id, _ := res.LastInsertId()
 
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
-		actor := currentUser(r)
 		WriteAudit(h.handle, actor.ID, actor.Username, "user:create", "user",
 			strconvFormatInt(id), "role="+body.Role, clientIP(r), r.UserAgent())
 	}
 	JSON(w, http.StatusOK, map[string]any{"id": id, "status": "ok"})
 }
 
-// Update PUT /api/users/{id} —— 编辑用户资料/角色/状态（管理员）。
+// Update PUT /api/users/{id} —— 编辑用户资料/角色/状态（管理员及以上，层级受限）。
 func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		Error(w, http.StatusBadRequest, "无效的用户 ID")
 		return
 	}
+	actor := currentUser(r)
 	var body struct {
 		DisplayName string `json:"display_name"`
 		Email       string `json:"email"`
@@ -166,8 +189,8 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "状态只能是 active 或 disabled")
 		return
 	}
-	if body.Role != middleware.RoleAdmin && body.Role != middleware.RoleNormal {
-		Error(w, http.StatusBadRequest, "角色只能是 admin 或 normal")
+	if !validRole(body.Role, actor) {
+		Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
 		return
 	}
 	body.DisplayName = strings.TrimSpace(body.DisplayName)
@@ -180,7 +203,6 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 内置管理员不可停用/降级
 	var isBuiltin bool
 	var oldStatus, oldRole string
 	if err := h.handle.QueryRow(
@@ -193,9 +215,30 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "查询用户失败")
 		return
 	}
-	if isBuiltin && (body.Status != "active" || body.Role != middleware.RoleAdmin) {
+	// 管理员只能管理普通用户账号
+	if !actor.IsSuperAdmin() && oldRole != middleware.RoleNormal {
+		Error(w, http.StatusForbidden, "管理员只能管理普通用户账号")
+		return
+	}
+	// 内置管理员不可停用/降级
+	if isBuiltin && (body.Status != "active" || body.Role != middleware.RoleSuperAdmin) {
 		Error(w, http.StatusForbidden, "内置管理员不可停用或降级")
 		return
+	}
+	// 最后一个超级管理员不可降级/停用
+	if oldRole == middleware.RoleSuperAdmin &&
+		(body.Role != middleware.RoleSuperAdmin || body.Status != "active") {
+		var n int
+		if err := h.handle.QueryRow(
+			`SELECT COUNT(*) FROM users WHERE role = ? AND status = 'active'`,
+			middleware.RoleSuperAdmin).Scan(&n); err != nil {
+			Error(w, http.StatusInternalServerError, "统计超级管理员失败")
+			return
+		}
+		if n <= 1 {
+			Error(w, http.StatusConflict, "至少需要保留一个超级管理员")
+			return
+		}
 	}
 
 	if _, err := h.handle.Exec(`
@@ -219,11 +262,14 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// ResetPassword PUT /api/users/{id}/password —— 管理员重置用户密码。
+// ResetPassword PUT /api/users/{id}/password —— 管理员重置用户密码（层级受限）。
 func (h *Users) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		Error(w, http.StatusBadRequest, "无效的用户 ID")
+		return
+	}
+	if !h.actorManagesTarget(w, r, id) {
 		return
 	}
 	var body struct {
@@ -277,11 +323,14 @@ func (h *Users) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "不能删除自己")
 		return
 	}
+	if !h.actorManagesTarget(w, r, id) {
+		return
+	}
 	var isBuiltin bool
-	var username string
+	var username, role string
 	if err := h.handle.QueryRow(
-		`SELECT is_builtin, username FROM users WHERE id = ?`, id).
-		Scan(&isBuiltin, &username); err != nil {
+		`SELECT is_builtin, username, role FROM users WHERE id = ?`, id).
+		Scan(&isBuiltin, &username, &role); err != nil {
 		if err == sql.ErrNoRows {
 			Error(w, http.StatusNotFound, "用户不存在")
 			return
@@ -292,6 +341,20 @@ func (h *Users) Delete(w http.ResponseWriter, r *http.Request) {
 	if isBuiltin {
 		Error(w, http.StatusForbidden, "内置管理员不可删除")
 		return
+	}
+	// 最后一个超级管理员不可删除
+	if role == middleware.RoleSuperAdmin {
+		var n int
+		if err := h.handle.QueryRow(
+			`SELECT COUNT(*) FROM users WHERE role = ? AND status = 'active'`,
+			middleware.RoleSuperAdmin).Scan(&n); err != nil {
+			Error(w, http.StatusInternalServerError, "统计超级管理员失败")
+			return
+		}
+		if n <= 1 {
+			Error(w, http.StatusConflict, "至少需要保留一个超级管理员")
+			return
+		}
 	}
 	// 登记记录的外键引用创建人，直接删除会破坏数据归属
 	var entryCount int
@@ -315,6 +378,30 @@ func (h *Users) Delete(w http.ResponseWriter, r *http.Request) {
 			strconvFormatInt(id), "username="+username, clientIP(r), r.UserAgent())
 	}
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// actorManagesTarget 层级校验：管理员只能操作普通用户账号（含重置密码）。
+// 返回 false 时已写入响应。
+func (h *Users) actorManagesTarget(w http.ResponseWriter, r *http.Request, targetID int64) bool {
+	actor := currentUser(r)
+	if actor.IsSuperAdmin() {
+		return true
+	}
+	var role string
+	if err := h.handle.QueryRow(
+		`SELECT role FROM users WHERE id = ?`, targetID).Scan(&role); err != nil {
+		if err == sql.ErrNoRows {
+			Error(w, http.StatusNotFound, "用户不存在")
+			return false
+		}
+		Error(w, http.StatusInternalServerError, "查询用户失败")
+		return false
+	}
+	if role != middleware.RoleNormal {
+		Error(w, http.StatusForbidden, "管理员只能管理普通用户账号")
+		return false
+	}
+	return true
 }
 
 // validUsername 用户名规则：字母/数字/_-./，1-64 字符（不含汉字）。

@@ -36,14 +36,24 @@ async function loadUsers() {
 
 onMounted(loadUsers)
 
-// 当前登录用户（不能删除自己）
-const myId = (() => {
+// 当前登录用户（不能删除自己；角色决定可分配的角色范围）
+const me = (() => {
   try {
-    return JSON.parse(localStorage.getItem('dutymgr_user') || 'null')?.id
+    return JSON.parse(localStorage.getItem('dutymgr_user') || 'null') || {}
   } catch {
-    return null
+    return {}
   }
 })()
+const myId = me.id
+// 管理员（非超管）只能管理/分配普通用户；超管可分配全部角色
+const isSuperAdmin = me.role === 'superadmin'
+const roleOptions = isSuperAdmin
+  ? [
+      { value: 'normal', label: '普通用户' },
+      { value: 'admin', label: '管理员' },
+      { value: 'superadmin', label: '超级管理员' },
+    ]
+  : [{ value: 'normal', label: '普通用户' }]
 
 // ========== 新增用户 ==========
 const createVisible = ref(false)
@@ -267,8 +277,10 @@ const columns = [
   { colKey: 'op', title: '操作', width: 240 },
 ]
 
-const roleText = (r) => (r === 'admin' ? '管理员' : '普通用户')
-const roleTheme = (r) => (r === 'admin' ? 'warning' : 'default')
+const roleText = (r) =>
+  ({ superadmin: '超级管理员', admin: '管理员', normal: '普通用户' }[r] || r)
+const roleTheme = (r) =>
+  ({ superadmin: 'danger', admin: 'warning', normal: 'default' }[r] || 'default')
 const statusText = (s) => (s === 'active' ? '启用' : '停用')
 const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
 </script>
@@ -392,8 +404,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
         </t-form-item>
         <t-form-item label="角色" name="role" required-mark>
           <t-select v-model="createForm.role">
-            <t-option value="normal" label="普通用户" />
-            <t-option value="admin" label="管理员" />
+            <t-option v-for="o in roleOptions" :key="o.value" :value="o.value" :label="o.label" />
           </t-select>
         </t-form-item>
         <t-form-item label="姓名" name="display_name" required-mark>
@@ -425,9 +436,8 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
         @submit.prevent
       >
         <t-form-item label="角色" name="role" required-mark>
-          <t-select v-model="editForm.role" :disabled="editForm.is_builtin">
-            <t-option value="normal" label="普通用户" />
-            <t-option value="admin" label="管理员" />
+          <t-select v-model="editForm.role" :disabled="editForm.is_builtin || !isSuperAdmin">
+            <t-option v-for="o in roleOptions" :key="o.value" :value="o.value" :label="o.label" />
           </t-select>
         </t-form-item>
         <t-form-item label="状态" name="status" required-mark>
