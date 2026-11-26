@@ -56,6 +56,9 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 - label/value 非空、≤ 100 字符；value 禁止半角/全角逗号
 - value 同集合唯一（409：`选项值 x 在该选项集中已存在`）
 - tree 新增：parent 存在且属于该集合；`parent 深度 + 1 ≤ 3`
+- 提交校验只认 `enabled = 1` 的选项；**编辑登记时与存量值相同的值原样放行**
+  （grandfathered，停用选项不追溯历史事实），变更的值必须 ∈ 启用选项
+- value 编辑锁死（UpdateOption 只接收 label/sort_order/enabled）
 
 ## 6. 删除引用检测（应用层精确匹配）
 

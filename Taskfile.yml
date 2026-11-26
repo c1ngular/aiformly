@@ -126,8 +126,14 @@ tasks:
     desc: 启动测试容器（缺省源码镜像；DUTYMGR_IMAGE=dutymgr:bundle 用发布镜像）
     cmd: docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
   docker:build:bundle:
-    desc: 用最新 Release Bundle 构建 dutymgr:bundle 镜像（构建走本机代理 10808）
-    cmd: docker build -f docker/Dockerfile.release --build-arg RELEASE=$(ls -td release/*/ | head -1 | sed 's:/$::') --build-arg http_proxy=http://host.docker.internal:10808 --build-arg https_proxy=http://host.docker.internal:10808 -t dutymgr:bundle .
+    desc: 用最新 Release Bundle 构建 dutymgr:bundle 镜像（代理 10808 在线则走代理，否则直连）
+    cmd: |
+      RELEASE=$(ls -td release/*/ | head -1 | sed 's:/$::')
+      if nc -z -w 2 localhost 10808 2>/dev/null; then
+        docker build -f docker/Dockerfile.release --build-arg RELEASE=$RELEASE --build-arg http_proxy=http://host.docker.internal:10808 --build-arg https_proxy=http://host.docker.internal:10808 -t dutymgr:bundle .
+      else
+        docker build -f docker/Dockerfile.release --build-arg RELEASE=$RELEASE -t dutymgr:bundle .
+      fi
   docker:up:bundle:
     desc: 用发布包镜像启动测试容器（需先 docker:build:bundle）
     env:

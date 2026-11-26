@@ -7,8 +7,9 @@
 
 彻底移除角色管理/权限管理（RBAC 四表已删除，迁移 0004）。用户只分两级角色
 （`users.role`）：**admin（管理员）/ normal（普通用户）**，另有内置管理员
-「系统」（`users.is_builtin = 1`，不可删除/停用/降级，由 bootstrap 在无任何
-管理员时自动创建）。用户无法自助注册，全部由管理员创建；管理员可随时
+`admin`（`users.is_builtin = 1`，不可删除/停用/降级，由 bootstrap 在无任何
+管理员时自动创建；登录名保留字，display_name 为"系统管理员"）。用户名规则：
+字母/数字/`_-./`，不含汉字。用户无法自助注册，全部由管理员创建；管理员可随时
 升级/降级普通用户与管理员。
 
 | 操作 | 普通用户 | 管理员 |
@@ -31,7 +32,7 @@
 | `GET /api/registry-types/{id}/entries` | 登录 | 分页列表。query：`page`/`page_size`（默认 1/20，≤100）、`from`/`to`（created_at 范围）、`f_{field_id}={value}`（字段筛选）、`q`（text/textarea/url/email LIKE） |
 | `POST /api/registry-types/{id}/entries` | 登录 | `{values: {field_id: value}}` |
 | `GET /api/entries/{id}` | 登录 | 详情含 created_by_name/updated_by_name |
-| `PUT /api/entries/{id}` | owner/admin | 全量更新 values，updated_by 刷新 |
+| `PUT /api/entries/{id}` | owner/admin | 全量更新启用字段的 values；停用字段存量值保留；未变更值原样放行（grandfathered），updated_by 刷新 |
 | `DELETE /api/entries/{id}` | owner/admin | values 随 CASCADE |
 
 用户管理（仅管理员）：`GET/POST /api/users`、`PUT /api/users/{id}`（资料/角色/状态）、
@@ -45,9 +46,13 @@
 
 1. 加载该登记类型 enabled 字段；body 中未知 field_id → 400
 2. required 空值 → 400；非必填空 → **不写 entry_values 行**（缺失即空）
-3. `fields.ValidateValueFull(handle, FieldRef{FieldType, Config, OptionSetID}, value)` 全量校验
+3. **编辑时与存量值相同的字段原样放行**（grandfathered：定义层演进如停用选项不追溯
+   历史事实；多选按逗号 token 集合比较忽略顺序）；**变更的值**走 `fields.ValidateValueFull`
+   （select/multiselect ∈ 启用选项，改用已停用选项 → 400）
 4. richtext：bluemonday（`UGCPolicy` 基础）净化后入库（本阶段引入依赖）
-5. 审计 entry:create/update/delete，detail 含字段数
+5. 更新只清启用字段的 `entry_values` 行（`field_id IN (enabled=1)`），停用字段的
+   存量行永不触碰——停用字段不因编辑历史登记而被静默清值
+6. 审计 entry:create/update/delete，detail 含字段数
 
 ## 4. 查询 SQL 模式
 

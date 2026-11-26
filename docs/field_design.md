@@ -163,7 +163,8 @@ security:
 
 ## 9. 字段类型变更规则
 
-- 字段**已有登记值**（`entry_values` 存在该 field_id 记录）时：允许改 key/name/config/enabled/sort_order，**拒绝改 field_type**（409，提示先清空该字段存量数据）——避免旧值违反新类型格式成为脏数据。
+- 字段**已有登记值**（`entry_values` 存在该 field_id 记录）时：允许改 key/name/config/enabled/sort_order，**拒绝改 field_type、拒绝换绑选项集**（409，提示先清空该字段存量数据）——避免旧值违反新定义成为脏数据或孤儿值。
+- 字段已有登记值时**拒绝删除**（409，建议改用停用）——删除会经外键 CASCADE 静默清掉全部历史登记值；零数据字段可正常删除。
 - 无值时可自由改类型；改类型时按新类型重置 `option_set_id`（需挂则必填，否则清空）。
 
 ## 10. API 变更清单

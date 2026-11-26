@@ -10,16 +10,21 @@
 # 说明:
 #   - TARGETARCH 由构建平台自动注入，自动选择对应架构的二进制
 #   - 证书与 app.yaml 来自 Bundle；compose 挂载的测试证书/配置优先于镜像内置
+#   - CA 证书从本地 golang alpine 镜像拷贝（构建离线可用，不依赖 apk 联网）
 # ==========================================
+ARG CA_IMAGE=golang:1.27.4-alpine
+FROM ${CA_IMAGE} AS ca
+
 FROM alpine:3.21
 
 ARG RELEASE=release
 ARG TARGETARCH
 
-RUN apk add --no-cache ca-certificates \
-    && adduser -D -H -u 10001 dutymgr \
+RUN adduser -D -H -u 10001 dutymgr \
     && mkdir -p /var/lib/dutymgr /var/backups/dutymgr/app /opt/dutymgr/certs /etc/dutymgr/keys \
     && chown -R dutymgr:dutymgr /var/lib/dutymgr /var/backups/dutymgr /opt/dutymgr/certs /etc/dutymgr/keys
+
+COPY --from=ca /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 COPY ${RELEASE}/dutymgr-linux-${TARGETARCH} /usr/local/bin/dutymgr
 COPY ${RELEASE}/certs/ /opt/dutymgr/certs/

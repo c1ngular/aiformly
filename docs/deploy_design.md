@@ -131,6 +131,8 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
 ## 8. 已知依赖与风险
 
 - 拉取基础镜像需经镜像源（docker.m.daocloud.io）后 retag；本机代理 127.0.0.1:10808 需在线。
-- Docker 构建阶段 `apk add` 同样走代理：`docker:build:bundle` 已内置 `--build-arg http(s)_proxy=http://host.docker.internal:10808`（小写变量，apk 只认小写）；容器运行时不需要外网。
+- 镜像构建已离线化：`Dockerfile.release` 的 CA 证书从本地 `golang:1.27.4-alpine` 镜像
+  COPY（多阶段），不再 `apk add` 联网；`docker:build:bundle` 仅在代理 10808 在线时
+  才注入 `--build-arg http(s)_proxy`（小写变量），离线时直连构建。容器运行时不需要外网。
 - Windows 安装包与 CA 的一致性依赖构建顺序，由 §4 门禁兜底。
 - SQLite 无主从：单实例假设；备份/快照是唯一恢复手段，app 阶段强制先快照。
