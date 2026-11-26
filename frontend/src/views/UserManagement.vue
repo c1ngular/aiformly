@@ -61,14 +61,14 @@ const createForm = reactive({
 // 校验正则：email/phone 允许为空，填了必须合法
 const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
 const PHONE_RE = /^1\d{10}$/
-// 用户名：中文/字母/数字/_-.
-const USERNAME_RE = /^[\u4e00-\u9fa5A-Za-z0-9._-]+$/
+// 用户名：字母/数字/_-.（不含汉字，与服务端 validUsername 一致）
+const USERNAME_RE = /^[A-Za-z0-9._-]+$/
 
 const createFormRef = ref(null)
 const createRules = {
   username: [
     { required: true, message: '请输入用户名', trigger: 'blur' },
-    { pattern: USERNAME_RE, message: '仅支持中文/字母/数字/_-.', trigger: 'blur' },
+    { pattern: USERNAME_RE, message: '仅支持字母/数字/_-.（不含汉字）', trigger: 'blur' },
   ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
@@ -374,7 +374,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
         @submit.prevent
       >
         <t-form-item label="用户名" name="username" required-mark>
-          <t-input v-model="createForm.username" placeholder="中文/字母/数字/_-." />
+          <t-input v-model="createForm.username" placeholder="字母/数字/_-." />
         </t-form-item>
         <t-form-item label="密码" name="password" required-mark>
           <t-input
