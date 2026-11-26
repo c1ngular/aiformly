@@ -38,12 +38,44 @@
           style="width: 150px"
         />
         <template v-for="f in filterableFields" :key="f.id">
+          <!-- 平铺集合 → 普通下拉；树形集合 → 级联/树选择（仅叶子可选，与登记输入语义一致） -->
           <t-select
+            v-if="f.field_type === 'select' && !isTreeSet(f)"
             v-model="filters.fields[f.id]"
             clearable
             :options="enabledOptionChoices(f)"
             :placeholder="f.name"
             style="width: 150px"
+          />
+          <t-cascader
+            v-else-if="f.field_type === 'select'"
+            v-model="filters.fields[f.id]"
+            clearable
+            :check-strictly="anyNodeSelectable(f)"
+            :options="treeChoices(f)"
+            :placeholder="f.name"
+            style="width: 150px"
+          />
+          <t-select
+            v-else-if="f.field_type === 'multiselect' && !isTreeSet(f)"
+            v-model="filters.fields[f.id]"
+            clearable
+            multiple
+            :min-collapsed-num="2"
+            :options="enabledOptionChoices(f)"
+            :placeholder="f.name"
+            style="width: 200px"
+          />
+          <t-tree-select
+            v-else
+            v-model="filters.fields[f.id]"
+            clearable
+            multiple
+            :min-collapsed-num="2"
+            :data="treeChoices(f)"
+            :tree-props="{ keys: { label: 'label', value: 'value', children: 'children' }, checkStrictly: anyNodeSelectable(f) }"
+            :placeholder="f.name"
+            style="width: 200px"
           />
         </template>
         <t-button variant="outline" @click="applyFilters">筛选</t-button>
@@ -194,7 +226,8 @@
             v-else-if="f.field_type === 'select'"
             v-model="formModel[f.id]"
             clearable
-            :options="treeChoices(f, false)"
+            :check-strictly="anyNodeSelectable(f)"
+            :options="treeChoices(f)"
           />
           <!-- 多选 -->
           <t-select
@@ -211,8 +244,8 @@
             clearable
             multiple
             :min-collapsed-num="3"
-            :data="treeChoices(f, true)"
-            :tree-props="{ keys: { label: 'label', value: 'value', children: 'children' } }"
+            :data="treeChoices(f)"
+            :tree-props="{ keys: { label: 'label', value: 'value', children: 'children' }, checkStrictly: anyNodeSelectable(f) }"
           />
           <!-- 人员 -->
           <t-select
@@ -460,7 +493,11 @@ async function loadFields() {
   // 拉取关联选项集的选项（展示与表单都要用）
   for (const f of fields.value) {
     if (f.option_set_id && !optionsBySet[f.option_set_id]) {
-      const list = await api.get(`/api/option-sets/${f.option_set_id}/options`)
+      // 选项与集合元信息（kind）并行拉取；kind 必须取真实值，不能靠首条选项的 parent_id 推断
+      const [list, setInfo] = await Promise.all([
+        api.get(`/api/option-sets/${f.option_set_id}/options`),
+        api.get(`/api/option-sets/${f.option_set_id}`),
+      ])
       const byValue = {}
       const byId = {}
       for (const o of list) {
@@ -468,7 +505,8 @@ async function loadFields() {
         byId[o.id] = o
       }
       optionsBySet[f.option_set_id] = {
-        kind: list.length && list[0].parent_id != null ? 'tree' : 'list',
+        kind: setInfo?.kind === 'tree' ? 'tree' : 'list',
+        leafOnly: setInfo?.leaf_only !== false,
         list,
         byValue,
         byId,
@@ -587,11 +625,13 @@ function enabledOptionChoices(f) {
   return set.list.filter((o) => o.enabled).map((o) => ({ value: o.value, label: o.label }))
 }
 
-// 树形集合 → 级联/树选择数据（仅启用节点）
-function treeChoices(f, forMulti) {
+// 树形集合 → 级联/树选择数据（仅启用节点）。
+// leaf_only=1 时父节点标记 disabled（禁止选中/级联勾选），leaf_only=0 时由组件 checkStrictly 放开任意层级。
+function treeChoices(f) {
   const set = optionsBySet[f.option_set_id]
   if (!set) return []
   const enabled = set.list.filter((o) => o.enabled)
+  const anyNode = set.leafOnly === false
   const nodes = new Map(enabled.map((o) => [o.id, { label: o.label, value: o.value, children: [] }]))
   const roots = []
   for (const o of enabled) {
@@ -600,17 +640,20 @@ function treeChoices(f, forMulti) {
     if (parent) parent.children.push(node)
     else roots.push(node)
   }
-  const stripEmpty = (n) => {
+  const finalize = (n) => {
     if (n.children.length === 0) {
       delete n.children
     } else {
-      n.children.forEach(stripEmpty)
+      if (!anyNode) n.disabled = true
+      n.children.forEach(finalize)
     }
     return n
   }
-  void forMulti
-  return roots.map(stripEmpty)
+  return roots.map(finalize)
 }
+
+// 树形集合是否放开任意层级选取（leaf_only=0）
+const anyNodeSelectable = (f) => isTreeSet(f) && optionsBySet[f.option_set_id]?.leafOnly === false
 
 const userChoices = computed(() =>
   usersList.value.map((u) => ({ value: u.id, label: u.display_name || u.username })),

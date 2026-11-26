@@ -27,6 +27,10 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 - **list**：平铺，行为与旧版一致；强制所有选项 `parent_id = NULL`。
 - **tree**：邻接表层级（`parent_id` 指向同集合选项）；**创建后不可变**（只能挂到已存在节点，天然无环，免去环检测）；层级上限 3。
 - `kind` 创建后不可变。
+- **`leaf_only`（迁移 0006，默认 1，仅对 tree 生效）**：树形的选取语义开关，由管理员按集合决定。
+  - `1`（默认）：登记只能选末级叶子。推荐理由：统计分组粒度一致（电商类目模式）。
+  - `0`：任意层级可选，父节点本身是合法值（ICD"未特指"模式）。
+  - 切换语义：放宽随时生效；收紧（1←0）不阻断，存量父节点值按"事实不可变"原则宽容展示，仅约束新提交。
 
 | 规则 | list | tree |
 |---|---|---|
@@ -34,6 +38,7 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 | 排序 | 全列表 | 同级内 sort_order |
 | 删除阻断 | 登记数据引用 | 登记数据引用 + 有子节点 |
 | 停用 | 自身不可选 | UI 隐藏子树；校验按节点自身 enabled |
+| 选取层级 | — | `leaf_only=1` 仅叶子（父节点 disabled）；`leaf_only=0` 任意层级（cascader/tree-select `checkStrictly`，多选逐节点独立勾选、不级联勾子树） |
 
 字段类型侧不变：`select`/`multiselect` 语义仍是单选/多选，**控件形态由集合 kind 决定**（list → t-select，tree → t-cascader/t-tree-select）；字段管理页选项集下拉标注（树形）。
 
@@ -41,9 +46,10 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 
 | 端点 | 说明 |
 |---|---|
-| `GET /api/option-sets` | 列表 + option_count + in_use（被字段引用，删除预判） |
-| `POST /api/option-sets` | `{code,name,description,kind=list\|tree}`，code 唯一（正则 `^[a-z][a-z0-9_]*$` 前端校验） |
-| `PUT /api/option-sets/{id}` | 仅 name/description；code/kind 不可变 |
+| `GET /api/option-sets` | 列表 + option_count + in_use + leaf_only（被字段引用，删除预判） |
+| `GET /api/option-sets/{id}` | 单个集合元信息（登录可读，非 admin；登记页渲染树形控件需要 kind/leaf_only） |
+| `POST /api/option-sets` | `{code,name,description,kind=list\|tree,leaf_only?}`，code 唯一（正则 `^[a-z][a-z0-9_]*$` 前端校验） |
+| `PUT /api/option-sets/{id}` | name/description/leaf_only；code/kind 不可变 |
 | `DELETE /api/option-sets/{id}` | 被字段引用 → 409 |
 | `GET /api/option-sets/{id}/options` | 含停用项，按 sort_order |
 | `POST /api/option-sets/{id}/options` | 批量 `{items:[{label,value,parent_id?}]}`，追加到末尾 |

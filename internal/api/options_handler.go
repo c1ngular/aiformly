@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,7 +27,8 @@ type OptionSet struct {
 	Code        string `json:"code"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	Kind        string `json:"kind"` // list / tree
+	Kind        string `json:"kind"`      // list / tree
+	LeafOnly    bool   `json:"leaf_only"` // 树形集合：仅允许选择叶子节点（默认 true）
 	OptionCount int    `json:"option_count"`
 	InUse       bool   `json:"in_use"` // 是否被字段引用
 	CreatedAt   string `json:"created_at"`
@@ -49,7 +51,7 @@ const maxTreeDepth = 3
 // ListSets GET /api/option-sets
 func (h *Options) ListSets(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.handle.Query(`
-		SELECT s.id, s.code, s.name, s.description, s.kind, s.created_at, s.updated_at,
+		SELECT s.id, s.code, s.name, s.description, s.kind, s.leaf_only, s.created_at, s.updated_at,
 		       (SELECT COUNT(*) FROM options o WHERE o.option_set_id = s.id),
 		       EXISTS(SELECT 1 FROM fields f WHERE f.option_set_id = s.id)
 		FROM option_sets s ORDER BY s.id`)
@@ -63,7 +65,7 @@ func (h *Options) ListSets(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var s OptionSet
 		var inUse int
-		if err := rows.Scan(&s.ID, &s.Code, &s.Name, &s.Description, &s.Kind,
+		if err := rows.Scan(&s.ID, &s.Code, &s.Name, &s.Description, &s.Kind, &s.LeafOnly,
 			&s.CreatedAt, &s.UpdatedAt, &s.OptionCount, &inUse); err != nil {
 			Error(w, http.StatusInternalServerError, "读取选项集失败")
 			return
@@ -74,6 +76,29 @@ func (h *Options) ListSets(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, list)
 }
 
+// GetSet GET /api/option-sets/{id} — 登录用户可读，前端渲染单选/多选时需要 kind。
+func (h *Options) GetSet(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		Error(w, http.StatusBadRequest, "非法的选项集 ID")
+		return
+	}
+	var s OptionSet
+	err = h.handle.QueryRow(
+		`SELECT id, code, name, description, kind, leaf_only, created_at, updated_at FROM option_sets WHERE id = ?`,
+		id,
+	).Scan(&s.ID, &s.Code, &s.Name, &s.Description, &s.Kind, &s.LeafOnly, &s.CreatedAt, &s.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		Error(w, http.StatusNotFound, "选项集不存在")
+		return
+	}
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询选项集失败")
+		return
+	}
+	JSON(w, http.StatusOK, s)
+}
+
 // CreateSet POST /api/option-sets
 func (h *Options) CreateSet(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -81,6 +106,7 @@ func (h *Options) CreateSet(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 		Kind        string `json:"kind"`
+		LeafOnly    *bool  `json:"leaf_only"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -97,9 +123,13 @@ func (h *Options) CreateSet(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "无效的选项集结构: "+body.Kind)
 		return
 	}
+	leafOnly := 1
+	if body.LeafOnly != nil && !*body.LeafOnly {
+		leafOnly = 0
+	}
 	res, err := h.handle.Exec(`
-		INSERT INTO option_sets (code, name, description, kind) VALUES (?, ?, ?, ?)`,
-		body.Code, body.Name, body.Description, body.Kind)
+		INSERT INTO option_sets (code, name, description, kind, leaf_only) VALUES (?, ?, ?, ?, ?)`,
+		body.Code, body.Name, body.Description, body.Kind, leafOnly)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "选项集 code 已存在")
 		return
@@ -123,6 +153,7 @@ func (h *Options) UpdateSet(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
+		LeafOnly    *bool  `json:"leaf_only"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -140,6 +171,18 @@ func (h *Options) UpdateSet(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		Error(w, http.StatusInternalServerError, "读取选项集失败")
 		return
+	}
+	if body.LeafOnly != nil {
+		leafOnly := 1
+		if !*body.LeafOnly {
+			leafOnly = 0
+		}
+		if _, err := h.handle.Exec(`
+			UPDATE option_sets SET leaf_only = ?, updated_at = datetime('now')
+			WHERE id = ?`, leafOnly, id); err != nil {
+			Error(w, http.StatusInternalServerError, "更新选项集失败")
+			return
+		}
 	}
 	if _, err := h.handle.Exec(`
 		UPDATE option_sets SET name = ?, description = ?, updated_at = datetime('now')

@@ -67,6 +67,14 @@
             <t-radio value="tree">树形（最多 3 层）</t-radio>
           </t-radio-group>
         </t-form-item>
+        <t-form-item v-if="setForm.kind === 'tree'" label="选取层级" name="leaf_only">
+          <t-space direction="vertical" size="4">
+            <t-switch v-model="setForm.leafOnly" :label="['仅叶子', '任意层级']" />
+            <span class="set-kind-tip">
+              {{ setForm.leafOnly ? '登记时只能选择末级节点（推荐：保证统计分组粒度一致）' : '登记时可选任意层级节点，父节点本身可作为合法值' }}
+            </span>
+          </t-space>
+        </t-form-item>
         <t-form-item label="描述" name="description">
           <t-textarea v-model="setForm.description" :autosize="{ minRows: 2 }" placeholder="用途说明（可选）" />
         </t-form-item>
@@ -197,6 +205,7 @@ const setForm = reactive({
   code: '',
   name: '',
   kind: 'list',
+  leafOnly: true,
   description: '',
 })
 
@@ -213,7 +222,7 @@ async function loadSets() {
 
 function openSetCreate() {
   editingSetId.value = null
-  Object.assign(setForm, { code: '', name: '', kind: 'list', description: '' })
+  Object.assign(setForm, { code: '', name: '', kind: 'list', leafOnly: true, description: '' })
   setFormRef.value?.clearValidate?.()
   setDrawerVisible.value = true
 }
@@ -224,6 +233,7 @@ function openSetEdit(row) {
     code: row.code,
     name: row.name,
     kind: row.kind,
+    leafOnly: row.leaf_only !== false,
     description: row.description || '',
   })
   setFormRef.value?.clearValidate?.()
@@ -239,12 +249,14 @@ async function saveSet() {
       await api.put(`/api/option-sets/${editingSetId.value}`, {
         name: setForm.name,
         description: setForm.description,
+        leaf_only: setForm.kind === 'tree' ? setForm.leafOnly : true,
       })
     } else {
       await api.post('/api/option-sets', {
         code: setForm.code,
         name: setForm.name,
         kind: setForm.kind,
+        leaf_only: setForm.kind === 'tree' ? setForm.leafOnly : true,
         description: setForm.description,
       })
     }
@@ -485,5 +497,11 @@ onMounted(async () => {
 }
 .option-empty {
   color: var(--td-text-color-placeholder);
+}
+
+.set-kind-tip {
+  font-size: 12px;
+  color: var(--td-text-color-placeholder);
+  line-height: 1.4;
 }
 </style>

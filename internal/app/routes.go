@@ -57,6 +57,7 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	// 选项集/选项管理（写操作仅管理员；选项读取为登录即可：登记表单渲染需要）
 	optsH := api.NewOptions(cfg, handle)
 	authed.Handle("GET /api/option-sets", adminOnly(cfg, optsH.ListSets))
+	authed.HandleFunc("GET /api/option-sets/{id}", optsH.GetSet)
 	authed.Handle("POST /api/option-sets", adminOnly(cfg, optsH.CreateSet))
 	authed.Handle("PUT /api/option-sets/{id}", adminOnly(cfg, optsH.UpdateSet))
 	authed.Handle("DELETE /api/option-sets/{id}", adminOnly(cfg, optsH.DeleteSet))
