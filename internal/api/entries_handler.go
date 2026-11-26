@@ -196,7 +196,7 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "读取字段定义失败")
 		return
 	}
-	clean, err := h.validateValues(enabled, body.Values)
+	clean, err := h.validateValues(enabled, body.Values, nil)
 	if err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -255,7 +255,30 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "读取字段定义失败")
 		return
 	}
-	clean, err := h.validateValues(enabled, body.Values)
+	// 读存量值：变更检测（未变更原样放行）+ 停用字段值保留依据
+	old := map[int64]string{}
+	oldRows, err := h.handle.Query(
+		`SELECT field_id, value FROM entry_values WHERE entry_id = ?`, e.ID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取存量字段值失败")
+		return
+	}
+	for oldRows.Next() {
+		var fid int64
+		var v string
+		if err := oldRows.Scan(&fid, &v); err != nil {
+			oldRows.Close()
+			Error(w, http.StatusInternalServerError, "读取存量字段值失败")
+			return
+		}
+		old[fid] = v
+	}
+	oldRows.Close()
+	if err := oldRows.Err(); err != nil {
+		Error(w, http.StatusInternalServerError, "读取存量字段值失败")
+		return
+	}
+	clean, err := h.validateValues(enabled, body.Values, old)
 	if err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -274,7 +297,11 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "更新登记记录失败")
 		return
 	}
-	if _, err := tx.Exec(`DELETE FROM entry_values WHERE entry_id = ?`, e.ID); err != nil {
+	// 只清启用字段的值；停用字段的存量行原样保留（定义已不在提交范围内）
+	if _, err := tx.Exec(`
+		DELETE FROM entry_values WHERE entry_id = ? AND field_id IN
+			(SELECT id FROM fields WHERE registry_type_id = ? AND enabled = 1)`,
+		e.ID, e.RegistryTypeID); err != nil {
 		Error(w, http.StatusInternalServerError, "更新字段值失败")
 		return
 	}
@@ -419,10 +446,37 @@ func (h *Entries) loadEnabledFields(typeID int64) ([]Field, error) {
 	return list, rows.Err()
 }
 
+// valueUnchanged 判断提交值与存量值是否语义相同（多选按 token 集合比较，忽略顺序）。
+func valueUnchanged(fieldType, oldV, newV string) bool {
+	if fieldType != "multiselect" {
+		return oldV == newV
+	}
+	toks := func(s string) map[string]bool {
+		m := map[string]bool{}
+		for _, t := range strings.Split(s, ",") {
+			if t = strings.TrimSpace(t); t != "" {
+				m[t] = true
+			}
+		}
+		return m
+	}
+	a, b := toks(oldV), toks(newV)
+	if len(a) != len(b) {
+		return false
+	}
+	for t := range a {
+		if !b[t] {
+			return false
+		}
+	}
+	return true
+}
+
 // validateValues 校验提交的字段值：
 // 未知 field_id 拒绝；required 空值拒绝；非必填空值跳过（不写行）；
-// 逐字段 ValidateValueFull；richtext 净化。返回 fieldID → 入库值。
-func (h *Entries) validateValues(enabled []Field, values map[string]string) (map[int64]string, error) {
+// 与存量值相同的字段原样放行（grandfathered：定义层演进不追溯历史事实）；
+// 变更的值逐字段 ValidateValueFull；richtext 净化。返回 fieldID → 入库值。
+func (h *Entries) validateValues(enabled []Field, values map[string]string, old map[int64]string) (map[int64]string, error) {
 	byID := make(map[int64]Field, len(enabled))
 	for _, f := range enabled {
 		byID[f.ID] = f
@@ -443,6 +497,15 @@ func (h *Entries) validateValues(enabled []Field, values map[string]string) (map
 				return nil, fmt.Errorf("字段 %s 为必填项", f.Name)
 			}
 			continue // 非必填空值不写行
+		}
+		// 与存量相同的值原样放行（含引用已停用选项的历史值）；
+		// 仅变更的值要求符合当前 schema
+		if o, ok := old[fieldID]; ok && valueUnchanged(f.FieldType, o, value) {
+			if f.FieldType == "richtext" {
+				value = richtextPolicy.Sanitize(value)
+			}
+			clean[fieldID] = value
+			continue
 		}
 		var optionSetID *int64
 		if f.OptionSetID != nil {

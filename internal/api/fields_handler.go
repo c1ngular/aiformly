@@ -211,10 +211,12 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 先读存量：不存在即 404；改类型需检查存量值（避免旧值违反新类型格式）
+	// 先读存量：不存在即 404；改类型/换绑选项集需检查存量值（避免旧值违反新定义格式）
 	var oldType string
+	var oldOptionSetID sql.NullInt64
 	if err := h.handle.QueryRow(
-		`SELECT field_type FROM fields WHERE id = ?`, id).Scan(&oldType); err == sql.ErrNoRows {
+		`SELECT field_type, option_set_id FROM fields WHERE id = ?`, id).
+		Scan(&oldType, &oldOptionSetID); err == sql.ErrNoRows {
 		Error(w, http.StatusNotFound, "字段不存在")
 		return
 	} else if err != nil {
@@ -242,6 +244,21 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		optionSetID = nil
+	}
+
+	// 换绑选项集需检查存量值（旧集合的值按新集合渲染会成孤儿数据）
+	if oldType == body.FieldType && optionSetID != nil &&
+		(!oldOptionSetID.Valid || oldOptionSetID.Int64 != *optionSetID) {
+		var valueCount int
+		if err := h.handle.QueryRow(
+			`SELECT COUNT(*) FROM entry_values WHERE field_id = ?`, id).Scan(&valueCount); err != nil {
+			Error(w, http.StatusInternalServerError, "检查字段存量值失败")
+			return
+		}
+		if valueCount > 0 {
+			Error(w, http.StatusConflict, "该字段已有登记数据，不能换绑选项集；请先清空该字段的存量值")
+			return
+		}
 	}
 
 	res, err := h.handle.Exec(`
@@ -277,6 +294,17 @@ func (h *Fields) Delete(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		Error(w, http.StatusBadRequest, "无效的字段 ID")
+		return
+	}
+	// 有存量登记值的字段不可删除（外键级联会静默清掉历史数据）；建议改用停用
+	var valueCount int
+	if err := h.handle.QueryRow(
+		`SELECT COUNT(*) FROM entry_values WHERE field_id = ?`, id).Scan(&valueCount); err != nil {
+		Error(w, http.StatusInternalServerError, "检查字段存量值失败")
+		return
+	}
+	if valueCount > 0 {
+		Error(w, http.StatusConflict, "该字段已有登记数据，不能删除；建议改用停用")
 		return
 	}
 	res, err := h.handle.Exec(`DELETE FROM fields WHERE id = ?`, id)
