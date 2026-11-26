@@ -1,0 +1,83 @@
+# DutyMgr 权限设计（角色三分）
+
+> 状态：设计定稿（2026-11-26，迁移 0007）。
+> 关联：entry_design.md（登记数据）、option_design.md（选项集合）、system-management-design.md（系统管理）。
+
+## 1. 角色定义
+
+| 角色 | `users.role` | 定位 | 一句话 |
+|---|---|---|---|
+| 超级管理员 | `superadmin` | 系统负责人 | 建模（表单/字段/选项结构）+ 钥匙（用户/系统） |
+| 管理员 | `admin` | 数据运营主管 | 全部登记数据运营 + 字段/选项日常维护 + 管理普通用户账号 |
+| 普通用户 | `normal` | 值班员 | 登记、维护自己的数据 |
+
+- 角色存 `users.role` 单列（CHECK 约束，迁移 0007 重建表）；无 RBAC 关联表（0004 已删）。
+- 内置超级管理员：登录名 `admin`（保留字），`is_builtin=1`，不可删除/停用/降级，
+  由 bootstrap 在无任何管理员时自动创建；存量 admin 账号在 0007 自动升级 superadmin。
+- 登录响应与 `/api/auth/me` 携带 `role` 字段，前端按角色渲染菜单与按钮（软隐藏），
+  服务端中间件/handler 强制校验（硬边界）。
+
+## 2. 权限矩阵
+
+### 2.1 业务数据（登记记录）
+
+| 操作 | 超级管理员 | 管理员 | 普通用户 |
+|---|:-:|:-:|:-:|
+| 查看登记列表/详情 | 全部 | 全部 | 全部（他人只读） |
+| 新增登记 / 上传附件 | ✓ | ✓ | ✓ |
+| 编辑登记 | 全部 | 全部 | 仅本人创建 |
+| 删除登记 | 全部 | 全部 | 仅本人创建 |
+| 批量删除 | 全部 | 全部 | 仅本人勾选的（整批校验，混入他人记录 → 403） |
+| 导出 Excel（selected/filtered） | 全部 | 全部 | 仅本人记录（filtered 按创建者过滤，selected 剔除他人） |
+| 筛选/搜索 | ✓ | ✓ | ✓ |
+
+### 2.2 配置与系统
+
+| 模块 | 超级管理员 | 管理员 | 普通用户 |
+|---|:-:|:-:|:-:|
+| 表单管理（登记类型 CRUD/启停/排序，`/types`） | ✓ | ✗ 403 | ✗ 403 |
+| 字段管理（字段 CRUD/排序，写接口） | ✓ | ✓ | ✗ 403 |
+| 选项管理（选项集/条目 CRUD/排序） | ✓ | ✓ | ✗ 403 |
+| 用户管理 | 全部账号，可分配任意角色 | 仅普通用户账号，仅可分配 normal | ✗ 403 |
+| 系统管理（审计/会话/备份/运行配置） | ✓ | ✗ 403 | ✗ 403 |
+| 概览统计-用户排行（`/api/stats/by-user`） | ✓ | ✓ | ✗ 403 |
+
+> 读取类端点（类型列表、字段列表、选项读取、字段类型目录、人员选择器数据源、
+> 汇总/趋势/分布/最近动态）为登录即可——登记表单渲染与数据展示依赖。
+
+### 2.3 菜单可见性（前端软隐藏）
+
+| 菜单 | 超级管理员 | 管理员 | 普通用户 |
+|---|:-:|:-:|:-:|
+| 数据概览 | ✓ | ✓ | ✓ |
+| 各启用类型（独立菜单项，`/registry/:typeId`） | ✓ | ✓ | ✓ |
+| 用户管理 | ✓（全账号） | ✓（受限视角：仅普通用户） | ✗ |
+| 字段管理 / 选项管理 | ✓ | ✓ | ✗ |
+| 表单管理 | ✓ | ✗ | ✗ |
+| 系统管理 | ✓ | ✗ | ✗ |
+
+## 3. 硬边界规则
+
+1. **最后一个超级管理员不可降级/停用/删除**（Update/Delete 时统计 active 超管数量，≤1 → 409）。
+2. **管理员触达不了超管/其他管理员账号**：List 受限视角（仅返回 normal）、
+   Update/ResetPassword/Delete 目标非 normal → 403（`actorManagesTarget`）。
+3. **管理员只能分配 normal 角色**（`validRole`：superadmin/admin 分配仅限超管）。
+4. **配置类接口服务端强制**：`RequireSuperAdmin`（类型 CRUD、系统管理、审计）、
+   `RequireAdmin`（用户管理、字段/选项写、用户排行）。
+5. **数据属主服务端强制**：entries PUT/DELETE 逐条校验 owner 或管理员；
+   batch-delete 整批属主校验；export filtered SQL 注入 `created_by = ?` 条件。
+6. 角色变更/用户增删/密码重置全部写审计日志（`user:create/update/delete/reset_password`）。
+
+## 4. 实现映射
+
+| 层 | 位置 |
+|---|---|
+| 角色常量 | `internal/middleware/session.go`（`RoleSuperAdmin/RoleAdmin/RoleNormal`、`IsSuperAdmin/IsAdmin`） |
+| 中间件 | `internal/middleware/rbac.go`（`RequireAdmin`、`RequireSuperAdmin`） |
+| 路由挂载 | `internal/app/routes.go`（`adminOnly`/`superAdminOnly`） |
+| 用户层级校验 | `internal/api/users_handler.go`（`validRole`、`actorManagesTarget`、最后超管保护） |
+| 数据属主校验 | `internal/api/entries_handler.go`（`canManageAll`/`entryOr403`）、`export_handler.go`（`filterIDsOwned`、`idsByFilter` owner 条件） |
+| 内置账号引导 | `internal/bootstrap/bootstrap.go`（无管理员时创建 superadmin 内置账号） |
+| 前端菜单分段 | `frontend/src/layouts/BasicLayout.vue`（`adminMenus`/`superMenus`/类型动态菜单） |
+| 前端角色适配 | `UserManagement.vue`（角色下拉按角色限制）、`RegistryManagement.vue`（`canManageAll`）、`Dashboard.vue`（用户排行） |
+| 迁移 | `migrations/0007_superadmin_role.sql`（users 重建 + 存量升级） |
