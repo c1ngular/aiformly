@@ -674,7 +674,8 @@ function editorConfig(f) {
   return cfg
 }
 
-// 上传：kind 按字段类型，成功回填 upload id
+// 上传：kind 按字段类型，成功回填 upload id。
+// TDesign requestMethod 契约：返回 Promise<{status:'success'|'fail',...}>，没有 ctx.onSuccess 回调。
 function uploadRequest(field) {
   return async function (ctx) {
     const fd = new FormData()
@@ -685,10 +686,10 @@ function uploadRequest(field) {
       const arr = formModel[field.id] || []
       arr.push(res.id)
       formModel[field.id] = arr
-      ctx.onSuccess(res)
+      return { status: 'success', response: res }
     } catch (e) {
       MessagePlugin.error(e.message)
-      ctx.onFail({ error: e.message })
+      return { status: 'fail', error: { message: e.message } }
     }
   }
 }
