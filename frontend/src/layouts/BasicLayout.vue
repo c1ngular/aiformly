@@ -344,6 +344,9 @@ async function changePassword() {
 <style scoped>
 .basic-layout {
   height: 100vh;
+  /* 宽度必须是确定值：宽度为 auto 时 flex line 会被内容 max-content 撑开，
+     子项 min-width:0 的收缩链失效，导致整页横向滚动 */
+  width: 100%;
 }
 
 .basic-layout > .t-layout__header {
@@ -411,7 +414,14 @@ async function changePassword() {
 .page-content {
   padding: var(--td-comp-paddingTB-xl) var(--td-comp-paddingLR-xl);
   overflow: auto;
+  min-width: 0; /* flex 子项默认 min-width:auto，会被宽表格撑开导致整页横向滚动 */
   background: var(--td-bg-color-page);
+}
+
+/* 嵌套的 t-layout 是外层 row flex（aside + main-column 兄弟结构）的主轴子项，
+   min-width:auto 会被子内容（宽表格）撑开，必须置 0 才能让表格在内部滚动 */
+.main-column {
+  min-width: 0;
 }
 
 .page-footer {

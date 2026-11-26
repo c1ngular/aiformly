@@ -38,7 +38,7 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 | 排序 | 全列表 | 同级内 sort_order |
 | 删除阻断 | 登记数据引用 | 登记数据引用 + 有子节点 |
 | 停用 | 自身不可选 | UI 隐藏子树；校验按节点自身 enabled |
-| 选取层级 | — | `leaf_only=1` 仅叶子（父节点 disabled）；`leaf_only=0` 任意层级（cascader/tree-select `checkStrictly`，多选逐节点独立勾选、不级联勾子树） |
+| 选取层级 | — | `leaf_only=1` 仅叶子可选（父节点只展开不选中；多选树勾父节点=级联勾选全部叶子，存值仍为叶子）；`leaf_only=0` 任意层级（cascader/tree-select `checkStrictly`，多选逐节点独立勾选、不级联勾子树） |
 
 字段类型侧不变：`select`/`multiselect` 语义仍是单选/多选，**控件形态由集合 kind 决定**（list → t-select，tree → t-cascader/t-tree-select）；字段管理页选项集下拉标注（树形）。
 

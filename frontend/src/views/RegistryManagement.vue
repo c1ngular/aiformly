@@ -78,8 +78,7 @@
             style="width: 200px"
           />
         </template>
-        <t-button variant="outline" @click="applyFilters">筛选</t-button>
-        <t-button variant="text" @click="resetFilters">重置</t-button>
+        <t-button variant="outline" @click="resetFilters">重置</t-button>
       </div>
 
       <t-table
@@ -91,6 +90,7 @@
         :selected-row-keys="selectedRowKeys"
         @select-change="(keys) => (selectedRowKeys = keys)"
         hover
+        max-height="600"
       >
         <template #op="{ row }">
           <t-space size="small">
@@ -165,8 +165,11 @@
     <!-- 新增/编辑抽屉 -->
     <t-drawer
       v-model:visible="drawerVisible"
+      attach="body"
       :header="editingId ? '编辑登记' : '新增登记'"
-      size="620px"
+      size="680px"
+      size-draggable
+      destroy-on-close
       :footer="true"
     >
       <t-form ref="formRef" :data="formModel" :rules="formRules" label-width="90px">
@@ -263,7 +266,8 @@
               :accept="acceptOf(f)"
               :request-method="uploadRequest(f)"
               :max="Number(configOf(f).max_count) || 5"
-              tips="上传成功后自动登记"
+              tips="上传成功后自动登记，可多次添加"
+              :trigger-button-props="{ content: (formModel[f.id] || []).length ? '添加' : '选择文件' }"
             />
             <div v-if="(formModel[f.id] || []).length" class="upload-files">
               <t-tag
@@ -273,7 +277,7 @@
                 closable
                 @close="removeUpload(f, idx)"
               >
-                <a :href="`/api/uploads/${fid}/content`" target="_blank" rel="noopener">文件 #{{ fid }}</a>
+                <a :href="`/api/uploads/${fid}/content`" target="_blank" rel="noopener">{{ uploadNames[fid] || `文件 #${fid}` }}</a>
               </t-tag>
             </div>
           </div>
@@ -305,10 +309,11 @@
 
 <script setup>
 import '@wangeditor/editor/dist/css/style.css'
-import { computed, h, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api, { getCookie } from '../api/client'
+import { themeMode } from '../theme'
 
 const UPLOAD_ACCEPT = {
   image: '.png,.jpg,.jpeg,.gif,.webp',
@@ -354,6 +359,16 @@ const filterableFields = computed(() =>
   fields.value.filter((f) => ['select', 'multiselect'].includes(f.field_type)),
 )
 
+// 筛选条件变更自动查询：下拉/日期点选即触发，关键字输入走同一防抖；
+// 统一 400ms 防抖可把连续变更（含重置清空）合并为一次请求
+let searchTimer = null
+watch(filters, () => {
+  page.value = 1
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(loadEntries, 400)
+})
+onBeforeUnmount(() => clearTimeout(searchTimer))
+
 const pagination = computed(() => ({
   current: page.value,
   pageSize,
@@ -367,20 +382,22 @@ const pagination = computed(() => ({
 
 const columns = computed(() => {
   const cols = [
-    { colKey: 'row-select', type: 'multiple', width: 46 },
-    ...fields.value.map((f) => ({
+    { colKey: 'row-select', type: 'multiple', width: 46, fixed: 'left' },
+    ...fields.value.map((f, i) => ({
       colKey: `f${f.id}`,
       title: f.name,
-      minWidth: 140,
-      ellipsis: f.field_type !== 'richtext',
+      minWidth: 130,
+      // 省略号提示气泡跟随主题（TDesign 'default' 主题本身就是暗色样式，浅色模式须显式 'light'）
+      ellipsis: { theme: themeMode.value === 'dark' ? 'dark' : 'light' },
+      fixed: i === 0 ? 'left' : undefined,
       cell: (_h, { row }) =>
         h('span', { innerHTML: formatCell(f, (row.values || {})[String(f.id)]) }),
     })),
   ]
   cols.push(
-    { colKey: 'created_by_name', title: '提交人', width: 100 },
-    { colKey: 'created_at', title: '提交时间', width: 170 },
-    { colKey: 'op', title: '操作', width: 120 },
+    { colKey: 'created_by_name', title: '提交人', width: 100, fixed: 'right' },
+    { colKey: 'created_at', title: '提交时间', width: 170, fixed: 'right' },
+    { colKey: 'op', title: '操作', width: 120, fixed: 'right' },
   )
   return cols
 })
@@ -519,8 +536,12 @@ async function loadUsers() {
   usersList.value = await api.get('/api/users/options')
 }
 
+// 请求序号守卫：筛选快速连续变更时只采纳最后一次响应，防止乱序覆盖
+let searchSeq = 0
+
 async function loadEntries() {
   if (!activeTypeId.value) return
+  const seq = ++searchSeq
   loading.value = true
   try {
     const params = new URLSearchParams()
@@ -534,25 +555,20 @@ async function loadEntries() {
       if (val != null && val !== '') params.set(`f_${fid}`, String(val))
     }
     const res = await api.get(`/api/registry-types/${activeTypeId.value}/entries?${params}`)
+    if (seq !== searchSeq) return
     entries.value = res.items
     total.value = res.total
     selectedRowKeys.value = [] // 翻页/重查后清空勾选
     // 上传类字段显示原始文件名（异步补齐，表格响应式刷新）
     await loadUploadNames(res.items)
   } finally {
-    loading.value = false
+    if (seq === searchSeq) loading.value = false
   }
 }
 
-function applyFilters() {
-  page.value = 1
-  loadEntries()
-}
-
 function resetFilters() {
+  // 清空条件即可：watch 会自动触发防抖查询并回到第 1 页
   Object.assign(filters, { q: '', from: '', to: '', created_by: '', fields: {} })
-  page.value = 1
-  loadEntries()
 }
 
 // ========== 表单 ==========
@@ -561,6 +577,7 @@ const editingId = ref(null)
 const saving = ref(false)
 const formRef = ref(null)
 const formModel = reactive({}) // fieldId -> 表单值（类型各异：string/array/number）
+const uploadNames = reactive({}) // uploadId -> 原始文件名（表单标签展示用；编辑回显时拿不到名字则回退 文件 #id）
 
 // 值是否非空（数组取长度，数字 0 视为有效值）
 function hasValue(v) {
@@ -598,10 +615,14 @@ const formRules = computed(() => {
 
 const editors = reactive({}) // fieldId -> editor 实例（富文本销毁用）
 const toolbarConfig = { excludeKeys: ['group-video'] }
-const editorBase = {
-  placeholder: '输入富文本内容',
-  MENU_CONF: {},
-}
+
+// 抽屉关闭时销毁富文本实例（destroy-on-close 卸载内容，vue 组件自行 destroy），
+// 清空映射避免残留已销毁实例被 toolbar/modal 引用（"Cannot find textarea instance"）
+watch(drawerVisible, (v) => {
+  if (!v) {
+    for (const k of Object.keys(editors)) delete editors[k]
+  }
+})
 
 function configOf(f) {
   try {
@@ -626,12 +647,13 @@ function enabledOptionChoices(f) {
 }
 
 // 树形集合 → 级联/树选择数据（仅启用节点）。
-// leaf_only=1 时父节点标记 disabled（禁止选中/级联勾选），leaf_only=0 时由组件 checkStrictly 放开任意层级。
+// leaf_only=1：不加 disabled —— cascader 默认行为即"父节点仅展开、仅叶子可选中"，
+// tree-select 勾父节点会级联勾选全部叶子（存值仍是叶子，统计粒度不破）。
+// leaf_only=0：组件 checkStrictly 放开任意层级直接选中。
 function treeChoices(f) {
   const set = optionsBySet[f.option_set_id]
   if (!set) return []
   const enabled = set.list.filter((o) => o.enabled)
-  const anyNode = set.leafOnly === false
   const nodes = new Map(enabled.map((o) => [o.id, { label: o.label, value: o.value, children: [] }]))
   const roots = []
   for (const o of enabled) {
@@ -644,7 +666,6 @@ function treeChoices(f) {
     if (n.children.length === 0) {
       delete n.children
     } else {
-      if (!anyNode) n.disabled = true
       n.children.forEach(finalize)
     }
     return n
@@ -668,10 +689,28 @@ function editorOf(f) {
 }
 
 function editorConfig(f) {
-  const cfg = { ...editorBase }
-  cfg.readonly = false
   void f
-  return cfg
+  // wangEditor 要求每个编辑器实例拥有独立的 config 对象（共享引用会导致
+  // 多编辑器场景下 modal/hoverbar 状态串扰，报 "Cannot find textarea instance"）
+  return {
+    placeholder: '输入富文本内容',
+    MENU_CONF: {
+      // 内置"上传图片"走我们自己的 /api/uploads（否则报"没有配置上传地址"）
+      uploadImage: {
+        async customUpload(file, insertFn) {
+          const fd = new FormData()
+          fd.append('kind', 'image')
+          fd.append('file', file)
+          try {
+            const res = await api.upload('/api/uploads', fd)
+            insertFn(res.url || `/api/uploads/${res.id}/content`, res.name || file.name)
+          } catch (e) {
+            MessagePlugin.error(e.message || '图片上传失败')
+          }
+        },
+      },
+    },
+  }
 }
 
 // 上传：kind 按字段类型，成功回填 upload id。
@@ -686,6 +725,7 @@ function uploadRequest(field) {
       const arr = formModel[field.id] || []
       arr.push(res.id)
       formModel[field.id] = arr
+      uploadNames[res.id] = res.name || ''
       return { status: 'success', response: res }
     } catch (e) {
       MessagePlugin.error(e.message)
@@ -945,7 +985,7 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--td-component-border);
 }
 .richtext-editor {
-  height: 240px;
+  height: 320px;
   overflow-y: hidden;
 }
 </style>
