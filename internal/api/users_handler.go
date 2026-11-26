@@ -17,7 +17,7 @@ var phoneRE = regexp.MustCompile(`^1\d{10}$`)
 
 // Users 用户管理接口（仅管理员）。
 // 用户无法自助注册，全部由管理员创建；角色分 admin / normal 两级，
-// 管理员可随时升降级。内置管理员「系统」不可删除/停用/降级。
+// 管理员可随时升降级。内置管理员 admin 不可删除/停用/降级。
 type Users struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -87,7 +87,7 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Username = strings.TrimSpace(body.Username)
 	if body.Username == "" || !validUsername(body.Username) {
-		Error(w, http.StatusBadRequest, "用户名只能包含中文、字母、数字、_、-、.，长度 1-64")
+		Error(w, http.StatusBadRequest, "用户名只能包含字母、数字、_、-、.，长度 1-64（不含中文）")
 		return
 	}
 	body.DisplayName = strings.TrimSpace(body.DisplayName)
@@ -317,7 +317,7 @@ func (h *Users) Delete(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// validUsername 用户名规则：中文/字母/数字/_-./，1-64 字符（中文按字符计数）。
+// validUsername 用户名规则：字母/数字/_-./，1-64 字符（不含汉字）。
 func validUsername(s string) bool {
 	if utf8.RuneCountInString(s) > 64 {
 		return false
@@ -326,7 +326,6 @@ func validUsername(s string) bool {
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
 		case c == '_' || c == '-' || c == '.':
-		case c >= 0x4E00 && c <= 0x9FFF: // 基本区汉字
 		default:
 			return false
 		}

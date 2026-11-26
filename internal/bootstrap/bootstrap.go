@@ -10,10 +10,10 @@ import (
 )
 
 // builtinAdminUsername 内置管理员的登录名（不可删除/停用/降级）。
-const builtinAdminUsername = "系统"
+const builtinAdminUsername = "admin"
 
 // Run 执行引导逻辑，幂等可重复执行。
-// 数据库中不存在任何管理员（role=admin）时，创建内置管理员账号「系统」，
+// 数据库中不存在任何管理员（role=admin）时，创建内置管理员账号 admin，
 // 生成随机初始密码并返回（仅打印一次）。
 func Run(handle *sql.DB, cfg *config.Config) (createdAdmin bool, initialPassword string, err error) {
 	tx, err := handle.Begin()
