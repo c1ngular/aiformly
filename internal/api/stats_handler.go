@@ -61,12 +61,27 @@ func (h *Stats) count(where string, args ...any) (int, error) {
 	return n, err
 }
 
+// typeFilter 解析可选 type_id 查询参数（多类型概览按类型过滤）。
+// 非法值静默忽略（回退全类型）。
+func typeFilter(r *http.Request) (string, []any) {
+	v := r.URL.Query().Get("type_id")
+	if v == "" {
+		return "", nil
+	}
+	id, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || id < 1 {
+		return "", nil
+	}
+	return "AND e.registry_type_id = ?", []any{id}
+}
+
 // Summary GET /api/stats/summary —— 概览统计卡片。
 // 返回 global（全局）与 mine（当前用户）两块；普通用户可见全局汇总，
 // 用户排行等明细由独立的管理员接口提供。
 func (h *Stats) Summary(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	today, weekStart, monthStart, prevMonthStart := localBoundaries(now)
+	typeWhere, typeArgs := typeFilter(r)
 
 	type card struct {
 		Total int `json:"total"`
@@ -97,26 +112,27 @@ func (h *Stats) Summary(w http.ResponseWriter, r *http.Request) {
 
 	var global, mine card
 	var err error
-	if global, err = load(""); err != nil {
+	if global, err = load(typeWhere, typeArgs...); err != nil {
 		Error(w, http.StatusInternalServerError, "统计登记总量失败")
 		return
 	}
 	u := currentUser(r)
-	if mine, err = load("AND e.created_by = ?", u.ID); err != nil {
+	if mine, err = load("AND e.created_by = ? "+typeWhere,
+		append([]any{u.ID}, typeArgs...)...); err != nil {
 		Error(w, http.StatusInternalServerError, "统计个人登记失败")
 		return
 	}
 
 	var prevMonth, activeUsers int
 	if err := h.handle.QueryRow(
-		`SELECT COUNT(*) FROM entries e WHERE e.created_at >= ? AND e.created_at < ?`,
-		boundaryUTC(prevMonthStart), boundaryUTC(monthStart)).Scan(&prevMonth); err != nil {
+		`SELECT COUNT(*) FROM entries e WHERE e.created_at >= ? AND e.created_at < ? `+typeWhere,
+		append([]any{boundaryUTC(prevMonthStart), boundaryUTC(monthStart)}, typeArgs...)...).Scan(&prevMonth); err != nil {
 		Error(w, http.StatusInternalServerError, "统计上月登记失败")
 		return
 	}
 	if err := h.handle.QueryRow(
-		`SELECT COUNT(DISTINCT e.created_by) FROM entries e WHERE e.created_at >= ?`,
-		boundaryUTC(monthStart)).Scan(&activeUsers); err != nil {
+		`SELECT COUNT(DISTINCT e.created_by) FROM entries e WHERE e.created_at >= ? `+typeWhere,
+		append([]any{boundaryUTC(monthStart)}, typeArgs...)...).Scan(&activeUsers); err != nil {
 		Error(w, http.StatusInternalServerError, "统计活跃人数失败")
 		return
 	}
@@ -141,6 +157,7 @@ func (h *Stats) Trend(w http.ResponseWriter, r *http.Request) {
 	if granularity != "day" && granularity != "month" {
 		granularity = "day"
 	}
+	typeWhere, typeArgs := typeFilter(r)
 	subLen := 10 // day 桶截取 YYYY-MM-DD
 	defRange := 30
 	if granularity == "month" {
@@ -240,13 +257,14 @@ func (h *Stats) Trend(w http.ResponseWriter, r *http.Request) {
 		return out, nil
 	}
 
-	global, err := fill("")
+	global, err := fill(typeWhere, typeArgs...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "统计登记趋势失败")
 		return
 	}
 	u := currentUser(r)
-	mine, err := fill("AND e.created_by = ?", u.ID)
+	mine, err := fill("AND e.created_by = ? "+typeWhere,
+		append([]any{u.ID}, typeArgs...)...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "统计个人趋势失败")
 		return
@@ -260,13 +278,17 @@ func (h *Stats) Trend(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ByUser GET /api/stats/by-user?from=&to= —— 用户提交量排行（仅管理员）。
+// ByUser GET /api/stats/by-user?from=&to=&type_id= —— 用户提交量排行（仅管理员）。
 func (h *Stats) ByUser(w http.ResponseWriter, r *http.Request) {
 	where := "WHERE 1=1"
 	args := []any{}
 	if b := rangeClause(r); b != "" {
 		where += " AND " + b
 		args = rangeArgs(r)
+	}
+	if tw, ta := typeFilter(r); tw != "" {
+		where += " " + tw
+		args = append(args, ta...)
 	}
 	rows, err := h.handle.Query(`
 		SELECT u.id, u.display_name, u.username, COUNT(*) AS cnt
@@ -330,6 +352,11 @@ func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 	if b := rangeClause(r); b != "" {
 		where += " AND e.created_at >= ? AND e.created_at <= ?"
 		args = append(args, rangeArgs(r)...)
+	}
+	if tw, ta := typeFilter(r); tw != "" {
+		// 别名 e 指向 entries（JOIN），与 range 条件同源
+		where += " " + tw
+		args = append(args, ta...)
 	}
 	rows, err := h.handle.Query(`
 		SELECT v.value FROM entry_values v
@@ -395,20 +422,22 @@ func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, items)
 }
 
-// Recent GET /api/stats/recent?limit=10 —— 最近登记动态（登录即可）。
+// Recent GET /api/stats/recent?limit=10&type_id= —— 最近登记动态（登录即可）。
 // summary 取该类型排序最前的文本类字段值（截断 40 字）。
 func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 	limit := queryInt(r, "limit", 10)
 	if limit < 1 || limit > 50 {
 		limit = 10
 	}
+	tw, ta := typeFilter(r)
 	rows, err := h.handle.Query(`
 		SELECT e.id, e.created_at, e.created_by, cu.display_name, rt.id, rt.name
 		FROM entries e
 		JOIN users cu ON cu.id = e.created_by
 		JOIN registry_types rt ON rt.id = e.registry_type_id
-		WHERE rt.enabled = 1
-		ORDER BY e.created_at DESC, e.id DESC LIMIT ?`, limit)
+		WHERE rt.enabled = 1 `+tw+`
+		ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
+		append(append([]any{}, ta...), limit)...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "查询最近登记失败")
 		return

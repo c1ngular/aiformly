@@ -17,6 +17,13 @@ const currentUser = (() => {
 // 管理员（admin 及以上）可见用户排行（后端同步校验）
 const isAdmin = computed(() => currentUser.role === 'admin' || currentUser.role === 'superadmin')
 
+// ========== 数据类型筛选（全部 + 各启用类型，联动全部统计） ==========
+const typeOptions = ref([]) // [{label, value}]
+const typeId = ref(null) // null = 全部类型
+function typeQuery() {
+  return typeId.value ? `&type_id=${typeId.value}` : ''
+}
+
 // ========== 统计卡片 ==========
 const summary = ref(null)
 const trendRange = ref('7d') // 7d / 30d / 12m / custom
@@ -72,7 +79,7 @@ async function loadTrend() {
       params.set('from', customFrom.value)
       params.set('to', customTo.value)
     }
-    trendData.value = await apiGet(`/api/stats/trend?${params}`)
+    trendData.value = await apiGet(`/api/stats/trend?${params}${typeQuery()}`)
     renderTrend()
   } catch (err) {
     MessagePlugin.error(err.message)
@@ -139,13 +146,14 @@ const distLoading = ref(false)
 
 async function loadDistFields() {
   const types = (await apiGet('/api/registry-types')).filter((t) => t.enabled)
+  typeOptions.value = types.map((t) => ({ label: t.name, value: t.id }))
   const opts = []
   for (const t of types) {
     const fields = (await apiGet(`/api/registry-types/${t.id}/fields`)).filter(
       (f) => f.enabled && ['select', 'multiselect'].includes(f.field_type),
     )
     for (const f of fields) {
-      opts.push({ label: `${t.name} / ${f.name}`, value: f.id })
+      opts.push({ label: `${t.name} / ${f.name}`, value: f.id, type_id: t.id })
     }
   }
   distFields.value = opts
@@ -161,7 +169,7 @@ async function loadDistribution() {
   distLoading.value = true
   try {
     distItems.value = await apiGet(
-      `/api/stats/distribution?field_id=${distFieldId.value}`,
+      `/api/stats/distribution?field_id=${distFieldId.value}${typeQuery()}`,
     )
     await nextTick()
     initCharts()
@@ -208,7 +216,7 @@ const rankItems = ref([])
 async function loadRanks() {
   if (!isAdmin.value) return
   try {
-    rankItems.value = await apiGet('/api/stats/by-user')
+    rankItems.value = await apiGet(`/api/stats/by-user?1=1${typeQuery()}`)
     await nextTick()
     initCharts()
     renderRanks()
@@ -247,7 +255,7 @@ function renderRanks() {
 const recentItems = ref([])
 
 async function loadRecent() {
-  recentItems.value = await apiGet('/api/stats/recent?limit=10')
+  recentItems.value = await apiGet(`/api/stats/recent?limit=10${typeQuery()}`)
 }
 
 // created_at 为 UTC 文本，转换为本地时区展示
@@ -259,6 +267,16 @@ function fmtTime(s) {
 }
 
 // ========== 通用 ==========
+// 新增登记：选中类型优先；未选时单类型直达、多类型跳第一个（可在登记页切换）
+function onNewEntry() {
+  const id = typeId.value || typeOptions.value[0]?.value
+  if (!id) {
+    MessagePlugin.warning('暂无启用的数据类型，请先在表单管理中创建')
+    return
+  }
+  router.push(`/registry/${id}`)
+}
+
 async function apiGet(path) {
   const res = await fetch(path, { credentials: 'same-origin' })
   const data = await res.json().catch(() => ({}))
@@ -305,6 +323,28 @@ function onThemeChange() {
   nextTick(renderAll)
 }
 
+// 类型切换：联动统计卡片/趋势/排行/最近动态；分布字段下拉只保留该类型字段
+watch(typeId, async () => {
+  const f = distFieldId.value
+  const keep = distFields.value.find((o) => o.value === f)
+  if (typeId.value && keep && keep.type_id !== typeId.value) distFieldId.value = null
+  try {
+    await Promise.all([
+      apiGet(`/api/stats/summary?1=1${typeQuery()}`).then((d) => (summary.value = d)),
+      loadTrend(),
+      loadRecent(),
+      loadRanks(),
+    ])
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+})
+
+// 分布字段下拉随类型筛选过滤（全部类型时显示所有）
+const distFieldOptions = computed(() =>
+  typeId.value ? distFields.value.filter((o) => o.type_id === typeId.value) : distFields.value,
+)
+
 onMounted(async () => {
   window.addEventListener('resize', onResize)
   window.addEventListener('dutymgr:theme-change', onThemeChange)
@@ -339,9 +379,17 @@ watch(distFieldId, () => loadDistribution())
   <div class="page-container">
     <t-card title="数据概览" hover-shadow>
       <template #actions>
-        <t-button theme="primary" @click="router.push('/registry')">
-          新增登记
-        </t-button>
+        <t-space size="small">
+          <t-select
+            v-model="typeId"
+            clearable
+            :options="typeOptions"
+            :placeholder="typeOptions.length > 1 ? '全部类型' : '类型'"
+            :disabled="typeOptions.length <= 1"
+            style="width: 150px"
+          />
+          <t-button theme="primary" @click="onNewEntry">新增登记</t-button>
+        </t-space>
       </template>
 
       <!-- 全局统计卡片 -->
@@ -403,13 +451,13 @@ watch(distFieldId, () => loadDistribution())
             <template #actions>
               <t-select
                 v-model="distFieldId"
-                :options="distFields"
-                :placeholder="distFields.length ? '选择字段' : '暂无选项字段'"
+                :options="distFieldOptions"
+                :placeholder="distFieldOptions.length ? '选择字段' : '暂无选项字段'"
                 style="width: 160px"
                 size="small"
               />
             </template>
-            <div v-if="distFields.length === 0" class="chart-empty">
+            <div v-if="distFieldOptions.length === 0" class="chart-empty">
               暂无选项类字段
             </div>
             <div v-else-if="distItems.length === 0" class="chart-empty">
@@ -432,7 +480,7 @@ watch(distFieldId, () => loadDistribution())
           <t-card title="最近登记" hover-shadow>
             <t-list v-if="recentItems.length" :split="true">
               <t-list-item v-for="item in recentItems" :key="item.id">
-                <div class="recent-row" @click="router.push('/registry')">
+                <div class="recent-row" @click="router.push(`/registry/${item.type_id}`)">
                   <t-tag variant="light" theme="primary" size="small">{{ item.type_name }}</t-tag>
                   <span class="recent-summary" :title="item.summary">
                     {{ item.summary || '（无文本摘要）' }}
