@@ -56,7 +56,6 @@ async function onSubmit({ validateResult }) {
   <div class="login-page">
     <t-card class="login-card" hover-shadow>
       <h2 class="login-title">{{ appTitle }}</h2>
-      <p class="login-subtitle">请登录后继续使用</p>
       <t-form
         ref="formRef"
         :data="formData"
@@ -118,17 +117,11 @@ async function onSubmit({ validateResult }) {
 }
 
 .login-title {
-  margin: 0 0 var(--td-comp-margin-s);
+  /* 副标题移除后由标题自身提供与表单的间距 */
+  margin: 0 0 var(--td-comp-margin-xxl);
   text-align: center;
   font-size: var(--td-font-size-headline-medium);
   font-weight: 600;
   color: var(--td-text-color-primary);
-}
-
-.login-subtitle {
-  margin: 0 0 var(--td-comp-margin-xxl);
-  text-align: center;
-  font-size: var(--td-font-size-body-medium);
-  color: var(--td-text-color-secondary);
 }
 </style>
