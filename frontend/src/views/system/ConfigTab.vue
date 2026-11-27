@@ -10,9 +10,10 @@ const config = ref(null)
 // 分组定义：每组 title + 展示项（label -> 取值函数）
 const groups = [
   {
-    title: '版本',
+    title: '应用',
     items: (c) => [
       { label: '应用版本', value: c.version || '-' },
+      { label: '公司名称', value: c.company || '-' },
       { label: '数据库结构', value: c.database.schema_version || '-' },
     ],
   },

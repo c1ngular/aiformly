@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -23,10 +24,12 @@ type Config struct {
 	Limits        LimitsConfig        `yaml:"limits"`
 }
 
-// AppConfig 应用级展示配置（系统名称等）。
+// AppConfig 应用级展示配置（系统名称、公司名称等）。
 type AppConfig struct {
 	// Name 系统名称：登录页/logo/浏览器标题展示；缺省「舆情值班登记管理系统」。
 	Name string `yaml:"name"`
+	// Company 公司/组织名称：页脚版权信息展示；留空则只显示通用版权文案。
+	Company string `yaml:"company"`
 }
 
 // AppDefaultName 系统名称缺省值（app.yaml 未配置 app.name 时生效）。
@@ -38,6 +41,11 @@ func (c *Config) AppName() string {
 		return AppDefaultName
 	}
 	return c.App.Name
+}
+
+// AppCompany 返回公司/组织名称（已去除首尾空白；可为空）。
+func (c *Config) AppCompany() string {
+	return strings.TrimSpace(c.App.Company)
 }
 
 type ServerConfig struct {

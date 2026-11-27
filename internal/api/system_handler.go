@@ -192,11 +192,13 @@ func (h *System) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 运行配置（只读脱敏） ----------
 
-// AppConfig GET /api/app-config —— 登录可读的应用展示配置（系统名称、版本）。
-// 前端登录页/logo/浏览器标题/页脚版本从该端点取值；不含任何敏感信息。
+// AppConfig GET /api/app-config —— 登录可读的应用展示配置（系统名称、
+// 公司名称、版本）。前端登录页/logo/浏览器标题/页脚从该端点取值；
+// 不含任何敏感信息。
 func (h *System) AppConfig(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{
 		"name":    h.cfg.AppName(),
+		"company": h.cfg.AppCompany(),
 		"version": version.Current(),
 	})
 }
@@ -222,6 +224,7 @@ func (h *System) Config(w http.ResponseWriter, r *http.Request) {
 	}
 	JSON(w, http.StatusOK, map[string]any{
 		"version": version.Current(),
+		"company": cfg.AppCompany(),
 		"session": map[string]any{
 			"sliding_timeout":  dur(cfg.Security.Session.Timeout),
 			"absolute_timeout": dur(cfg.Security.Session.AbsoluteTimeout),

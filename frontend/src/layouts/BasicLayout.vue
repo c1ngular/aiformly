@@ -15,7 +15,14 @@ import {
   MoonIcon,
   SunnyIcon,
 } from 'tdesign-icons-vue-next'
-import api, { getAppName, setAppName, getAppVersion, setAppVersion } from '../api/client'
+import api, {
+  getAppName,
+  setAppName,
+  getAppCompany,
+  setAppCompany,
+  getAppVersion,
+  setAppVersion,
+} from '../api/client'
 import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
@@ -36,6 +43,12 @@ const userName = ref(currentUser.display_name || currentUser.username || '未登
 const appTitle = ref(getAppName())
 // 应用版本：页脚展示，随 app-config 拉取刷新
 const appVersion = ref(getAppVersion())
+// 公司名称：页脚版权信息展示，留空回退通用文案
+const appCompany = ref(getAppCompany())
+const year = new Date().getFullYear()
+// 版权后缀：有公司名时 " 公司名."，空则仅年份（模板内联空格会被
+// Vue whitespace condense 吞掉，故用计算属性拼接保证空格稳定）
+const companySuffix = computed(() => (appCompany.value ? ` ${appCompany.value}.` : ''))
 // 角色三分：superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）
 const isSuperAdmin = computed(() => currentUser.role === 'superadmin')
 const isAdmin = computed(() => currentUser.role === 'superadmin' || currentUser.role === 'admin')
@@ -71,6 +84,8 @@ onMounted(async () => {
     const cfg = await api.get('/api/app-config')
     setAppName(cfg.name)
     appTitle.value = cfg.name
+    setAppCompany(cfg.company)
+    appCompany.value = getAppCompany()
     setAppVersion(cfg.version)
     appVersion.value = getAppVersion()
   } catch {
@@ -374,7 +389,8 @@ async function changePassword() {
           <router-view />
         </t-content>
         <t-footer class="page-footer">
-          Copyright All Rights Reserved<template v-if="appVersion"> · {{ appVersion }}</template>
+          Copyright © {{ year }}{{ companySuffix }} All Rights
+          Reserved<template v-if="appVersion"> · {{ appVersion }}</template>
         </t-footer>
       </t-layout>
     </t-layout>

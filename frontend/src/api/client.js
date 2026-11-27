@@ -17,6 +17,22 @@ export function setAppName(name) {
   }
 }
 
+// 公司名称（app.yaml app.company）：页脚版权信息展示，留空回退通用文案；
+// 与系统名称同策略：登录后拉取缓存，启动时刷新
+const DEFAULT_COMPANY = ''
+let appCompany = localStorage.getItem('dutymgr_app_company') || DEFAULT_COMPANY
+
+export function getAppCompany() {
+  return appCompany
+}
+
+export function setAppCompany(company) {
+  if (company && typeof company === 'string') {
+    appCompany = company
+    localStorage.setItem('dutymgr_app_company', company)
+  }
+}
+
 // 应用版本：从 /api/app-config 拉取（登录后端点才返回版本号），供页脚展示；
 // 不落 localStorage——重新部署后旧缓存会误导，刷新页面即随 layout 拉取更新
 let appVersion = ''
@@ -91,6 +107,7 @@ export const api = {
     try {
       const cfg = await request('GET', '/api/app-config')
       setAppName(cfg.name)
+      setAppCompany(cfg.company)
       setAppVersion(cfg.version)
     } catch {
       // 应用配置拉取失败不影响登录，沿用缺省名称
