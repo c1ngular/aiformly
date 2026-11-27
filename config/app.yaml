@@ -6,6 +6,11 @@
 # Server system provisioning (network, firewall, SSH,
 # systemd, hardening) lives in server.yaml.
 
+# 应用展示配置
+app:
+  # 系统名称：登录页 / 顶部 logo / 浏览器标题展示
+  name: "舆情值班登记管理系统"
+
 server:
   host: "0.0.0.0"
   port: 443

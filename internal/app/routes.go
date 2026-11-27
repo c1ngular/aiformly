@@ -27,6 +27,8 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/auth/me", authH.Me)
 	authed.HandleFunc("POST /api/auth/logout", authH.Logout)
+	// 应用展示配置（系统名称等，登录可读，无敏感信息）；sysH 声明见下方系统管理段
+	authed.HandleFunc("GET /api/app-config", api.NewSystem(cfg, handle).AppConfig)
 	authed.HandleFunc("PUT /api/me", authH.UpdateMe)
 	authed.HandleFunc("PUT /api/me/password", authH.ChangeMyPassword)
 

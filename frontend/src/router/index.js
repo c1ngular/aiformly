@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import api from '../api/client'
+import api, { getAppName } from '../api/client'
 
 const routes = [
   { path: '/', redirect: '/dashboard' },
@@ -33,7 +33,8 @@ router.beforeEach((to) => {
 })
 
 router.afterEach((to) => {
-  document.title = to.meta.title ? `${to.meta.title} - 舆情值班登记管理系统` : '舆情值班登记管理系统'
+  const name = getAppName()
+  document.title = to.meta.title ? `${to.meta.title} - ${name}` : name
 })
 
 export default router

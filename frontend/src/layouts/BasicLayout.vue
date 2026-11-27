@@ -15,7 +15,7 @@ import {
   MoonIcon,
   SunnyIcon,
 } from 'tdesign-icons-vue-next'
-import api from '../api/client'
+import api, { getAppName, setAppName } from '../api/client'
 import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
@@ -32,6 +32,8 @@ const currentUser = (() => {
   }
 })()
 const userName = ref(currentUser.display_name || currentUser.username || '未登录')
+// 系统名称：登录时缓存于 localStorage；启动时从服务端刷新（配置可改）
+const appTitle = ref(getAppName())
 // 角色三分：superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）
 const isSuperAdmin = computed(() => currentUser.role === 'superadmin')
 const isAdmin = computed(() => currentUser.role === 'superadmin' || currentUser.role === 'admin')
@@ -63,6 +65,13 @@ function onToggleTheme(value) {
 // 启动时从服务端刷新用户信息（兼容旧版本 localStorage 缓存缺少 role 字段的情况）
 onMounted(async () => {
   loadRegistryTypes()
+  try {
+    const cfg = await api.get('/api/app-config')
+    setAppName(cfg.name)
+    appTitle.value = cfg.name
+  } catch {
+    // 沿用缓存/缺省名称
+  }
   try {
     const me = await api.get('/api/auth/me')
     Object.assign(currentUser, me)
@@ -227,7 +236,7 @@ async function changePassword() {
       >
         <template #logo>
           <div class="logo" @click="router.push('/dashboard')">
-            <span class="logo-title">舆情值班登记管理系统</span>
+            <span class="logo-title">{{ appTitle }}</span>
           </div>
         </template>
         <template #operations>

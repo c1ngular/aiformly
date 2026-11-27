@@ -1,11 +1,28 @@
 <script setup>
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { UserIcon, LockOnIcon } from 'tdesign-icons-vue-next'
-import api from '../api/client'
+import api, { getAppName, setAppName } from '../api/client'
 
 const router = useRouter()
+
+// 系统名称：优先缓存；挂载时尝试刷新（首次部署/改名后即时生效）
+const appTitle = ref(getAppName())
+onMounted(async () => {
+  try {
+    const res = await fetch('/api/app-config', { credentials: 'same-origin' })
+    if (res.ok) {
+      const cfg = await res.json()
+      if (cfg.name) {
+        setAppName(cfg.name)
+        appTitle.value = cfg.name
+      }
+    }
+  } catch {
+    // 未登录环境下 401 也无妨，沿用缓存/缺省名称
+  }
+})
 
 const formData = reactive({
   username: '',
@@ -38,7 +55,7 @@ async function onSubmit({ validateResult }) {
 <template>
   <div class="login-page">
     <t-card class="login-card" hover-shadow>
-      <h2 class="login-title">舆情值班登记管理系统</h2>
+      <h2 class="login-title">{{ appTitle }}</h2>
       <p class="login-subtitle">请登录后继续使用</p>
       <t-form
         ref="formRef"

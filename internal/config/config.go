@@ -10,6 +10,7 @@ import (
 )
 
 type Config struct {
+	App           AppConfig           `yaml:"app"`
 	Server        ServerConfig        `yaml:"server"`
 	TLS           TLSConfig           `yaml:"tls"`
 	HTTPRedirect  HTTPRedirectConfig  `yaml:"http_redirect"`
@@ -20,6 +21,23 @@ type Config struct {
 	Logging       LoggingConfig       `yaml:"logging"`
 	Backup        BackupConfig        `yaml:"backup"`
 	Limits        LimitsConfig        `yaml:"limits"`
+}
+
+// AppConfig 应用级展示配置（系统名称等）。
+type AppConfig struct {
+	// Name 系统名称：登录页/logo/浏览器标题展示；缺省「舆情值班登记管理系统」。
+	Name string `yaml:"name"`
+}
+
+// AppDefaultName 系统名称缺省值（app.yaml 未配置 app.name 时生效）。
+const AppDefaultName = "舆情值班登记管理系统"
+
+// AppName 返回系统名称（空值回退缺省）。
+func (c *Config) AppName() string {
+	if c.App.Name == "" {
+		return AppDefaultName
+	}
+	return c.App.Name
 }
 
 type ServerConfig struct {

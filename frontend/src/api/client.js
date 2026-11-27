@@ -1,6 +1,22 @@
 // API 客户端：统一封装 fetch 请求、CSRF 头与用户会话标记
 const USER_KEY = 'dutymgr_user'
 
+// 系统名称（app.yaml app.name）：登录后从 /api/app-config 拉取并缓存，
+// 未拉取到时回退缺省值；setAppName 供拉取后同步更新
+const DEFAULT_NAME = '舆情值班登记管理系统'
+let appName = localStorage.getItem('dutymgr_app_name') || DEFAULT_NAME
+
+export function getAppName() {
+  return appName
+}
+
+export function setAppName(name) {
+  if (name && typeof name === 'string') {
+    appName = name
+    localStorage.setItem('dutymgr_app_name', name)
+  }
+}
+
 // 从 cookie 中读取指定名称的值（登录后服务端下发 dutymgr_session_csrf）
 // 供组件内的原生 fetch（如文件下载）自行携带 CSRF 头
 export function getCookie(name) {
@@ -54,14 +70,20 @@ export const api = {
     return data
   },
 
-  // 登录：成功后将用户信息写入 localStorage 作为会话标记
+  // 登录：成功后将用户信息写入 localStorage 作为会话标记，并拉取应用配置
   async login(username, password) {
     const user = await request('POST', '/api/auth/login', { username, password })
     localStorage.setItem(USER_KEY, JSON.stringify(user))
+    try {
+      const cfg = await request('GET', '/api/app-config')
+      setAppName(cfg.name)
+    } catch {
+      // 应用配置拉取失败不影响登录，沿用缺省名称
+    }
     return user
   },
 
-  // 登出：调用后端接口并清除本地用户标记
+  // 登出：调用后端接口并清除本地用户标记（应用名称缓存保留，下次登录刷新）
   async logout() {
     await request('POST', '/api/auth/logout')
     localStorage.removeItem(USER_KEY)
