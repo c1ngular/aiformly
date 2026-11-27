@@ -135,8 +135,8 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(body.Password) < 6 {
-		Error(w, http.StatusBadRequest, "密码长度至少 6 位")
+	if err := checkPasswordMinLen(body.Password, h.cfg.Security.Password.MinLength); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	hash, err := auth.HashPassword(body.Password, h.cfg.Security.PasswordHash)
@@ -279,8 +279,8 @@ func (h *Users) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(body.NewPassword) < 6 {
-		Error(w, http.StatusBadRequest, "密码长度至少 6 位")
+	if err := checkPasswordMinLen(body.NewPassword, h.cfg.Security.Password.MinLength); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	hash, err := auth.HashPassword(body.NewPassword, h.cfg.Security.PasswordHash)

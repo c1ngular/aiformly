@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
 )
@@ -64,4 +65,14 @@ func strconvFormatInt(n int64) string {
 // isUniqueViolation 判断是否 UNIQUE 约束冲突。
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// checkPasswordMinLen 校验密码达到生效的最小长度（按字符数，非字节）。
+// minLen 来自 security.password.min_length（config 加载时已补缺省），
+// 供本人改密与管理员建号/重置密码统一使用。
+func checkPasswordMinLen(password string, minLen int) error {
+	if utf8.RuneCountInString(password) < minLen {
+		return fmt.Errorf("密码长度至少 %d 位", minLen)
+	}
+	return nil
 }

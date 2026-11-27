@@ -195,6 +195,14 @@ func (c *Config) validate() error {
 	if c.Security.Session.CookieName == "" {
 		c.Security.Session.CookieName = "dutymgr_session"
 	}
+	if c.Security.Password.MinLength <= 0 {
+		// 未配置时按 NIST SP 800-63B 建议取 8；app.yaml 显式配置优先
+		c.Security.Password.MinLength = 8
+	}
+	// 开启登录限流但未配窗口时补缺省 1m
+	if c.Security.Login.RateLimit > 0 && c.Security.Login.RateLimitWindow <= 0 {
+		c.Security.Login.RateLimitWindow = time.Minute
+	}
 	if c.Security.Upload.Dir == "" {
 		c.Security.Upload.Dir = "data/uploads"
 	}

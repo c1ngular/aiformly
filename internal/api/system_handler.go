@@ -13,10 +13,11 @@ import (
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/auth"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/db"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/settings"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
 )
 
-// System 系统管理接口（管理员专用）：会话、备份、运行配置。
+// System 系统管理接口（超级管理员专用）：会话、备份、运行配置。
 type System struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -223,8 +224,9 @@ func (h *System) Config(w http.ResponseWriter, r *http.Request) {
 		schemaVersion = v
 	}
 	JSON(w, http.StatusOK, map[string]any{
-		"version": version.Current(),
-		"company": cfg.AppCompany(),
+		"version":            version.Current(),
+		"company":            cfg.AppCompany(),
+		"entries_visibility": settings.EntriesVisibility(h.handle),
 		"session": map[string]any{
 			"sliding_timeout":  dur(cfg.Security.Session.Timeout),
 			"absolute_timeout": dur(cfg.Security.Session.AbsoluteTimeout),

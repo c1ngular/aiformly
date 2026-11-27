@@ -17,8 +17,9 @@ import (
 )
 
 // Entries 登记记录接口：动态字段的增删改查 + 按字段筛选。
-// 权限模型：登录即可查看全部记录与新建；编辑/删除仅限本人创建的记录
-// 或管理员。
+// 权限模型：编辑/删除仅限本人创建的记录或管理员（不受可见性开关影响）；
+// 查看范围（List/Get/最近动态/导出）由运行时设置 entries_visibility 决定：
+// all（缺省）= 登录即可查看全部记录；own = 普通用户仅限本人记录。
 type Entries struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -63,9 +64,10 @@ func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any
 		args = append(args, to+" 23:59:59")
 	}
 	// 数据可见性：普通用户仅能看到本人创建的登记（强制按本人过滤，
-	// 忽略请求里的 created_by 参数）；管理员可按任意创建者筛选。
+	// 忽略请求里的 created_by 参数），范围由 entries_visibility 设置决定；
+	// 管理员可按任意创建者筛选。
 	u := currentUser(r)
-	if !h.canManageAll(u) {
+	if !canViewAllEntries(h.handle, u) {
 		where = append(where, "e.created_by = ?")
 		args = append(args, u.ID)
 	} else if createdBy := r.URL.Query().Get("created_by"); createdBy != "" {
@@ -161,10 +163,16 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Get GET /api/entries/{id}（登录即可查看全部记录）
+// Get GET /api/entries/{id}（查看范围由 entries_visibility 设置决定）
 func (h *Entries) Get(w http.ResponseWriter, r *http.Request) {
 	e, ok := h.entryByID(w, r)
 	if !ok {
+		return
+	}
+	// own 模式下普通用户只能查看本人创建的记录（与 List/导出同口径）
+	u := currentUser(r)
+	if !canViewAllEntries(h.handle, u) && e.CreatedBy != u.ID {
+		Error(w, http.StatusForbidden, "只能查看本人创建的登记记录")
 		return
 	}
 	valueMaps, err := h.loadValues([]int64{e.ID})
@@ -574,10 +582,11 @@ func (h *Entries) addFieldFilters(r *http.Request, typeID int64, where *[]string
 		if err != nil || !valid[fieldID] {
 			return false, fmt.Errorf("无效的筛选字段: %s", key)
 		}
+		// 多值按 token 匹配：LIKE 通配符转义，防筛选值中的 %/_ 改变匹配语义
 		*where = append(*where, `EXISTS (SELECT 1 FROM entry_values v
 			WHERE v.entry_id = e.id AND v.field_id = ?
-			  AND (v.value = ? OR (',' || v.value || ',') LIKE ('%,' || ? || ',%')))`)
-		*args = append(*args, fieldID, value[0], value[0])
+			  AND (v.value = ? OR (',' || v.value || ',') LIKE ('%,' || ? || ',%') ESCAPE '\'))`)
+		*args = append(*args, fieldID, value[0], likeEscape(value[0]))
 		found = true
 	}
 	return found, nil

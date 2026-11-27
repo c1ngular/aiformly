@@ -72,8 +72,8 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 目标记录 ID 集合（普通用户仅能导出本人记录，与登记数据权限对齐）
-	scopedOwn := !h.entries.canManageAll(currentUser(r))
+	// 目标记录 ID 集合（普通用户仅能导出可见范围内的记录，与查看权限同口径）
+	scopedOwn := !canViewAllEntries(h.entries.handle, currentUser(r))
 	var ids []int64
 	switch body.Mode {
 	case "selected":

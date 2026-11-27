@@ -424,20 +424,31 @@ func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 
 // Recent GET /api/stats/recent?limit=10&type_id= —— 最近登记动态（登录即可）。
 // summary 取该类型排序最前的文本类字段值（截断 40 字）。
+// own 可见性模式下普通用户仅见本人记录；汇总类统计（summary/trend 等）
+// 保持全局口径，不泄漏记录内容。
 func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 	limit := queryInt(r, "limit", 10)
 	if limit < 1 || limit > 50 {
 		limit = 10
 	}
 	tw, ta := typeFilter(r)
+	where := "rt.enabled = 1"
+	if tw != "" {
+		where += " " + tw
+	}
+	args := append([]any{}, ta...)
+	if !canViewAllEntries(h.handle, currentUser(r)) {
+		where += " AND e.created_by = ?"
+		args = append(args, currentUser(r).ID)
+	}
 	rows, err := h.handle.Query(`
 		SELECT e.id, e.created_at, e.created_by, cu.display_name, rt.id, rt.name
 		FROM entries e
 		JOIN users cu ON cu.id = e.created_by
 		JOIN registry_types rt ON rt.id = e.registry_type_id
-		WHERE rt.enabled = 1 `+tw+`
+		WHERE `+where+`
 		ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
-		append(append([]any{}, ta...), limit)...)
+		append(args, limit)...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "查询最近登记失败")
 		return

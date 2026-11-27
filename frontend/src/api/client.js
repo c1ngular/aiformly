@@ -54,6 +54,16 @@ export function getCookie(name) {
   return match ? decodeURIComponent(match[1]) : ''
 }
 
+// 401 统一处理：会话过期/失效时清除本地登录标记并跳转登录页，
+// 避免用户面对一串报错却不知需重新登录（登录页自身触发的 401 除外）。
+// 携带 redirect 参数，登录后由 Login 页按需处理（当前简单跳概览即可）。
+function handleUnauthorized() {
+  localStorage.removeItem(USER_KEY)
+  if (window.location.pathname !== '/login') {
+    window.location.assign('/login')
+  }
+}
+
 // 核心请求方法：所有错误响应统一抛出中文消息 Error
 async function request(method, path, body) {
   const headers = {}
@@ -74,6 +84,9 @@ async function request(method, path, body) {
 
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
+    if (res.status === 401) {
+      handleUnauthorized()
+    }
     throw new Error(data.error || '请求失败')
   }
   return data
@@ -95,6 +108,9 @@ export const api = {
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
+      if (res.status === 401) {
+        handleUnauthorized()
+      }
       throw new Error(data.error || '上传失败')
     }
     return data

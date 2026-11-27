@@ -46,6 +46,7 @@ database:
 
 security:
   password:
+    # 密码最小长度（字符数）：本人改密 / 管理员建号 / 重置密码统一生效
     min_length: 12
 
   password_hash:
@@ -59,6 +60,9 @@ security:
   login:
     max_attempts: 5
     lock_duration: 15m
+    # 登录失败限流（与账号锁定互补）：按客户端 IP 统计失败次数，
+    # 同一 IP 在窗口内失败达到 rate_limit 次后拒绝登录（进程内计数，重启清零）；
+    # 设为 0 关闭限流。仅统计失败尝试，不影响正常登录。
     rate_limit: 5
     rate_limit_window: 1m
 

@@ -1,6 +1,6 @@
 # DutyMgr 权限设计（角色三分）
 
-> 状态：设计定稿（2026-11-26，迁移 0007）。
+> 状态：设计定稿（2026-11-26，迁移 0007）；2026-11-27 增补登记数据可见性运行时开关（迁移 0009）。
 > 关联：entry_design.md（登记数据）、option_design.md（选项集合）、system-management-design.md（系统管理）。
 
 ## 1. 角色定义
@@ -23,13 +23,13 @@
 
 | 操作 | 超级管理员 | 管理员 | 普通用户 |
 |---|:-:|:-:|:-:|
-| 查看登记列表/详情 | 全部 | 全部 | 全部（他人只读） |
+| 查看登记列表/详情 | 全部 | 全部 | 由「数据可见性」设置决定：`all`（缺省）= 全部；`own` = 仅本人创建 |
 | 新增登记 / 上传附件 | ✓ | ✓ | ✓ |
-| 编辑登记 | 全部 | 全部 | 仅本人创建 |
-| 删除登记 | 全部 | 全部 | 仅本人创建 |
+| 编辑登记 | 全部 | 全部 | 仅本人创建（不受可见性设置影响） |
+| 删除登记 | 全部 | 全部 | 仅本人创建（不受可见性设置影响） |
 | 批量删除 | 全部 | 全部 | 仅本人勾选的（整批校验，混入他人记录 → 403） |
-| 导出 Excel（selected/filtered） | 全部 | 全部 | 仅本人记录（filtered 按创建者过滤，selected 剔除他人） |
-| 筛选/搜索 | ✓ | ✓ | ✓ |
+| 导出 Excel（selected/filtered） | 全部 | 全部 | 与查看范围同口径（own 模式下 selected 剔除他人、filtered 按创建者过滤） |
+| 筛选/搜索 | ✓ | ✓ | ✓（own 模式下仅命中本人记录） |
 
 ### 2.2 配置与系统
 
@@ -56,6 +56,19 @@
 | 表单管理 | ✓ | ✗ | ✗ |
 | 系统管理 | ✓ | ✗ | ✗ |
 
+### 2.4 登记数据可见性（运行时设置）
+
+- 设置键 `entries_visibility`（`settings` 表，迁移 0009）：`all`（缺省）/ `own`。
+- 仅超级管理员可改：`GET/PUT /api/settings`（系统管理 →「数据可见性」页签），
+  保存即时生效（无需重启），写入审计（`settings:update`）。
+- **统一口径**：List、按 ID 查看详情、最近动态（`/api/stats/recent`）、
+  Excel 导出（selected/filtered）全部以 `canViewAllEntries` 为准——
+  「能看多少就能导多少」，own 模式下普通用户访问他人记录详情 → 403。
+- **不受影响的口径**：编辑/删除仍按属主校验（本人或管理员）；
+  汇总类统计（summary/trend/distribution）保持全局聚合，不泄漏记录内容；
+  own 模式下仅「最近动态」列表过滤为本人记录。
+- 缺省 `all` 与历史行为一致（升级无感知）；键缺失/值非法/读取失败均回退 `all`。
+
 ## 3. 硬边界规则
 
 1. **最后一个超级管理员不可降级/停用/删除**（Update/Delete 时统计 active 超管数量，≤1 → 409）。
@@ -65,8 +78,11 @@
 4. **配置类接口服务端强制**：`RequireSuperAdmin`（类型 CRUD、系统管理、审计）、
    `RequireAdmin`（用户管理、字段/选项写、用户排行）。
 5. **数据属主服务端强制**：entries PUT/DELETE 逐条校验 owner 或管理员；
-   batch-delete 整批属主校验；export filtered SQL 注入 `created_by = ?` 条件。
+   batch-delete 整批属主校验；export 按 `canViewAllEntries` 注入 owner 条件
+   （own 模式下 filtered SQL 注入 `created_by = ?`、selected 剔除他人记录）。
 6. 角色变更/用户增删/密码重置全部写审计日志（`user:create/update/delete/reset_password`）。
+7. **可见性切换全部读路径一致**：List/Get/Recent/导出统一走 `canViewAllEntries`
+   （`internal/api/settings_handler.go`），新增读取端点必须接入同一判定，防止口径漂移。
 
 ## 4. 实现映射
 
@@ -77,6 +93,8 @@
 | 路由挂载 | `internal/app/routes.go`（`adminOnly`/`superAdminOnly`） |
 | 用户层级校验 | `internal/api/users_handler.go`（`validRole`、`actorManagesTarget`、最后超管保护） |
 | 数据属主校验 | `internal/api/entries_handler.go`（`canManageAll`/`entryOr403`）、`export_handler.go`（`filterIDsOwned`、`idsByFilter` owner 条件） |
+| 数据可见性设置 | `internal/settings/settings.go`（存取/回退）、`internal/api/settings_handler.go`（`canViewAllEntries`、GET/PUT `/api/settings`） |
+| 可见性接入点 | `entries_handler.go`（List/Get）、`export_handler.go`（`scopedOwn`）、`stats_handler.go`（Recent）、前端 `VisibilityTab.vue` |
 | 内置账号引导 | `internal/bootstrap/bootstrap.go`（无管理员时创建 superadmin 内置账号） |
 | 前端菜单分段 | `frontend/src/layouts/BasicLayout.vue`（`adminMenus`/`superMenus`/类型动态菜单） |
 | 前端角色适配 | `UserManagement.vue`（角色下拉按角色限制）、`RegistryManagement.vue`（`canManageAll`）、`Dashboard.vue`（用户排行） |

@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -18,10 +19,17 @@ const timeFormat = "2006-01-02T15:04:05Z07:00"
 type Auth struct {
 	cfg    *config.Config
 	handle *sql.DB
+	// loginLimiter 登录失败限流（按 IP，security.login.rate_limit 配置；
+	// 未配置或 <=0 时为关闭状态）。与账号锁定互补，见 auth.LoginRateLimiter。
+	loginLimiter *auth.LoginRateLimiter
 }
 
 func NewAuth(cfg *config.Config, handle *sql.DB) *Auth {
-	return &Auth{cfg: cfg, handle: handle}
+	return &Auth{
+		cfg:          cfg,
+		handle:       handle,
+		loginLimiter: auth.NewLoginRateLimiter(cfg.Security.Login.RateLimit, cfg.Security.Login.RateLimitWindow),
+	}
 }
 
 // Login POST /api/auth/login
@@ -63,6 +71,12 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sec := a.cfg.Security
+	ip := clientIP(r)
+	// IP 限流前置检查：已达失败上限时不再校验密码（减少无效开销与探测面）
+	if a.loginLimiter.Blocked(ip) {
+		Error(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
+		return
+	}
 	if status != "active" {
 		Error(w, http.StatusForbidden, "账号已停用")
 		return
@@ -76,6 +90,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 
 	ok, err := auth.VerifyPassword(body.Password, hash)
 	if err != nil || !ok {
+		a.loginLimiter.Record(ip)
 		newAttempts := attempts + 1
 		var locked any
 		if newAttempts >= sec.Login.MaxAttempts {
@@ -224,8 +239,8 @@ func (a *Auth) ChangeMyPassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(body.NewPassword) < 6 {
-		Error(w, http.StatusBadRequest, "新密码长度至少 6 位")
+	if err := checkPasswordMinLen(body.NewPassword, a.cfg.Security.Password.MinLength); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var hash string
@@ -322,6 +337,11 @@ func parseSameSite(s string) http.SameSite {
 	}
 }
 
+// clientIP 取客户端 IP（去端口：RemoteAddr 对 TCP 恒为 host:port，
+// 审计与限流均按纯 IP 记录）。
 func clientIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		return host
+	}
 	return r.RemoteAddr
 }

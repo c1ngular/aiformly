@@ -7,6 +7,7 @@ import AuditLogsTab from './system/AuditLogsTab.vue'
 import SessionsTab from './system/SessionsTab.vue'
 import BackupsTab from './system/BackupsTab.vue'
 import ConfigTab from './system/ConfigTab.vue'
+import VisibilityTab from './system/VisibilityTab.vue'
 
 const activeTab = ref('audit')
 </script>
@@ -25,6 +26,9 @@ const activeTab = ref('audit')
       </t-tab-panel>
       <t-tab-panel value="config" label="运行配置">
         <ConfigTab />
+      </t-tab-panel>
+      <t-tab-panel value="visibility" label="数据可见性">
+        <VisibilityTab />
       </t-tab-panel>
       <t-tab-panel value="stats" label="状态">
         <!-- v-if 条件渲染：离开页签即卸载，30s 轮询只在页签可见时进行 -->

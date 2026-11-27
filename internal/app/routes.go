@@ -117,6 +117,11 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("POST /api/backups/{name}/restore", superAdminOnly(cfg, sysH.RestoreBackup))
 	authed.Handle("GET /api/system/config", superAdminOnly(cfg, sysH.Config))
 
+	// 运行时设置（仅超级管理员）：在线可调的行为开关（登记数据可见性等）
+	setH := api.NewSettings(cfg, handle)
+	authed.Handle("GET /api/settings", superAdminOnly(cfg, setH.Get))
+	authed.Handle("PUT /api/settings", superAdminOnly(cfg, setH.Update))
+
 	// 状态查看（应用 + 系统两级快照）与维护动作（superadmin）
 	statusH := api.NewStatus(cfg, handle, metrics)
 	authed.Handle("GET /api/system/stats", superAdminOnly(cfg, statusH.Stats))
