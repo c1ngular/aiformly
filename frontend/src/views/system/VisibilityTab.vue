@@ -1,6 +1,6 @@
 <script setup>
-// 数据可见性：运行时设置（超级管理员在线调整，无需重启）
-// all = 登录用户可查看全部登记记录；own = 普通用户仅限本人记录。
+// 运行配置（在线可调）：运行时设置，超级管理员在线调整，无需重启。
+// 当前仅含登记数据可见性：all = 登录用户可查看全部登记记录；own = 普通用户仅限本人记录。
 // 仅影响查看/导出范围；编辑/删除始终仅限本人或管理员。
 import { onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'

@@ -1,8 +1,13 @@
 <script setup>
-// 运行配置：只读展示脱敏后的当前运行参数（修改需改 app.yaml 并重启）
+// 运行配置快照：只读展示脱敏后的当前运行参数（修改需改 app.yaml 并重启）。
+// collapsed prop：在「系统状态」页签中与状态快照合并展示时默认折叠，独立使用时默认全展开。
 import { onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api from '../../api/client'
+
+defineProps({
+  collapsed: { type: Boolean, default: false },
+})
 
 const loading = ref(false)
 const config = ref(null)
@@ -109,7 +114,7 @@ onMounted(load)
       以下为当前运行配置（只读，敏感项已脱敏）。如需修改请编辑 config/app.yaml 后重启服务。
     </t-alert>
 
-    <t-collapse v-if="config" :default-value="groups.map((_, i) => String(i))">
+    <t-collapse v-if="config" :default-value="collapsed ? [] : groups.map((_, i) => String(i))">
       <t-collapse-panel v-for="(g, i) in groups" :key="i" :value="String(i)" :header="g.title">
         <t-descriptions :column="2" size="small" bordered>
           <t-descriptions-item v-for="item in g.items(config)" :key="item.label" :label="item.label">
