@@ -14,6 +14,10 @@ const groups = [
     items: (c) => [
       { label: '应用版本', value: c.version || '-' },
       { label: '公司名称', value: c.company || '-' },
+      {
+        label: '界面主题',
+        value: c.theme || '内置默认',
+      },
       { label: '数据库结构', value: c.database.schema_version || '-' },
       {
         label: '登记数据可见性',
