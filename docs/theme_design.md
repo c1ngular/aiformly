@@ -30,6 +30,10 @@ GET /theme.css（公开端点，ETag 校验缓存）
 | 品牌预设（brand 色系） | 部署方（app.yaml） | 重启生效，全站统一 | `themes/*.css` |
 | 深色/浅色模式 | 最终用户（顶栏开关） | 即时切换 | localStorage |
 
+**生效语义**：「运行时」指免构建——换主题不改配置则零重启；主题文件内容每次请求实时读取
+（配合 ETag 再验证），**直接替换 `themes/<name>.css` 文件内容刷新页面即生效**；
+切换主题名（`app.theme` 值）属部署期配置变更，需重启进程（秒级，与 `app.name` 同模式）。
+
 ## 2. TDesign Token 定制标准
 
 TDesign 通用 Design Token 全部以 CSS Variables 声明（官方推荐的自定义方式，
