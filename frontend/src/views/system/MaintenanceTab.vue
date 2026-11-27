@@ -1,0 +1,262 @@
+<script setup>
+// 维护页签：应用数据层维护动作（superadmin）。
+// 统一规则：参数服务端钳制；破坏性动作确认弹窗；随结果写审计。
+import { reactive, ref } from 'vue'
+import { MessagePlugin, DialogPlugin } from 'tdesign-vue-next'
+import api from '../../api/client'
+
+// 各动作状态：loading + 最近一次结果
+const results = reactive({
+  check: null,
+  checkpoint: null,
+  purgeOrphans: null,
+  purgeAudit: null,
+  vacuum: null,
+})
+const busy = ref('')
+
+// 表单参数
+const orphanHours = ref(24)
+const auditDays = ref(365)
+
+function fmtBytes(n) {
+  if (n == null || n < 0) return '—'
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = n
+  let i = 0
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`
+}
+
+async function run(name, fn) {
+  if (busy.value) return
+  busy.value = name
+  try {
+    results[name] = await fn()
+    MessagePlugin.success('执行完成')
+  } catch (e) {
+    results[name] = { error: e.message }
+    MessagePlugin.error(e.message)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function dbCheck() {
+  await run('check', () => api.get('/api/maintenance/db/check'))
+}
+async function walCheckpoint() {
+  await run('checkpoint', () => api.post('/api/maintenance/db/wal-checkpoint'))
+}
+async function purgeOrphans() {
+  await run('purgeOrphans', () =>
+    api.post('/api/maintenance/uploads/purge-orphans', {
+      older_than_hours: Number(orphanHours.value) || 24,
+    }),
+  )
+}
+async function purgeAudit() {
+  await run('purgeAudit', () =>
+    api.post('/api/maintenance/audit-logs/purge', {
+      older_than_days: Number(auditDays.value) || 365,
+    }),
+  )
+}
+async function vacuum() {
+  await run('vacuum', () => api.post('/api/maintenance/db/vacuum'))
+}
+
+// 破坏性动作确认弹窗
+const confirm = ref(null)
+function askConfirm(action) {
+  const texts = {
+    purgeOrphans: {
+      header: '确认清扫孤儿上传？',
+      body: `将删除 ${Number(orphanHours.value) || 24} 小时前上传、且未被任何登记引用的文件（行 + 磁盘文件）。此操作不可恢复。`,
+    },
+    purgeAudit: {
+      header: '确认清理审计日志？',
+      body: `将永久删除 ${Number(auditDays.value) || 365} 天前的审计日志。清理动作本身会记录在审计中。`,
+    },
+    vacuum: {
+      header: '确认执行 VACUUM？',
+      body: '将重整数据库文件并回收空间，执行期间短暂锁库（并发写入会失败）。建议低峰期执行。',
+    },
+  }
+  const t = texts[action]
+  if (!t) return
+  confirm.value = DialogPlugin.confirm({
+    header: t.header,
+    body: t.body,
+    confirmBtn: { content: '确认执行', theme: 'danger' },
+    cancelBtn: '取消',
+    onConfirm: ({ close }) => {
+      close()
+      if (action === 'purgeOrphans') purgeOrphans()
+      else if (action === 'purgeAudit') purgeAudit()
+      else if (action === 'vacuum') vacuum()
+    },
+  })
+}
+</script>
+
+<template>
+  <div class="maint-body">
+    <t-alert theme="info" :close="false">
+      应用数据层维护动作（每次执行均记录审计）。主机层维护（磁盘加密、日志上限、服务重启）请在服务器上操作。
+    </t-alert>
+
+    <div class="grid">
+      <t-card class="card" hover-shadow :bordered="true">
+        <template #header>数据库完整性检查</template>
+        <p class="desc">只读诊断：integrity_check + 外键一致性 + 库/WAL 大小 + 可回收空间。随时可安全执行。</p>
+        <t-button :loading="busy === 'check'" @click="dbCheck">执行检查</t-button>
+        <div v-if="results.check" class="result">
+          <template v-if="results.check.error">
+            <t-tag theme="danger" variant="light">失败：{{ results.check.error }}</t-tag>
+          </template>
+          <template v-else>
+            <t-tag :theme="results.check.healthy ? 'success' : 'danger'" variant="light">
+              {{ results.check.healthy ? '数据库健康' : '发现异常' }}
+            </t-tag>
+            <div class="rows">
+              <div>库大小：{{ fmtBytes(results.check.db_size) }} · WAL：{{ fmtBytes(results.check.wal_size) }}</div>
+              <div>可回收空间：{{ fmtBytes(results.check.reclaimable_bytes) }}（可执行 VACUUM 回收）</div>
+              <div>外键违规：{{ results.check.fk_violations }}</div>
+              <div v-for="issue in results.check.fk_issues_sample" :key="issue" class="issue">{{ issue }}</div>
+            </div>
+          </template>
+        </div>
+      </t-card>
+
+      <t-card class="card" hover-shadow :bordered="true">
+        <template #header>WAL Checkpoint</template>
+        <p class="desc">截断 WAL 文件，防止 -wal 持续膨胀。安全、可随时执行。</p>
+        <t-button :loading="busy === 'checkpoint'" @click="walCheckpoint">执行 Checkpoint</t-button>
+        <div v-if="results.checkpoint" class="result">
+          <template v-if="results.checkpoint.error">
+            <t-tag theme="danger" variant="light">失败：{{ results.checkpoint.error }}</t-tag>
+          </template>
+          <template v-else>
+            <div class="rows">
+              <div>WAL：{{ fmtBytes(results.checkpoint.wal_size_before) }} → {{ fmtBytes(results.checkpoint.wal_size_after) }}</div>
+              <div v-if="results.checkpoint.busy">有未合并的并发读写（busy=1），稍后可重试</div>
+            </div>
+          </template>
+        </div>
+      </t-card>
+
+      <t-card class="card" hover-shadow :bordered="true">
+        <template #header>孤儿上传清扫</template>
+        <p class="desc">
+          删除上传后从未随登记保存的草稿文件（行 + 磁盘文件）。仅处理指定小时数之前的记录，保护进行中的表单。
+        </p>
+        <div class="param">
+          清理
+          <t-input-number v-model="orphanHours" :min="1" :max="8760" theme="column" style="width: 110px" />
+          小时前的孤儿
+        </div>
+        <t-button :loading="busy === 'purgeOrphans'" theme="warning" @click="askConfirm('purgeOrphans')">
+          清扫孤儿
+        </t-button>
+        <div v-if="results.purgeOrphans" class="result">
+          <template v-if="results.purgeOrphans.error">
+            <t-tag theme="danger" variant="light">失败：{{ results.purgeOrphans.error }}</t-tag>
+          </template>
+          <template v-else>
+            <div class="rows">清理 {{ results.purgeOrphans.purged }} 个文件，回收 {{ fmtBytes(results.purgeOrphans.reclaimed_bytes) }}</div>
+          </template>
+        </div>
+      </t-card>
+
+      <t-card class="card" hover-shadow :bordered="true">
+        <template #header>审计日志清理</template>
+        <p class="desc">审计日志是唯一无限增长的表。按龄清理历史记录；清理动作本身会写入审计。</p>
+        <div class="param">
+          清理
+          <t-input-number v-model="auditDays" :min="30" :max="36500" theme="column" style="width: 130px" />
+          天前的记录
+        </div>
+        <t-button :loading="busy === 'purgeAudit'" theme="danger" variant="outline" @click="askConfirm('purgeAudit')">
+          清理审计日志
+        </t-button>
+        <div v-if="results.purgeAudit" class="result">
+          <template v-if="results.purgeAudit.error">
+            <t-tag theme="danger" variant="light">失败：{{ results.purgeAudit.error }}</t-tag>
+          </template>
+          <template v-else>
+            <div class="rows">清理 {{ results.purgeAudit.purged }} 条审计记录</div>
+          </template>
+        </div>
+      </t-card>
+
+      <t-card class="card" hover-shadow :bordered="true">
+        <template #header>VACUUM 空间回收</template>
+        <p class="desc">重整数据库文件、回收删除产生的空洞。执行期间短暂锁库，建议低峰执行。</p>
+        <t-button :loading="busy === 'vacuum'" theme="danger" variant="outline" @click="askConfirm('vacuum')">
+          执行 VACUUM
+        </t-button>
+        <div v-if="results.vacuum" class="result">
+          <template v-if="results.vacuum.error">
+            <t-tag theme="danger" variant="light">失败：{{ results.vacuum.error }}</t-tag>
+          </template>
+          <template v-else>
+            <div class="rows">
+              库文件：{{ fmtBytes(results.vacuum.size_before) }} → {{ fmtBytes(results.vacuum.size_after) }}
+              （回收 {{ fmtBytes(Math.max(0, results.vacuum.size_before - results.vacuum.size_after)) }}）
+            </div>
+          </template>
+        </div>
+      </t-card>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.maint-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+@media (max-width: 900px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}
+.desc {
+  margin: 0 0 12px;
+  font-size: var(--td-font-size-body-small);
+  color: var(--td-text-color-secondary);
+  min-height: 40px;
+}
+.param {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: var(--td-font-size-body-small);
+}
+.result {
+  margin-top: 12px;
+  font-size: var(--td-font-size-body-small);
+}
+.rows {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--td-text-color-secondary);
+}
+.issue {
+  font-family: var(--td-font-family-monospace, monospace);
+}
+</style>

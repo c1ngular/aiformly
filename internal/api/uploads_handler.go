@@ -370,9 +370,10 @@ func entryUploadIDs(db *sql.DB, entryIDs []int64) (map[int64]bool, error) {
 // purgeUploads 清理不再被任何登记引用的上传：候选集中仍被引用的 id 剔除，
 // 其余删行并尽力删除磁盘文件。引用扫描或删行失败时整体跳过。
 // 调用前应先完成 entries/entry_values 的删除或更新。
-func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) {
+// 返回实际清理的行数与回收的磁盘字节（跳过时为 0）。
+func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) (purged int, reclaimed int64) {
 	if len(candidates) == 0 || dir == "" {
-		return
+		return 0, 0
 	}
 	// 扫描全库上传类字段值，仍被引用的 id 从候选集剔除
 	typeFilter, typeArgs := uploadTypeFilter()
@@ -381,7 +382,7 @@ func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) {
 		JOIN fields f ON f.id = v.field_id
 		WHERE `+typeFilter, typeArgs...)
 	if err != nil {
-		return
+		return 0, 0
 	}
 	keep := true
 	for rows.Next() {
@@ -399,7 +400,7 @@ func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) {
 	}
 	rows.Close()
 	if !keep || len(candidates) == 0 {
-		return
+		return 0, 0
 	}
 
 	ids := make([]any, 0, len(candidates))
@@ -410,35 +411,42 @@ func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) {
 	metaRows, err := db.Query(
 		`SELECT stored_name FROM uploads WHERE id IN (`+ph+`)`, ids...)
 	if err != nil {
-		return
+		return 0, 0
 	}
 	var stored []string
 	for metaRows.Next() {
 		var name string
 		if metaRows.Scan(&name) != nil {
 			metaRows.Close()
-			return
+			return 0, 0
 		}
 		stored = append(stored, name)
 	}
 	if err := metaRows.Err(); err != nil {
 		metaRows.Close()
-		return
+		return 0, 0
 	}
 	metaRows.Close()
 	if len(stored) == 0 {
-		return
+		return 0, 0
 	}
 	if _, err := db.Exec(`DELETE FROM uploads WHERE id IN (`+ph+`)`, ids...); err != nil {
-		return
+		return 0, 0
 	}
 	for _, name := range stored {
 		// stored_name 由服务端生成，仍防御性校验防路径穿越
 		if name == "" || filepath.Base(name) != name || strings.Contains(name, `\`) {
 			continue
 		}
-		_ = os.Remove(filepath.Join(dir, name))
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil {
+			reclaimed += st.Size()
+		}
+		if os.Remove(p) == nil {
+			purged++
+		}
 	}
+	return purged, reclaimed
 }
 
 // ---------- 内部辅助 ----------

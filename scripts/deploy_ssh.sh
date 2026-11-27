@@ -4,6 +4,9 @@
 # 连接: config/cert.yaml  deploy 段（host/port/user/ssh_key，用户为 dutyadmin）
 # 供给: config/server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
 #
+# 部署目标：systemd + RHEL 系 Linux（firewalld/SELinux 语义），amd64/arm64
+# —— 支持矩阵见 docs/deploy_design.md §1；其余发行版可手工部署（供给不承诺）。
+#
 # 子命令:
 #   system    系统供给（幂等 ensure，可重复执行）
 #   all       首次部署: system → certs → app

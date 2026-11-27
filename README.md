@@ -49,7 +49,7 @@
 | 登记管理 | 全部记录，可按创建者筛选 | 仅本人创建的记录（服务端强制，不可见不可改他人记录） |
 | 选项管理 / 类型 / 字段管理 | 增删改（有记录的类型删除受 409 保护） | — |
 | 用户管理 | 增删改、重置密码（手机号必填；删用户即失效其会话） | 修改自己密码/个人信息 |
-| 系统管理 | 审计日志、在线会话管理、备份/恢复、运行配置 | — |
+| 系统管理 | 状态（应用+系统两级快照）、维护动作（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置 | — |
 | 附件 | 上传/下载（按 id，登录即可下载） | 同左 |
 | 导出 | Excel 导出 + 批量删除（≤500，归属校验） | 仅本人记录 |
 
@@ -136,7 +136,8 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 ## 更多文档
 
 - [docs/versioning.md](docs/versioning.md) — 版本号体系（来源/注入点/展示面/发布流程）
-- [docs/deploy_design.md](docs/deploy_design.md) — 部署体系设计（Bundle 结构、SSH 流程、验证阶梯、已知问题）
+- [docs/maintenance_design.md](docs/maintenance_design.md) — 系统维护与状态设计（两级边界/维护动作/深度健康检查）
+- [docs/deploy_design.md](docs/deploy_design.md) — 部署体系设计（支持矩阵、Bundle 结构、SSH 流程、已知问题）
 - [docs/entry_design.md](docs/entry_design.md) — 登记模块设计
 - [docs/field_design.md](docs/field_design.md) — 字段类型系统设计
 - [docs/option_design.md](docs/option_design.md) — 选项集设计

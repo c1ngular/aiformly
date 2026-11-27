@@ -1,6 +1,10 @@
 # ==========================================
 # DutyMgr - Server System Configuration
 # ==========================================
+# 自动供给目标：systemd + RHEL 系发行版（firewalld/SELinux 语义），
+# 架构 amd64/arm64 —— 项目级支持矩阵见 docs/deploy_design.md §1。
+# 运行时二进制本身无发行版依赖（CGO=0 静态），其余 Linux 发行版
+# 可用 Bundle + 手工 systemd 单元部署。
 
 # 网络配置
 network:

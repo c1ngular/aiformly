@@ -1,6 +1,8 @@
 <script setup>
-// 系统管理：审计日志 / 在线会话 / 数据库备份 / 运行配置（管理员专用）
+// 系统管理：状态 / 维护 / 审计日志 / 在线会话 / 数据库备份 / 运行配置（管理员专用）
 import { ref } from 'vue'
+import StatsTab from './system/StatsTab.vue'
+import MaintenanceTab from './system/MaintenanceTab.vue'
 import AuditLogsTab from './system/AuditLogsTab.vue'
 import SessionsTab from './system/SessionsTab.vue'
 import BackupsTab from './system/BackupsTab.vue'
@@ -23,6 +25,12 @@ const activeTab = ref('audit')
       </t-tab-panel>
       <t-tab-panel value="config" label="运行配置">
         <ConfigTab />
+      </t-tab-panel>
+      <t-tab-panel value="stats" label="状态">
+        <StatsTab />
+      </t-tab-panel>
+      <t-tab-panel value="maintenance" label="维护">
+        <MaintenanceTab />
       </t-tab-panel>
     </t-tabs>
   </t-card>

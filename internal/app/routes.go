@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"time"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/frontend"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/api"
@@ -16,10 +17,13 @@ import (
 func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authH := api.NewAuth(cfg, handle)
 
+	// 流量计数器（状态页展示；进程生命周期内有效）
+	metrics := middleware.NewRequestMetrics(time.Now())
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		api.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
+	// 深度健康检查（公开无认证）：真实探测 DB，状态码 200/503 即语义
+	healthH := api.NewHealth(cfg, handle)
+	mux.HandleFunc("GET /api/health", healthH.Health)
 	// 登录是唯一公开端点（无会话）
 	mux.HandleFunc("POST /api/auth/login", authH.Login)
 
@@ -113,6 +117,16 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("POST /api/backups/{name}/restore", superAdminOnly(cfg, sysH.RestoreBackup))
 	authed.Handle("GET /api/system/config", superAdminOnly(cfg, sysH.Config))
 
+	// 状态查看（应用 + 系统两级快照）与维护动作（superadmin）
+	statusH := api.NewStatus(cfg, handle, metrics)
+	authed.Handle("GET /api/system/stats", superAdminOnly(cfg, statusH.Stats))
+	maintenanceH := api.NewMaintenance(cfg, handle)
+	authed.Handle("GET /api/maintenance/db/check", superAdminOnly(cfg, maintenanceH.DBCheck))
+	authed.Handle("POST /api/maintenance/db/wal-checkpoint", superAdminOnly(cfg, maintenanceH.WALCheckpoint))
+	authed.Handle("POST /api/maintenance/uploads/purge-orphans", superAdminOnly(cfg, maintenanceH.PurgeOrphanUploads))
+	authed.Handle("POST /api/maintenance/audit-logs/purge", superAdminOnly(cfg, maintenanceH.PurgeAuditLogs))
+	authed.Handle("POST /api/maintenance/db/vacuum", superAdminOnly(cfg, maintenanceH.Vacuum))
+
 	mux.Handle("/api/", middleware.Chain(authed,
 		middleware.Session(cfg, handle),
 		middleware.CSRF(cfg),
@@ -125,7 +139,7 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	}
 	mux.Handle("/", newSPAHandler(distFS))
 
-	return middleware.BodyLimit(cfg)(middleware.SecurityHeaders(cfg)(mux))
+	return middleware.BodyLimit(cfg)(middleware.SecurityHeaders(cfg)(middleware.Counters(metrics)(mux)))
 }
 
 // newSPAHandler 服务内嵌前端：命中文件直接返回；未命中回退 index.html（history 路由）。
