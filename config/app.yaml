@@ -17,7 +17,7 @@ app:
   # 界面主题预设：themes/ 目录下的 CSS 文件名（不含扩展名），
   # 如 tencent-blue / wechat-green / government-red（官方 15 个预设见 docs/theme_design.md）。
   # 留空使用内置默认；非法值或缺文件自动回退内置默认（fail-open）。修改后重启生效。
-  theme: ""
+  theme: "wechat-green"
 
   # 主题 CSS 目录覆盖（相对路径按进程工作目录解析）。
   # 缺省 themes/（systemd 单元已设 WorkingDirectory=<应用目录>/current），一般无需配置。
