@@ -70,6 +70,20 @@ func TestThemeServesConfiguredFile(t *testing.T) {
 	}
 }
 
+// TestThemeSelectorSpecificityBumped 级联修复：`:root` 必须升档为
+// `html:root:root`（0,2,1 > TDesign 内置默认的 0,2,0），否则 Vite 打包的
+// 组件库样式排在 /theme.css 之后，同优先级下默认蓝永远覆盖主题。
+func TestThemeSelectorSpecificityBumped(t *testing.T) {
+	rec := serveTheme(t, newThemeFixture(t, "green"), nil)
+	body := rec.Body.String()
+	if !strings.Contains(body, "html:root:root") {
+		t.Error("选择器应升档为 html:root:root")
+	}
+	if strings.Contains(body, "\n:root") || strings.HasPrefix(body, ":root") {
+		t.Errorf("不应残留未升档的 :root 选择器: %q", body)
+	}
+}
+
 // TestThemeNotModified ETag 命中时返回 304 无响应体。
 func TestThemeNotModified(t *testing.T) {
 	h := newThemeFixture(t, "green")

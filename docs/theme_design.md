@@ -56,6 +56,15 @@ TDesign 通用 Design Token 全部以 CSS Variables 声明（官方推荐的自�
 - 色相避开三个语义色：success `#2BA471`、warning `#E37318`、error `#D54941`（它们保持官方值不随主题变）
 - 白字 4.5:1 约束下，40°~70° 暖色区（金/橙）只能落成深棕调——这是可达域的结构性限制，非挑选问题
 
+**级联顺序陷阱（实测踩坑，2026-11-27）**：官方导出以 `:root` / `:root[theme-mode=...]`
+（0,1,0 / 0,2,0）声明 token，与 tdesign.min.css 内置默认值（`:root[theme-mode='light']`，
+0,2,0）**同优先级**，胜负取决于加载顺序——而 index.html 中 Vite 打包的组件库样式排在
+`/theme.css` 之后，同优先级下**默认蓝永远覆盖主题**。官方「import 该 CSS 文件」方案正是
+靠 bundle 内 import 顺序规避此问题；运行时 `<link>` 方案的解法是服务时把选择器升一档
+（`:root` → `html:root:root`，0,2,1 恒胜 0,2,0），无论加载顺序主题必胜。
+实现见 `internal/api/theme_handler.go` 的 `bumpSelectorSpecificity`（改写仅发生在服务时，
+文件保持生成器原样入库；ETag 基于改写后内容）。
+
 **前端颜色纪律**：主题敏感视觉（文字/背景/边框/图表/阴影）一律 `var(--td-*)`，
 禁止硬编码 hex；允许的例外仅为静态 logo 资源与 charts.js 的防御性回退值。
 （2026-11-27 审计：`src/` 下 `.vue`/`.css` 零硬编码，`charts.js` 主路径全部读 token。）
