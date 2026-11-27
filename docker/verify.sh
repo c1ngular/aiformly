@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 CA=docker/test-certs/ca/ca.crt
 BASE=https://localhost
 if [ ! -f "$CA" ]; then
-    echo "错误: 未找到 $CA，请先执行 task docker:certs" >&2
+    echo "错误: 未找到 ${CA}，请先执行 task docker:certs" >&2
     exit 1
 fi
 
