@@ -91,27 +91,18 @@ security:
       file: 50
 
 authorization:
+  # RBAC 中间件总开关（角色校验始终服务端强制，默认拒绝由实现保证）
   enabled: true
-  default_deny: true
-  enforce_server_side: true
 
 audit:
   enabled: true
   record_login: true
   record_logout: true
   record_failed_login: true
-  record_data_access: true
   record_data_changes: true
-  record_permission_changes: true
-  log_file: "/var/log/dutymgr/audit.log"
 
-logging:
-  level: "info"
-  file: "/var/log/dutymgr/app.log"
-  max_size_mb: 100
-  max_backups: 10
-  max_age_days: 90
-  compress: true
+# 日志走 stderr → systemd journal / docker logs（平台负责持久化与轮转），
+# 故无 logging 配置段。
 
 backup:
   enabled: true
@@ -121,6 +112,6 @@ backup:
   encryption_key_file: "/etc/dutymgr/keys/backup.key"
 
 limits:
-  max_concurrent_requests: 100
-  max_request_body_size: 20971520
-  max_connections_per_ip: 20
+  # 全局请求体硬上限（字节，含 multipart 开销）：登录/登记等所有接口统一封顶，
+  # 须不小于 security.upload.max_file_size + 64KiB（上传接口在此之下按类别收紧）
+  max_request_body_size: 268500992

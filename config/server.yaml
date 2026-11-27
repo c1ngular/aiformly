@@ -2,12 +2,6 @@
 # DutyMgr - Server System Configuration
 # ==========================================
 
-system:
-  os: "openEuler"
-  architecture: "auto"
-  hostname: "dutymgr-server"
-  timezone: "Asia/Shanghai"
-
 # 网络配置
 network:
   ports:
@@ -82,7 +76,6 @@ directories:
   application: "/opt/dutymgr"
   configuration: "/etc/dutymgr"
   data: "/var/lib/dutymgr"
-  logs: "/var/log/dutymgr"
   backups: "/var/backups/dutymgr"
   certificates: "/opt/dutymgr/certs"
   keys: "/etc/dutymgr/keys"
@@ -92,7 +85,6 @@ permissions:
   application: "0755"
   configuration: "0750"
   data: "0700"
-  logs: "0750"
   backups: "0700"
   certificates: "0750"
   private_key: "0600"
@@ -121,7 +113,6 @@ service:
 
     read_write_paths:
       - "/var/lib/dutymgr"
-      - "/var/log/dutymgr"
       - "/var/backups/dutymgr"
 
   capabilities:
@@ -138,13 +129,6 @@ hardening:
   disable_unused_services: false
   automatic_security_updates: false
   modify_ssh_config: true
-
-# 本机备份
-backup:
-  enabled: true
-  directory: "/var/backups/dutymgr"
-  retention_days: 30
-  local_only: true
 
 # 部署行为
 deployment:

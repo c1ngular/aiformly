@@ -234,7 +234,6 @@ func (h *System) Config(w http.ResponseWriter, r *http.Request) {
 			"enabled":            cfg.Audit.Enabled,
 			"record_data_change": cfg.Audit.RecordDataChanges,
 			"record_login":       cfg.Audit.RecordLogin,
-			"log_file":           cfg.Audit.LogFile,
 		},
 		"backup": map[string]any{
 			"enabled":        cfg.Backup.Enabled,
@@ -243,9 +242,8 @@ func (h *System) Config(w http.ResponseWriter, r *http.Request) {
 			"interval":       backupInterval,
 			"encrypt":        cfg.Backup.Encrypt,
 		},
-		"logging": map[string]any{
-			"level": cfg.Logging.Level,
-			"file":  cfg.Logging.File,
+		"limits": map[string]any{
+			"max_request_body_size": cfg.Limits.MaxRequestBodySize,
 		},
 		"security": map[string]any{
 			"password_hash_algorithm": cfg.Security.PasswordHash.Algorithm,

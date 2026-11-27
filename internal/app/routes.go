@@ -125,7 +125,7 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	}
 	mux.Handle("/", newSPAHandler(distFS))
 
-	return middleware.SecurityHeaders(cfg)(mux)
+	return middleware.BodyLimit(cfg)(middleware.SecurityHeaders(cfg)(mux))
 }
 
 // newSPAHandler 服务内嵌前端：命中文件直接返回；未命中回退 index.html（history 路由）。

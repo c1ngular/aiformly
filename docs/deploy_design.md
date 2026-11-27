@@ -102,7 +102,7 @@ backend:  go build (CGO=0) ◄────┘─ go:embed ──► dutymgr-linu
 └── certs/{server.crt,server.key,archive/<时间戳>/}
 /etc/dutymgr/{app.yaml,keys/}       # 0750
 /var/lib/dutymgr/dutymgr.db         # 0700，唯一数据
-/var/log/dutymgr/  /var/backups/dutymgr/{app,}
+/var/backups/dutymgr/app/           # 0700（加密备份；日志走 journald，无文件日志）
 ```
 
 systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/dutymgr/current/dutymgr -config /etc/dutymgr/app.yaml`，`NoNewPrivileges` 等按既有配置生成。

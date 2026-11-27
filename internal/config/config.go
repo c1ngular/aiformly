@@ -19,7 +19,6 @@ type Config struct {
 	Security      SecurityConfig      `yaml:"security"`
 	Authorization AuthorizationConfig `yaml:"authorization"`
 	Audit         AuditConfig         `yaml:"audit"`
-	Logging       LoggingConfig       `yaml:"logging"`
 	Backup        BackupConfig        `yaml:"backup"`
 	Limits        LimitsConfig        `yaml:"limits"`
 }
@@ -144,29 +143,15 @@ var UploadKindDefaults = map[string]int{
 }
 
 type AuthorizationConfig struct {
-	Enabled           bool `yaml:"enabled"`
-	DefaultDeny       bool `yaml:"default_deny"`
-	EnforceServerSide bool `yaml:"enforce_server_side"`
+	Enabled bool `yaml:"enabled"`
 }
 
 type AuditConfig struct {
-	Enabled                 bool   `yaml:"enabled"`
-	RecordLogin             bool   `yaml:"record_login"`
-	RecordLogout            bool   `yaml:"record_logout"`
-	RecordFailedLogin       bool   `yaml:"record_failed_login"`
-	RecordDataAccess        bool   `yaml:"record_data_access"`
-	RecordDataChanges       bool   `yaml:"record_data_changes"`
-	RecordPermissionChanges bool   `yaml:"record_permission_changes"`
-	LogFile                 string `yaml:"log_file"`
-}
-
-type LoggingConfig struct {
-	Level      string `yaml:"level"`
-	File       string `yaml:"file"`
-	MaxSizeMB  int    `yaml:"max_size_mb"`
-	MaxBackups int    `yaml:"max_backups"`
-	MaxAgeDays int    `yaml:"max_age_days"`
-	Compress   bool   `yaml:"compress"`
+	Enabled           bool `yaml:"enabled"`
+	RecordLogin       bool `yaml:"record_login"`
+	RecordLogout      bool `yaml:"record_logout"`
+	RecordFailedLogin bool `yaml:"record_failed_login"`
+	RecordDataChanges bool `yaml:"record_data_changes"`
 }
 
 type BackupConfig struct {
@@ -179,9 +164,9 @@ type BackupConfig struct {
 }
 
 type LimitsConfig struct {
-	MaxConcurrentRequests int `yaml:"max_concurrent_requests"`
-	MaxRequestBodySize    int `yaml:"max_request_body_size"`
-	MaxConnectionsPerIP   int `yaml:"max_connections_per_ip"`
+	// MaxRequestBodySize 全局请求体硬上限（字节，含 multipart 开销）。
+	// 上传接口在此之下再按 max_file_size+64KiB 收紧，取值须不小于该值。
+	MaxRequestBodySize int `yaml:"max_request_body_size"`
 }
 
 // Load 读取并解析配置文件。
@@ -223,6 +208,10 @@ func (c *Config) validate() error {
 			}
 			c.Security.Upload.MaxSizeMB[kind] = def
 		}
+	}
+	if c.Limits.MaxRequestBodySize <= 0 {
+		// 缺省 = 上传硬上限(256MiB) + 64KiB multipart 开销
+		c.Limits.MaxRequestBodySize = 256<<20 + 64<<10
 	}
 	return nil
 }

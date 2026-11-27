@@ -31,7 +31,6 @@ const groups = [
       { label: '启用', value: c.audit.enabled },
       { label: '记录数据变更', value: c.audit.record_data_change },
       { label: '记录登录事件', value: c.audit.record_login },
-      { label: '日志文件', value: c.audit.log_file || '-' },
     ],
   },
   {
@@ -61,8 +60,15 @@ const groups = [
     ],
   },
   {
-    title: '日志',
-    items: (c) => [{ label: '级别', value: c.logging.level }],
+    title: '请求限制',
+    items: (c) => [
+      {
+        label: '请求体上限',
+        value: c.limits?.max_request_body_size
+          ? `${(c.limits.max_request_body_size / 1024 / 1024).toFixed(1)} MB`
+          : '-',
+      },
+    ],
   },
   {
     title: 'TLS',
