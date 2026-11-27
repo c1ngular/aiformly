@@ -13,6 +13,7 @@ import (
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/auth"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/db"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
 )
 
 // System 系统管理接口（管理员专用）：会话、备份、运行配置。
@@ -191,11 +192,12 @@ func (h *System) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 运行配置（只读脱敏） ----------
 
-// AppConfig GET /api/app-config —— 登录可读的应用展示配置（系统名称等）。
-// 前端登录页/logo/浏览器标题从该端点取值；不含任何敏感信息。
+// AppConfig GET /api/app-config —— 登录可读的应用展示配置（系统名称、版本）。
+// 前端登录页/logo/浏览器标题/页脚版本从该端点取值；不含任何敏感信息。
 func (h *System) AppConfig(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{
-		"name": h.cfg.AppName(),
+		"name":    h.cfg.AppName(),
+		"version": version.Current(),
 	})
 }
 
@@ -213,7 +215,13 @@ func (h *System) Config(w http.ResponseWriter, r *http.Request) {
 	if cfg.Backup.Interval <= 0 {
 		backupInterval = "24h（默认）"
 	}
+	// 已应用的最新数据库迁移版本（读取失败不阻塞配置展示）
+	schemaVersion := "-"
+	if v, err := db.SchemaVersion(h.handle); err == nil && v != "" {
+		schemaVersion = v
+	}
 	JSON(w, http.StatusOK, map[string]any{
+		"version": version.Current(),
 		"session": map[string]any{
 			"sliding_timeout":  dur(cfg.Security.Session.Timeout),
 			"absolute_timeout": dur(cfg.Security.Session.AbsoluteTimeout),
@@ -242,9 +250,10 @@ func (h *System) Config(w http.ResponseWriter, r *http.Request) {
 			"lockout_duration":        dur(cfg.Security.Login.LockDuration),
 		},
 		"database": map[string]any{
-			"driver":       cfg.Database.Driver,
-			"path":         cfg.Database.Path,
-			"journal_mode": cfg.Database.JournalMode,
+			"driver":         cfg.Database.Driver,
+			"path":           cfg.Database.Path,
+			"journal_mode":   cfg.Database.JournalMode,
+			"schema_version": schemaVersion,
 		},
 		"tls": map[string]any{
 			"enabled":     cfg.TLS.Enabled,

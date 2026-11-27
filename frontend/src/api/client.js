@@ -17,6 +17,20 @@ export function setAppName(name) {
   }
 }
 
+// 应用版本：从 /api/app-config 拉取（登录后端点才返回版本号），供页脚展示；
+// 不落 localStorage——重新部署后旧缓存会误导，刷新页面即随 layout 拉取更新
+let appVersion = ''
+
+export function getAppVersion() {
+  return appVersion
+}
+
+export function setAppVersion(version) {
+  if (version && typeof version === 'string') {
+    appVersion = version
+  }
+}
+
 // 从 cookie 中读取指定名称的值（登录后服务端下发 dutymgr_session_csrf）
 // 供组件内的原生 fetch（如文件下载）自行携带 CSRF 头
 export function getCookie(name) {
@@ -77,6 +91,7 @@ export const api = {
     try {
       const cfg = await request('GET', '/api/app-config')
       setAppName(cfg.name)
+      setAppVersion(cfg.version)
     } catch {
       // 应用配置拉取失败不影响登录，沿用缺省名称
     }

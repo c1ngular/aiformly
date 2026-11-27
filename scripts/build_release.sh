@@ -81,9 +81,11 @@ rm -rf "$OUT"
 mkdir -p "$OUT/certs"
 
 echo "构建服务端二进制 ($VERSION):"
+# 版本注入：二进制内可查（-version / 启动日志 / API 页脚展示）
+LDFLAGS="-s -w -X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=$VERSION"
 for arch in amd64 arm64; do
     GOOS=linux GOARCH=$arch CGO_ENABLED=0 \
-        go build -trimpath -ldflags "-s -w" \
+        go build -trimpath -ldflags "$LDFLAGS" \
         -o "$OUT/dutymgr-linux-$arch" ./cmd/dutymgr
     chmod 755 "$OUT/dutymgr-linux-$arch"
     echo "  $OUT/dutymgr-linux-$arch"

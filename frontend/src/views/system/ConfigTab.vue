@@ -10,6 +10,13 @@ const config = ref(null)
 // 分组定义：每组 title + 展示项（label -> 取值函数）
 const groups = [
   {
+    title: '版本',
+    items: (c) => [
+      { label: '应用版本', value: c.version || '-' },
+      { label: '数据库结构', value: c.database.schema_version || '-' },
+    ],
+  },
+  {
     title: '会话',
     items: (c) => [
       { label: '滑动超时', value: c.session.sliding_timeout },

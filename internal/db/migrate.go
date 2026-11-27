@@ -105,3 +105,14 @@ func applyOne(handle *sql.DB, fsys fs.FS, name, version string) error {
 	}
 	return tx.Commit()
 }
+
+// SchemaVersion 返回已应用的最新迁移版本（version 即迁移文件名去 .sql，
+// 前缀序号保证字典序 = 应用顺序，取 MAX 即最新）。
+// 尚无任何迁移时返回空串。
+func SchemaVersion(handle *sql.DB) (string, error) {
+	var v sql.NullString
+	if err := handle.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil {
+		return "", err
+	}
+	return v.String, nil
+}

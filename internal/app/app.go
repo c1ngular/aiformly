@@ -20,6 +20,7 @@ import (
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/bootstrap"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/db"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
 	"gitea.f.lijiang.cn/ushow/dutymgr/migrations"
 )
 
@@ -86,7 +87,7 @@ func Run(cfg *config.Config) error {
 			serveErr <- err
 			return
 		}
-		log.Printf("DutyMgr 监听 %s（TLS=%v）", srv.Addr, cfg.TLS.Enabled)
+		log.Printf("DutyMgr %s 监听 %s（TLS=%v）", version.Current(), srv.Addr, cfg.TLS.Enabled)
 		if cfg.TLS.Enabled {
 			serveErr <- srv.ServeTLS(ln, cfg.TLS.CertFile, cfg.TLS.KeyFile)
 		} else {

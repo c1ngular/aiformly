@@ -15,7 +15,7 @@ import {
   MoonIcon,
   SunnyIcon,
 } from 'tdesign-icons-vue-next'
-import api, { getAppName, setAppName } from '../api/client'
+import api, { getAppName, setAppName, getAppVersion, setAppVersion } from '../api/client'
 import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
@@ -34,6 +34,8 @@ const currentUser = (() => {
 const userName = ref(currentUser.display_name || currentUser.username || '未登录')
 // 系统名称：登录时缓存于 localStorage；启动时从服务端刷新（配置可改）
 const appTitle = ref(getAppName())
+// 应用版本：页脚展示，随 app-config 拉取刷新
+const appVersion = ref(getAppVersion())
 // 角色三分：superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）
 const isSuperAdmin = computed(() => currentUser.role === 'superadmin')
 const isAdmin = computed(() => currentUser.role === 'superadmin' || currentUser.role === 'admin')
@@ -69,6 +71,8 @@ onMounted(async () => {
     const cfg = await api.get('/api/app-config')
     setAppName(cfg.name)
     appTitle.value = cfg.name
+    setAppVersion(cfg.version)
+    appVersion.value = getAppVersion()
   } catch {
     // 沿用缓存/缺省名称
   }
@@ -370,7 +374,7 @@ async function changePassword() {
           <router-view />
         </t-content>
         <t-footer class="page-footer">
-          Copyright All Rights Reserved
+          Copyright All Rights Reserved<template v-if="appVersion"> · {{ appVersion }}</template>
         </t-footer>
       </t-layout>
     </t-layout>
