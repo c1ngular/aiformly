@@ -281,6 +281,13 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 删除前收集各记录引用的附件 id，删除后清理不再被引用的孤儿上传
+	uploadIDs, err := entryUploadIDs(h.entries.handle, valid)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取登记附件失败")
+		return
+	}
+
 	tx, err := h.entries.handle.Begin()
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "删除失败")
@@ -303,6 +310,7 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed = true
+	purgeUploads(h.entries.handle, h.entries.cfg.Security.Upload.Dir, uploadIDs)
 
 	if h.entries.cfg.Audit.Enabled && h.entries.cfg.Audit.RecordDataChanges {
 		for _, id := range valid {

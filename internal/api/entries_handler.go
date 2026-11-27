@@ -283,6 +283,18 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 被移除的附件 id（旧值引用、新值不再引用），提交后清理孤儿上传
+	removedUploads := map[int64]bool{}
+	for _, f := range enabled {
+		if def, ok := fields.Get(f.FieldType); ok && def.UploadKind() != "" {
+			newIDs := uploadIDsInValue(clean[f.ID])
+			for id := range uploadIDsInValue(old[f.ID]) {
+				if !newIDs[id] {
+					removedUploads[id] = true
+				}
+			}
+		}
+	}
 
 	u := currentUser(r)
 	tx, err := h.handle.Begin()
@@ -317,6 +329,7 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "提交更新失败")
 		return
 	}
+	purgeUploads(h.handle, h.cfg.Security.Upload.Dir, removedUploads)
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
 		detail := fmt.Sprintf("fields=%d", len(clean))
 		WriteAudit(h.handle, u.ID, u.Username, "entry:update", "entry",
@@ -332,10 +345,17 @@ func (h *Entries) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := currentUser(r)
+	// 删除前收集本记录引用的附件 id，删除后清理不再被引用的孤儿上传
+	uploadIDs, err := entryUploadIDs(h.handle, []int64{e.ID})
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "读取登记附件失败")
+		return
+	}
 	if _, err := h.handle.Exec(`DELETE FROM entries WHERE id = ?`, e.ID); err != nil {
 		Error(w, http.StatusInternalServerError, "删除登记记录失败")
 		return
 	}
+	purgeUploads(h.handle, h.cfg.Security.Upload.Dir, uploadIDs)
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
 		WriteAudit(h.handle, u.ID, u.Username, "entry:delete", "entry",
 			strconvFormatInt(e.ID), "", clientIP(r), r.UserAgent())

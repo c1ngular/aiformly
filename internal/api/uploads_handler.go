@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
 )
 
 // Uploads 上传文件接口：上传落盘 + 内容下载/预览。
@@ -297,6 +298,147 @@ func (h *Uploads) Content(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", contentDisposition(disposition, name))
 	http.ServeContent(w, r, "", time.Time{}, f)
+}
+
+// ---------- 孤儿上传清理 ----------
+
+// 登记值里只存 upload id（逗号分隔，无外键），删除登记或更新附件不会
+// 级联到 uploads；此处提供引用判定 + 清理。策略：宁留孤儿，不误删在用文件。
+
+// uploadTypeFilter 上传类字段类型的 SQL IN 子句与参数（与字段注册表一致，
+// 避免把 user 等同为逗号分隔数字的字段值误认成 upload id）。
+func uploadTypeFilter() (string, []any) {
+	var codes []string
+	for _, def := range fields.Catalog() {
+		if def.UploadKind() != "" {
+			codes = append(codes, def.Code)
+		}
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(codes)), ",")
+	args := make([]any, len(codes))
+	for i, c := range codes {
+		args[i] = c
+	}
+	return "f.field_type IN (" + ph + ")", args
+}
+
+// uploadIDsInValue 解析上传类字段值（逗号分隔 upload id 串）。
+func uploadIDsInValue(v string) map[int64]bool {
+	ids := map[int64]bool{}
+	for _, p := range strings.Split(v, ",") {
+		if n, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64); err == nil && n > 0 {
+			ids[n] = true
+		}
+	}
+	return ids
+}
+
+// entryUploadIDs 取若干登记记录在上传类字段值中引用的 upload id 集合
+// （删除登记前调用，用于删除后判定孤儿上传）。
+func entryUploadIDs(db *sql.DB, entryIDs []int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	if len(entryIDs) == 0 {
+		return out, nil
+	}
+	typeFilter, typeArgs := uploadTypeFilter()
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(entryIDs)), ",")
+	args := make([]any, 0, len(entryIDs)+len(typeArgs))
+	for _, id := range entryIDs {
+		args = append(args, id)
+	}
+	args = append(args, typeArgs...)
+	rows, err := db.Query(`
+		SELECT v.value FROM entry_values v
+		JOIN fields f ON f.id = v.field_id
+		WHERE v.entry_id IN (`+ph+`) AND `+typeFilter, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		for id := range uploadIDsInValue(v) {
+			out[id] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+// purgeUploads 清理不再被任何登记引用的上传：候选集中仍被引用的 id 剔除，
+// 其余删行并尽力删除磁盘文件。引用扫描或删行失败时整体跳过。
+// 调用前应先完成 entries/entry_values 的删除或更新。
+func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) {
+	if len(candidates) == 0 || dir == "" {
+		return
+	}
+	// 扫描全库上传类字段值，仍被引用的 id 从候选集剔除
+	typeFilter, typeArgs := uploadTypeFilter()
+	rows, err := db.Query(`
+		SELECT v.value FROM entry_values v
+		JOIN fields f ON f.id = v.field_id
+		WHERE `+typeFilter, typeArgs...)
+	if err != nil {
+		return
+	}
+	keep := true
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			keep = false
+			break
+		}
+		for id := range uploadIDsInValue(v) {
+			delete(candidates, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		keep = false
+	}
+	rows.Close()
+	if !keep || len(candidates) == 0 {
+		return
+	}
+
+	ids := make([]any, 0, len(candidates))
+	for id := range candidates {
+		ids = append(ids, id)
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	metaRows, err := db.Query(
+		`SELECT stored_name FROM uploads WHERE id IN (`+ph+`)`, ids...)
+	if err != nil {
+		return
+	}
+	var stored []string
+	for metaRows.Next() {
+		var name string
+		if metaRows.Scan(&name) != nil {
+			metaRows.Close()
+			return
+		}
+		stored = append(stored, name)
+	}
+	if err := metaRows.Err(); err != nil {
+		metaRows.Close()
+		return
+	}
+	metaRows.Close()
+	if len(stored) == 0 {
+		return
+	}
+	if _, err := db.Exec(`DELETE FROM uploads WHERE id IN (`+ph+`)`, ids...); err != nil {
+		return
+	}
+	for _, name := range stored {
+		// stored_name 由服务端生成，仍防御性校验防路径穿越
+		if name == "" || filepath.Base(name) != name || strings.Contains(name, `\`) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, name))
+	}
 }
 
 // ---------- 内部辅助 ----------
