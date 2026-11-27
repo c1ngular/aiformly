@@ -86,7 +86,12 @@ onMounted(load)
 .radio-list {
   display: flex;
   flex-direction: column;
+  /* TDesign radio-group 默认 align-items:center，改纵向布局后需显式靠左 */
+  align-items: flex-start;
   gap: 12px;
+}
+.radio-list :deep(.t-radio) {
+  width: 100%;
 }
 .opt-label {
   font-weight: 500;

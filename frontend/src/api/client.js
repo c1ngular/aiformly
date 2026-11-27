@@ -47,6 +47,21 @@ export function setAppVersion(version) {
   }
 }
 
+// 密码最小长度：来自 /api/app-config 的 password_min_length（服务端
+// security.password.min_length 的生效值），供改密/建号表单前端校验对齐；
+// 未拉取到时回退 8（与后端 config 缺省一致）
+let passwordMinLength = 8
+
+export function getPasswordMinLength() {
+  return passwordMinLength
+}
+
+export function setPasswordMinLength(n) {
+  if (Number.isInteger(n) && n > 0) {
+    passwordMinLength = n
+  }
+}
+
 // 从 cookie 中读取指定名称的值（登录后服务端下发 dutymgr_session_csrf）
 // 供组件内的原生 fetch（如文件下载）自行携带 CSRF 头
 export function getCookie(name) {
@@ -125,6 +140,7 @@ export const api = {
       setAppName(cfg.name)
       setAppCompany(cfg.company)
       setAppVersion(cfg.version)
+      setPasswordMinLength(cfg.password_min_length)
     } catch {
       // 应用配置拉取失败不影响登录，沿用缺省名称
     }

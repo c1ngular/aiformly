@@ -5,7 +5,8 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import {
   UserIcon,
   UsergroupIcon,
-  ViewListIcon,
+  ViewColumnIcon,
+  RootListIcon,
   CheckCircleIcon,
   EditIcon,
   SettingIcon,
@@ -22,6 +23,8 @@ import api, {
   setAppCompany,
   getAppVersion,
   setAppVersion,
+  getPasswordMinLength,
+  setPasswordMinLength,
 } from '../api/client'
 import { getTheme, setTheme } from '../theme'
 
@@ -88,6 +91,7 @@ onMounted(async () => {
     appCompany.value = getAppCompany()
     setAppVersion(cfg.version)
     appVersion.value = getAppVersion()
+    setPasswordMinLength(cfg.password_min_length)
   } catch {
     // 沿用缓存/缺省名称
   }
@@ -107,11 +111,11 @@ onMounted(async () => {
 //   超级管理员：数据类型管理 / 系统管理
 const adminMenus = [
   { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
-  { path: '/fields', title: '字段管理', icon: () => ViewListIcon },
+  { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
   { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
 ]
 const superMenus = [
-  { path: '/types', title: '表单管理', icon: () => ViewListIcon },
+  { path: '/types', title: '表单管理', icon: () => RootListIcon },
   { path: '/system', title: '系统管理', icon: () => SettingIcon },
 ]
 const menus = computed(() => {
@@ -171,7 +175,11 @@ const pwdRules = {
   old_password: [{ required: true, message: '请输入旧密码', trigger: 'blur' }],
   new_password: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
-    { validator: (v) => !v || v.length >= 6, message: '新密码长度至少 6 位', trigger: 'blur' },
+    {
+      validator: (v) => !v || v.length >= getPasswordMinLength(),
+      message: () => `新密码长度至少 ${getPasswordMinLength()} 位`,
+      trigger: 'blur',
+    },
   ],
   confirm_password: [
     { required: true, message: '请再次输入新密码', trigger: 'blur' },
@@ -337,7 +345,7 @@ async function changePassword() {
           <t-input v-model="pwdForm.old_password" type="password" placeholder="当前密码" />
         </t-form-item>
         <t-form-item label="新密码" name="new_password" required-mark>
-          <t-input v-model="pwdForm.new_password" type="password" placeholder="至少 6 位" />
+          <t-input v-model="pwdForm.new_password" type="password" :placeholder="`至少 ${getPasswordMinLength()} 位`" />
         </t-form-item>
         <t-form-item label="确认密码" name="confirm_password" required-mark>
           <t-input v-model="pwdForm.confirm_password" type="password" placeholder="再次输入新密码" />

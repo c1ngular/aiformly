@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next'
-import api from '../api/client'
+import api, { getPasswordMinLength } from '../api/client'
 
 const route = useRoute()
 
@@ -82,7 +82,11 @@ const createRules = {
   ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
-    { validator: (v) => !v || v.length >= 6, message: '密码长度至少 6 位', trigger: 'blur' },
+    {
+      validator: (v) => !v || v.length >= getPasswordMinLength(),
+      message: () => `密码长度至少 ${getPasswordMinLength()} 位`,
+      trigger: 'blur',
+    },
   ],
   confirm_password: [
     { required: true, message: '请再次输入密码', trigger: 'blur' },
@@ -200,7 +204,11 @@ const resetFormRef = ref(null)
 const resetRules = {
   new_password: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
-    { validator: (v) => !v || v.length >= 6, message: '密码长度至少 6 位', trigger: 'blur' },
+    {
+      validator: (v) => !v || v.length >= getPasswordMinLength(),
+      message: () => `密码长度至少 ${getPasswordMinLength()} 位`,
+      trigger: 'blur',
+    },
   ],
   confirm_password: [
     {
@@ -392,7 +400,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
           <t-input
             v-model="createForm.password"
             type="password"
-            placeholder="至少 6 位"
+            :placeholder="`至少 ${getPasswordMinLength()} 位`"
           />
         </t-form-item>
         <t-form-item label="确认密码" name="confirm_password" required-mark>
@@ -478,7 +486,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
           <t-input
             v-model="resetForm.new_password"
             type="password"
-            placeholder="至少 6 位，重置后该用户将被强制下线"
+            :placeholder="`至少 ${getPasswordMinLength()} 位，重置后该用户将被强制下线`"
           />
         </t-form-item>
         <t-form-item label="确认密码" name="confirm_password" required-mark>
