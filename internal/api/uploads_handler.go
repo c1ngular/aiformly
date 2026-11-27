@@ -478,9 +478,13 @@ func isExecutableMime(mimeType string) bool {
 	return false
 }
 
-// sanitizeFilename 取路径最后一段、去除控制字符与空白裁剪。
+// sanitizeFilename 取路径最后一段、去除控制字符与空白裁剪；
+// 空名与路径特殊段（"." / ".."）统一归空，由调用方以"文件名为空"拒绝。
 func sanitizeFilename(name string) string {
 	name = filepath.Base(strings.ReplaceAll(name, `\`, `/`))
+	if name == "." || name == ".." {
+		return ""
+	}
 	var b strings.Builder
 	for _, r := range name {
 		if r < 0x20 || r == 0x7f {

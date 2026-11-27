@@ -406,7 +406,7 @@ func (h *Users) actorManagesTarget(w http.ResponseWriter, r *http.Request, targe
 
 // validUsername 用户名规则：字母/数字/_-./，1-64 字符（不含汉字）。
 func validUsername(s string) bool {
-	if utf8.RuneCountInString(s) > 64 {
+	if s == "" || utf8.RuneCountInString(s) > 64 {
 		return false
 	}
 	for _, c := range s {
