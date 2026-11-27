@@ -16,6 +16,7 @@ import (
 	"os"
 
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/certificate"
+	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
 	"gitea.f.lijiang.cn/ushow/dutymgr/internal/windowsca"
 )
 
@@ -23,6 +24,8 @@ import (
 var embeddedCA []byte
 
 func main() {
+	fmt.Printf("CA 客户端安装器 %s\n", version.Current())
+
 	// 1. 解析并校验内嵌 CA 证书
 	cert, err := parseEmbeddedCA()
 	if err != nil {

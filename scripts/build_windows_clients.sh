@@ -67,17 +67,23 @@ ARCHS=$(wc_archs)
 cp "$CA" "$INST_SRC/ca.crt"
 cp "$CA" "$UNIN_SRC/ca.crt"
 
+# 版本号：git describe 注入 internal/version（运行时横幅可查；CA 变更须重装，
+# 版本可识别陈旧安装包）。文件名保持稳定——build_release.sh 以 mtime 比对
+# installer/windows/*.exe 与 ca.crt 的新鲜度，版本化文件名会永久误触发门禁。
+VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS="-s -w -X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=$VERSION"
+
 build_one() {
     src=$1; out=$2; arch=$3
     if [ "$arch" != "amd64" ]; then
         out=$(echo "$out" | sed "s/\.exe$/-$arch.exe/")
     fi
     mkdir -p "$(dirname "$out")"
-    GOOS=windows GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "$out" "./$src"
+    GOOS=windows GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$out" "./$src"
     echo "  $out"
 }
 
-echo "构建 Windows CA 客户端 (配置: $CFG):"
+echo "构建 Windows CA 客户端 $VERSION (配置: $CFG):"
 for arch in $ARCHS; do
     build_one "$INST_SRC" "$INST_OUT" "$arch"
     build_one "$UNIN_SRC" "$UNIN_OUT" "$arch"
