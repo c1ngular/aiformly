@@ -59,7 +59,8 @@
 ### 2.4 登记数据可见性（运行时设置）
 
 - 设置键 `entries_visibility`（`settings` 表，迁移 0009）：`all`（缺省）/ `own`。
-- 仅超级管理员可改：`GET/PUT /api/settings`（系统管理 →「数据可见性」页签），
+- 仅超级管理员可改：`GET/PUT /api/settings`（系统管理 →「运行配置」页签，2026-11-27
+  由原「数据可见性」页签更名），
   保存即时生效（无需重启），写入审计（`settings:update`）。
 - **统一口径**：List、按 ID 查看详情、最近动态（`/api/stats/recent`）、
   Excel 导出（selected/filtered）全部以 `canViewAllEntries` 为准——

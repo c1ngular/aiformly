@@ -23,7 +23,7 @@
 
 | 层 | 检查（看） | 维护（管） |
 |---|---|---|
-| 应用 | `/api/system/stats` 应用卡片 · 深度 `/api/health` · 审计日志 · 备份列表 · 版本/结构版本 | 维护页签 5 动作 · 备份创建/恢复 · 踢会话 |
+| 应用 | `/api/system/stats` 应用卡片 · 深度 `/api/health` · 审计日志 · 备份列表 · 版本/结构版本 | 系统维护页签 5 动作 · 备份创建/恢复 · 踢会话 |
 | 系统 | `/api/system/stats` 系统卡片（磁盘/内存/负载/uptime，尽力而为） · `healthcheck.sh` 告警 · `deploy:status` 巡检 | LUKS 磁盘加密（Linux 标准，发行版无关） · 日志容量上限（journald `SystemMaxUse` 或发行版对应机制） · systemd 重启回滚 · `cert:rotate` |
 
 明确不做（理由）：Web 重启服务（自杀式接口）；运行时改配置（既定 app.yaml+重启）；
@@ -103,11 +103,15 @@ ResponseWriter 包装捕获状态码；`/api/health` 豁免。
 
 ## 6. 前端 — 系统管理 6 页签
 
-审计日志 / 在线会话 / 备份 / 运行配置（既有）+ **状态**（新）+ **维护**（新）。
+审计日志 / 在线会话 / 数据库备份 / **系统状态** / 运行配置 / 系统维护。
+（2026-11-27 重构：原「状态」与「运行配置」两页签合并为「系统状态」——上为状态快照、
+下为 app.yaml 只读配置（默认折叠）；原「数据可见性」页签更名「运行配置」（在线可调，
+与只读快照区分）；原「维护」页签更名「系统维护」。）
 
-- **状态页签**：应用 / 系统 两卡片；30s 自动刷新仅页签可见时 + 手动刷新；
+- **系统状态页签**：上为应用 / 系统 两卡片状态快照；30s 自动刷新仅页签可见时 + 手动刷新；
   磁盘使用率 ≥90% 前端警告徽章；N/A 原样显示「—」；字节人性化单位。
-- **维护页签**：一动作一卡片（说明 + 参数 + 执行 + 内联结果）；三个破坏性动作
+  下为运行配置只读快照（`ConfigTab` 以 `collapsed` prop 默认折叠）。
+- **系统维护页签**：一动作一卡片（说明 + 参数 + 执行 + 内联结果）；三个破坏性动作
   t-dialog 确认，VACUUM 文案注明「执行期间短暂锁库」；诊断卡片展示结构化结果。
 
 ## 7. 依赖声明
@@ -122,6 +126,6 @@ gopsutil、Uptime Kuma、Prometheus、Sentry（各自已给出第一方替代）
 - [x] `middleware.RequestMetrics` + 深度 `/api/health`（DB ping 1s，503 语义，健康端点豁免计数）
 - [x] `GET /api/system/stats`（应用 + 系统两级，null = 平台不支持）
 - [x] `internal/api/maintenance_handler.go`（5 动作 + purgeUploads 返回值重构为 (purged, reclaimed)）
-- [x] 前端 `StatsTab.vue` / `MaintenanceTab.vue` / SystemManagement 注册（状态页签条件渲染，离开即停轮询）
+- [x] 前端 `StatsTab.vue` / `MaintenanceTab.vue` / SystemManagement 注册（系统状态页签条件渲染，离开即停轮询）
 - [x] README 系统管理行 + live 验证（dev + 容器：stats 真实数值、wal checkpoint 844KB→0、
       clamp 参数钳制、300MB 请求体拒收均实测）—— commit 421470a

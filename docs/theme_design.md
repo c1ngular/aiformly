@@ -139,4 +139,4 @@ TDesign 通用 Design Token 全部以 CSS Variables 声明（官方推荐的自�
 - `scripts/build_release.sh`：Bundle 打包 `themes/` 并纳入 SHA256SUMS
 - `scripts/deploy_ssh.sh`：systemd 单元增 `WorkingDirectory=<应用目录>/current`；app 部署 scp -r 推送 `themes/` 并按 sudoers 白名单内 `install` 逐文件安装到 `releases/<v>/themes`
 - `docker/Dockerfile` / `docker/Dockerfile.release`：`WORKDIR /opt/dutymgr` + 内置 `themes/`
-- 测试：`internal/api/theme_handler_test.go`（空配置/有效内容/304 命中/陈旧 ETag/非法名矩阵/大小写清洗/缺文件）、`internal/config/theme_test.go`（AppTheme 18 例矩阵 + AppThemeDir）
+- 测试：`internal/api/theme_handler_test.go`（空配置/有效内容/304 命中/陈旧 ETag/非法名矩阵/大小写清洗/缺文件/级联升档断言）、`internal/config/theme_test.go`（AppTheme 18 例矩阵 + AppThemeDir）

@@ -37,7 +37,7 @@
 ├── config/                 # app.yaml（应用）、server.yaml（部署）、cert.yaml（证书）
 ├── docker/                 # Docker 测试环境（compose/镜像/证书/verify.sh）
 ├── scripts/                # build_release.sh / build_windows_clients.sh / deploy_ssh.sh
-├── docs/                   # 设计文档（部署/登记/字段/选项）
+├── docs/                   # 设计文档（部署/主题/权限/维护/版本/登记/字段/选项）
 └── installer/              # Windows 客户端构建产物（独立分发，不入发布包）
 ```
 
@@ -49,7 +49,7 @@
 | 登记管理 | 全部记录，可按创建者筛选 | 仅本人创建的记录（服务端强制，不可见不可改他人记录） |
 | 选项管理 / 类型 / 字段管理 | 增删改（有记录的类型删除受 409 保护） | — |
 | 用户管理 | 增删改、重置密码（手机号必填；删用户即失效其会话） | 修改自己密码/个人信息 |
-| 系统管理 | 状态（应用+系统两级快照）、维护动作（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置 | — |
+| 系统管理 | 系统状态（应用+系统两级快照 + app.yaml 只读运行配置）、系统维护（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置（在线可调：登记数据可见性） | — |
 | 附件 | 上传/下载（按 id，登录即可下载） | 同左 |
 | 导出 | Excel 导出 + 批量删除（≤500，归属校验） | 仅本人记录 |
 
@@ -91,7 +91,7 @@ task build:win-clients       # Windows CA 客户端（内嵌当前 ca.crt，CA �
 ```
 
 版本号在构建时烙进产物，不可配置：`dutymgr -version`、启动日志、页脚版权、
-`/api/app-config`、系统管理「应用」分组（含数据库结构版本）均展示同一来源。
+`/api/app-config`、系统管理 → 系统状态 → 运行配置「应用」分组（含数据库结构版本）均展示同一来源。
 详见 [docs/versioning.md](docs/versioning.md)。
 
 ### Docker 测试环境（生产部署前验证，与生产同一发布包）
@@ -136,6 +136,8 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 ## 更多文档
 
 - [docs/versioning.md](docs/versioning.md) — 版本号体系（来源/注入点/展示面/发布流程）
+- [docs/theme_design.md](docs/theme_design.md) — 界面主题预设体系（token 标准/预设清单/级联陷阱/新增主题指引）
+- [docs/permission_design.md](docs/permission_design.md) — 权限与角色设计（RBAC/层级校验/数据可见性运行时开关）
 - [docs/maintenance_design.md](docs/maintenance_design.md) — 系统维护与状态设计（两级边界/维护动作/深度健康检查）
 - [docs/deploy_design.md](docs/deploy_design.md) — 部署体系设计（支持矩阵、Bundle 结构、SSH 流程、已知问题）
 - [docs/entry_design.md](docs/entry_design.md) — 登记模块设计

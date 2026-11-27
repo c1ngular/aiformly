@@ -26,8 +26,8 @@ build_release.sh ──► release/<version>/ ──► deploy_ssh.sh (SSH, duty
   │                   ├─ dutymgr 二进制        ├─ preflight（deployment.check_*）
   │                   ├─ server.crt/key        ├─ system 供给（幂等）
   │                   ├─ app.yaml              ├─ certs 推送（0600/0750）
-  │                   └─ SHA256SUMS            ├─ app 原子切换 + DB 快照
-  │                                            ├─ verify（脚本内只读校验：health/证书/私钥/sshd/防火墙）
+  │                   ├─ themes/*.css          ├─ app 原子切换 + DB 快照
+  │                   └─ SHA256SUMS            ├─ verify（脚本内只读校验：health/证书/私钥/sshd/防火墙）
   └─ windows 安装包（独立分发，不入 Bundle）      └─ rollback（失败自动/手动）
 
 docker compose（本机测试）: 消费同一 Bundle（Dockerfile.release + DUTYMGR_IMAGE）或源码构建；
