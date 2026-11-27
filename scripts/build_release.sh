@@ -105,11 +105,13 @@ fi
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 
 echo "生成校验和..."
+# 注意: 此子 shell 已 cd 进 $OUT，命令替换里不可再 cd "$OUT"（相对路径会失败，
+# 导致 themes/*.css 静默缺失校验和——2026-11-27 修复）
 (
     cd "$OUT" &&
     $SHA256 dutymgr-linux-amd64 dutymgr-linux-arm64 \
         certs/server.crt certs/server.key app.yaml VERSION \
-        $(cd "$OUT" && ls themes/*.css 2>/dev/null || true) > SHA256SUMS
+        $(ls themes/*.css 2>/dev/null || true) > SHA256SUMS
 )
 
 echo
