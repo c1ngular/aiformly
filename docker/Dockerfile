@@ -17,7 +17,12 @@ COPY migrations ./migrations
 COPY frontend/embed.go ./frontend/
 COPY frontend/dist/ ./frontend/dist/
 
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/dutymgr ./cmd/dutymgr
+# 版本注入：容器内无 .git，无法 VCS 烙印，由构建方传入
+# （docker compose 传 DUTYMGR_VERSION，缺省 dev）
+ARG APP_VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-s -w -X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=${APP_VERSION}" \
+    -o /out/dutymgr ./cmd/dutymgr
 
 # 运行阶段
 FROM alpine:3.21
