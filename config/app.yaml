@@ -12,7 +12,7 @@ app:
   name: "舆情值班登记管理系统"
 
   # 公司/组织名称：页脚版权信息展示（留空则只显示通用版权文案）
-  company: "舆情值班中心"
+  company: "multiaidesk"
 
 server:
   host: "0.0.0.0"
@@ -89,11 +89,6 @@ security:
       video: 200
       audio: 20
       file: 50
-
-  encryption:
-    enabled: true
-    key_file: "/etc/dutymgr/keys/data.key"
-    algorithm: "AES-256-GCM"
 
 authorization:
   enabled: true

@@ -88,7 +88,6 @@ type SecurityConfig struct {
 	CSRF         CSRFConfig         `yaml:"csrf"`
 	Headers      HeadersConfig      `yaml:"headers"`
 	Upload       UploadConfig       `yaml:"upload"`
-	Encryption   EncryptionConfig   `yaml:"encryption"`
 }
 
 type PasswordConfig struct {
@@ -142,12 +141,6 @@ type UploadConfig struct {
 // UploadKindDefaults 各上传类别单文件默认上限（MB）。
 var UploadKindDefaults = map[string]int{
 	"image": 5, "video": 200, "audio": 20, "file": 50,
-}
-
-type EncryptionConfig struct {
-	Enabled   bool   `yaml:"enabled"`
-	KeyFile   string `yaml:"key_file"`
-	Algorithm string `yaml:"algorithm"`
 }
 
 type AuthorizationConfig struct {
