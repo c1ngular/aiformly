@@ -27,7 +27,8 @@ const activeTab = ref('audit')
         <ConfigTab />
       </t-tab-panel>
       <t-tab-panel value="stats" label="状态">
-        <StatsTab />
+        <!-- v-if 条件渲染：离开页签即卸载，30s 轮询只在页签可见时进行 -->
+        <StatsTab v-if="activeTab === 'stats'" />
       </t-tab-panel>
       <t-tab-panel value="maintenance" label="维护">
         <MaintenanceTab />

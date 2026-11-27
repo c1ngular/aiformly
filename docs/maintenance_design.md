@@ -118,9 +118,10 @@ gopsutil、Uptime Kuma、Prometheus、Sentry（各自已给出第一方替代）
 
 ## 8. 实施清单
 
-- [x] `internal/sysstats`（构建标签分平台，N/A 契约）
-- [ ] `middleware.RequestMetrics` + 深度 `/api/health`
-- [ ] `GET /api/system/stats`
-- [ ] `internal/api/maintenance_handler.go`（5 动作 + purgeUploads 返回值重构）
-- [ ] 前端 `StatsTab.vue` / `MaintenanceTab.vue` / SystemManagement 注册
-- [ ] README 系统管理行 + 本文档状态勾选；容器重建后 live 验证
+- [x] `internal/sysstats`（构建标签分平台，N/A 契约；darwin/linux/windows 三平台交叉编译验证）
+- [x] `middleware.RequestMetrics` + 深度 `/api/health`（DB ping 1s，503 语义，健康端点豁免计数）
+- [x] `GET /api/system/stats`（应用 + 系统两级，null = 平台不支持）
+- [x] `internal/api/maintenance_handler.go`（5 动作 + purgeUploads 返回值重构为 (purged, reclaimed)）
+- [x] 前端 `StatsTab.vue` / `MaintenanceTab.vue` / SystemManagement 注册（状态页签条件渲染，离开即停轮询）
+- [x] README 系统管理行 + live 验证（dev + 容器：stats 真实数值、wal checkpoint 844KB→0、
+      clamp 参数钳制、300MB 请求体拒收均实测）—— commit 421470a

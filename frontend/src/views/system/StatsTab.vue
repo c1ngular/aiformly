@@ -47,8 +47,14 @@ function fmtTime(unix) {
   return new Date(unix * 1000).toLocaleString()
 }
 
+function fmtDateTime(iso) {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleString()
+}
+
 function na(v) {
-  return v == null ? '—' : v
+  // null = 平台不支持/无数据；负数 = 后端查询失败的哨兵值 —— 都显示 —
+  return v == null || v < 0 ? '—' : v
 }
 
 const app = computed(() => stats.value?.app || {})
@@ -94,7 +100,7 @@ onUnmounted(() => clearInterval(timer))
           </t-descriptions-item>
           <t-descriptions-item label="最近 5xx">
             <template v-if="app.last_5xx">
-              {{ fmtTime(new Date(app.last_5xx.time).getTime() / 1000) }} ·
+              {{ fmtDateTime(app.last_5xx.time) }} ·
               <code class="mono">{{ app.last_5xx.path }}</code>
             </template>
             <template v-else>—</template>
