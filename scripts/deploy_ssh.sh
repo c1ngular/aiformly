@@ -224,6 +224,8 @@ Wants=network-online.target
 Type=simple
 User=$SVC_USER
 Group=$SVC_GROUP
+# 主题预设等随版本发布的静态资源按工作目录下 themes/ 解析
+WorkingDirectory=$APP_DIR/current
 ExecStart=$APP_DIR/current/dutymgr -config $CONF_DIR/app.yaml
 Restart=$SVC_RESTART
 RestartSec=$SVC_RESTART_SEC
@@ -632,6 +634,16 @@ echo "-- 安装版本文件 --"
 sudo mkdir -p "$rel_dir"
 sudo install -m "$PERM_APP" -o root -g "$SVC_GROUP" "$td/dutymgr" "$rel_dir/dutymgr"
 sudo install -m 0644 -o root -g "$SVC_GROUP" "$td/VERSION" "$rel_dir/VERSION"
+# 主题预设随版本发布（sudoers 白名单无 cp，用 install 逐个就位；
+# 文件名白名单在服务端另有校验，此处不做过滤）
+if [ -d "$td/themes" ]; then
+    sudo mkdir -p "$rel_dir/themes"
+    for f in "$td/themes"/*.css; do
+        [ -f "$f" ] || continue
+        sudo install -m 0644 -o root -g "$SVC_GROUP" "$f" "$rel_dir/themes/$(basename "$f")"
+    done
+    echo "  [set] $rel_dir/themes（$(ls -1 "$td/themes"/*.css 2>/dev/null | wc -l | tr -d ' ') 个）"
+fi
 echo "  [set] $rel_dir"
 
 echo "-- 证书就位（缺失时） --"
@@ -775,6 +787,10 @@ run_app() {
         scp $SCP_OPTS "$bundle/dutymgr-linux-$garch" "$REMOTE:$APP_UPLOAD_DIR/dutymgr"
         scp $SCP_OPTS "$bundle/app.yaml" "$bundle/VERSION" \
             "$bundle/certs/server.crt" "$bundle/certs/server.key" "$REMOTE:$APP_UPLOAD_DIR/"
+        # 主题预设目录（Bundle themes/*.css；服务端缺目录时 fail-open）
+        if [ -d "$bundle/themes" ]; then
+            scp $SCP_OPTS -r "$bundle/themes" "$REMOTE:$APP_UPLOAD_DIR/"
+        fi
         ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
         rm -f "$script"
 }

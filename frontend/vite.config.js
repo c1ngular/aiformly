@@ -11,6 +11,11 @@ export default defineConfig({
         target: 'http://127.0.0.1:8443',
         changeOrigin: true,
       },
+      // 主题预设 CSS 同样由服务端提供（app.yaml app.theme 决定内容）
+      '/theme.css': {
+        target: 'http://127.0.0.1:8443',
+        changeOrigin: true,
+      },
     },
   },
 })

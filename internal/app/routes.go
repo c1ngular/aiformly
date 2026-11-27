@@ -26,6 +26,8 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	mux.HandleFunc("GET /api/health", healthH.Health)
 	// 登录是唯一公开端点（无会话）
 	mux.HandleFunc("POST /api/auth/login", authH.Login)
+	// 界面主题预设（公开无认证）：登录页同样需要主题；CSS 无敏感信息
+	mux.HandleFunc("GET /theme.css", api.NewTheme(cfg).Serve)
 
 	// 受会话保护的端点
 	authed := http.NewServeMux()

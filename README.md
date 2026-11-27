@@ -128,7 +128,7 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 4. **sudoers 白名单**：部署账号的 sudo 白名单由 `deploy:system` 安装（含 systemctl/journalctl 等），脚本升级后重跑 `deploy:system` 即可幂等更新。
 5. **Docker 构建网络**：本机构建镜像需代理（Taskfile 已内置 `host.docker.internal:10808`，apk 只认小写环境变量）；容器运行时不需要外网。
 6. **Docker 卷名前缀**：compose 会给卷加项目目录前缀，本仓库实际卷名为 `docker_dutymgr-data` / `docker_dutymgr-backups` / `docker_dutymgr-keys`；手工检查或修数据时勿挂错裸名卷。
-7. **展示配置**：`app.yaml` 的 `app.name`（系统名称）与 `app.company`（页脚版权公司名，留空只显示通用文案）为部署期配置，修改后需重启服务生效。
+7. **展示配置**：`app.yaml` 的 `app.name`（系统名称）、`app.company`（页脚版权公司名，留空只显示通用文案）与 `app.theme`（界面主题预设：`themes/` 目录下的 CSS 文件名，留空用内置默认）均为部署期配置，修改后需重启服务生效；官方 15 个预设与自定义主题指引见 [docs/theme_design.md](docs/theme_design.md)。
 8. **数据可见性**：普通用户的登记列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
 9. **登录限流**：默认 5 次/分钟/IP，连续失败会触发限流（429），稍候重试。
 10. **手机号必填**：创建用户必须提供合法 11 位手机号（`^1\d{10}$`）。

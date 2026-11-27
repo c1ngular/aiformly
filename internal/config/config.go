@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,12 +24,18 @@ type Config struct {
 	Limits        LimitsConfig        `yaml:"limits"`
 }
 
-// AppConfig 应用级展示配置（系统名称、公司名称等）。
+// AppConfig 应用级展示配置（系统名称、公司名称、界面主题等）。
 type AppConfig struct {
 	// Name 系统名称：登录页/logo/浏览器标题展示；缺省「舆情值班登记管理系统」。
 	Name string `yaml:"name"`
 	// Company 公司/组织名称：页脚版权信息展示；留空则只显示通用版权文案。
 	Company string `yaml:"company"`
+	// Theme 界面主题预设：themes/ 目录下的 CSS 文件名（不含扩展名，如 wechat-green）。
+	// 留空使用内置默认；非法值或文件缺失自动回退内置默认（fail-open，不阻断启动）。
+	Theme string `yaml:"theme"`
+	// ThemeDir 主题 CSS 目录覆盖；留空按进程工作目录下 themes/ 解析
+	//（systemd 单元已设 WorkingDirectory=<应用目录>/current，Bundle 内含 themes/）。
+	ThemeDir string `yaml:"theme_dir"`
 }
 
 // AppDefaultName 系统名称缺省值（app.yaml 未配置 app.name 时生效）。
@@ -45,6 +52,29 @@ func (c *Config) AppName() string {
 // AppCompany 返回公司/组织名称（已去除首尾空白；可为空）。
 func (c *Config) AppCompany() string {
 	return strings.TrimSpace(c.App.Company)
+}
+
+// themeNameRE 主题预设名白名单：小写字母/数字开头，仅小写字母、数字、短横线、
+// 下划线，最长 64 字符；禁止路径分隔符与点号，从源头杜绝目录穿越。
+var themeNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// AppTheme 返回生效的主题预设名（已转小写清洗）；空、内置默认别名或非法值
+// 返回空串（使用内置默认主题）。主题属装饰性配置，一律 fail-open。
+func (c *Config) AppTheme() string {
+	name := strings.ToLower(strings.TrimSpace(c.App.Theme))
+	if name == "" || name == "default" || name == "none" || !themeNameRE.MatchString(name) {
+		return ""
+	}
+	return name
+}
+
+// AppThemeDir 返回主题 CSS 目录：显式配置优先（相对路径按进程工作目录解析），
+// 缺省 themes/（systemd 单元设置 WorkingDirectory=<应用目录>/current）。
+func (c *Config) AppThemeDir() string {
+	if dir := strings.TrimSpace(c.App.ThemeDir); dir != "" {
+		return dir
+	}
+	return "themes"
 }
 
 type ServerConfig struct {

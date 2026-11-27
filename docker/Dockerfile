@@ -33,6 +33,9 @@ RUN apk add --no-cache ca-certificates \
     && chown -R dutymgr:dutymgr /var/lib/dutymgr /var/backups/dutymgr /opt/dutymgr/certs /etc/dutymgr/keys
 
 COPY --from=build /out/dutymgr /usr/local/bin/dutymgr
+# 界面主题预设：app.theme 按进程工作目录下 themes/ 解析（docs/theme_design.md）
+WORKDIR /opt/dutymgr
+COPY themes/ /opt/dutymgr/themes/
 
 USER dutymgr
 

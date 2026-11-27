@@ -29,6 +29,9 @@ COPY --from=ca /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates
 COPY ${RELEASE}/dutymgr-linux-${TARGETARCH} /usr/local/bin/dutymgr
 COPY ${RELEASE}/certs/ /opt/dutymgr/certs/
 COPY ${RELEASE}/app.yaml /etc/dutymgr/app.yaml
+# 界面主题预设：app.theme 按进程工作目录下 themes/ 解析（docs/theme_design.md）
+WORKDIR /opt/dutymgr
+COPY ${RELEASE}/themes/ /opt/dutymgr/themes/
 
 RUN chmod 755 /usr/local/bin/dutymgr \
     && chmod 600 /opt/dutymgr/certs/server.key /opt/dutymgr/certs/server.crt \

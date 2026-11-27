@@ -4,6 +4,7 @@
 # 产物 release/<version>/:
 #   dutymgr-linux-amd64 / dutymgr-linux-arm64   服务端二进制（内嵌前端，CGO=0 静态）
 #   certs/server.crt / certs/server.key         服务端 TLS 证书
+#   themes/*.css                                界面主题预设（docs/theme_design.md）
 #   app.yaml                                    运行期配置基线
 #   VERSION / SHA256SUMS
 #
@@ -78,7 +79,7 @@ fi
 # ---------- 服务端多架构矩阵 ----------
 OUT="release/$VERSION"
 rm -rf "$OUT"
-mkdir -p "$OUT/certs"
+mkdir -p "$OUT/certs" "$OUT/themes"
 
 echo "构建服务端二进制 ($VERSION):"
 # 版本注入：二进制内可查（-version / 启动日志 / API 页脚展示）
@@ -96,13 +97,19 @@ cp certs/https/server.crt "$OUT/certs/"
 cp certs/https/server.key "$OUT/certs/"
 chmod 600 "$OUT/certs/server.crt" "$OUT/certs/server.key"
 cp config/app.yaml "$OUT/app.yaml"
+# 主题预设随包分发（服务端 fail-open：themes/ 缺失时回退内置默认）
+if ls themes/*.css >/dev/null 2>&1; then
+    cp themes/*.css "$OUT/themes/"
+    echo "主题预设: $(ls -1 themes/*.css | wc -l | tr -d ' ') 个"
+fi
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 
 echo "生成校验和..."
 (
     cd "$OUT" &&
     $SHA256 dutymgr-linux-amd64 dutymgr-linux-arm64 \
-        certs/server.crt certs/server.key app.yaml VERSION > SHA256SUMS
+        certs/server.crt certs/server.key app.yaml VERSION \
+        $(cd "$OUT" && ls themes/*.css 2>/dev/null || true) > SHA256SUMS
 )
 
 echo
