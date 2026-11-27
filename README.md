@@ -13,9 +13,10 @@
 
 ```
 ├── cmd/
-│   ├── dutymgr/            # 生产入口
+│   ├── dutymgr/            # 生产入口（-version 打印版本号）
 │   ├── dev/                # 本地开发入口（127.0.0.1:8443，TLS 关闭，/tmp 隔离目录）
 │   ├── cert-tool/          # CA/HTTPS 证书生成、签发、校验 CLI
+│   ├── reset-admin/        # 运维工具：重置 admin 密码（引导密码丢失时应急）
 │   ├── ca-windows-client-installer/   # Windows CA 客户端安装器（内嵌 ca.crt）
 │   ├── ca-windows-client-uninstaller/ # Windows CA 客户端卸载器
 │   └── smoke/              # 冒烟检查（预留）
@@ -29,6 +30,7 @@
 │   ├── db/                 # SQLite 打开、迁移调度
 │   ├── fields/             # 字段类型系统（校验、取值）
 │   ├── middleware/         # 会话/CSRF/安全头
+│   ├── version/            # 版本号解析（ldflags 注入 → VCS 烙印 → dev）
 │   └── windowsca/          # Windows 证书信任逻辑
 ├── migrations/             # SQL 迁移（启动时自动执行）
 ├── frontend/               # Vue 3 前端（views 按页面组织）
@@ -50,6 +52,8 @@
 | 系统管理 | 审计日志、在线会话管理、备份/恢复、运行配置 | — |
 | 附件 | 上传/下载（按 id，登录即可下载） | 同左 |
 | 导出 | Excel 导出 + 批量删除（≤500，归属校验） | 仅本人记录 |
+
+附件生命周期：删除登记（单个/批量）或编辑移除附件后，不再被任何登记引用的上传记录与磁盘文件会被自动清理；引用扫描失败时跳过（宁留孤儿不误删在用文件）。
 
 安全要点：argon2id、CSRF 全覆盖（写请求需 `X-CSRF-Token`）、路径穿越拒绝、越权 403、配置文件无密钥泄漏。
 
@@ -81,9 +85,14 @@ task cert:rotate        # 一键轮换（recreate→sign→verify）
 ### 构建与发布包
 
 ```sh
-task build:release      # 版本化 Release Bundle（release/<git描述>/，含证书新鲜度门禁）
-task build:win-clients  # Windows CA 客户端（内嵌当前 ca.crt，CA 变更后必须重建）
+git tag -a v1.0.0 -m "..."   # 版本号来源：git describe --tags --always --dirty
+task build:release           # 版本化 Release Bundle（release/<git描述>/，含证书新鲜度门禁）
+task build:win-clients       # Windows CA 客户端（内嵌当前 ca.crt，CA 变更后必须重建）
 ```
+
+版本号在构建时烙进产物，不可配置：`dutymgr -version`、启动日志、页脚版权、
+`/api/app-config`、系统管理「应用」分组（含数据库结构版本）均展示同一来源。
+详见 [docs/versioning.md](docs/versioning.md)。
 
 ### Docker 测试环境（生产部署前验证，与生产同一发布包）
 
@@ -113,17 +122,20 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 
 ## 注意事项
 
-1. **初始密码**：首次启动引导的管理员初始密码只打印一次，登录后立即改密；`docker:reset` 会清空数据卷并重新引导。
+1. **初始密码**：首次启动引导的管理员初始密码只打印一次，登录后立即改密；`docker:reset` 会清空数据卷并重新引导。引导密码彻底丢失时可用 `go run ./cmd/reset-admin -db <库文件路径>` 重置（随机新密码打印到 stdout，密码哈希与应用同算法）。
 2. **备份与恢复**：启动即自动备份 + 周期备份；生产备份加密密钥在 `/etc/dutymgr/keys/backup.key`，丢失即无法解密历史备份；**恢复备份后需重启服务生效**，且恢复会将数据库回滚到快照时点（会话/密码一并回退）。
 3. **CA 轮换联动**：`cert:ca:recreate` 后必须重建 Windows CA 客户端（`build:win-clients`）并重新分发，否则客户端无法建立信任。
 4. **sudoers 白名单**：部署账号的 sudo 白名单由 `deploy:system` 安装（含 systemctl/journalctl 等），脚本升级后重跑 `deploy:system` 即可幂等更新。
 5. **Docker 构建网络**：本机构建镜像需代理（Taskfile 已内置 `host.docker.internal:10808`，apk 只认小写环境变量）；容器运行时不需要外网。
-6. **数据可见性**：普通用户的登记列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
-7. **登录限流**：默认 5 次/分钟/IP，连续失败会触发限流（429），稍候重试。
-8. **手机号必填**：创建用户必须提供合法 11 位手机号（`^1\d{10}$`）。
+6. **Docker 卷名前缀**：compose 会给卷加项目目录前缀，本仓库实际卷名为 `docker_dutymgr-data` / `docker_dutymgr-backups` / `docker_dutymgr-keys`；手工检查或修数据时勿挂错裸名卷。
+7. **展示配置**：`app.yaml` 的 `app.name`（系统名称）与 `app.company`（页脚版权公司名，留空只显示通用文案）为部署期配置，修改后需重启服务生效。
+8. **数据可见性**：普通用户的登记列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
+9. **登录限流**：默认 5 次/分钟/IP，连续失败会触发限流（429），稍候重试。
+10. **手机号必填**：创建用户必须提供合法 11 位手机号（`^1\d{10}$`）。
 
 ## 更多文档
 
+- [docs/versioning.md](docs/versioning.md) — 版本号体系（来源/注入点/展示面/发布流程）
 - [docs/deploy_design.md](docs/deploy_design.md) — 部署体系设计（Bundle 结构、SSH 流程、验证阶梯、已知问题）
 - [docs/entry_design.md](docs/entry_design.md) — 登记模块设计
 - [docs/field_design.md](docs/field_design.md) — 字段类型系统设计

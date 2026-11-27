@@ -123,8 +123,8 @@ tasks:
     desc: 生成/重建 Docker 测试证书（docker/test-certs，localhost SAN）
     cmd: sh docker/setup-certs.sh
   docker:up:
-    desc: 启动测试容器（缺省源码镜像；DUTYMGR_IMAGE=dutymgr:bundle 用发布镜像）
-    cmd: docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
+    desc: 启动测试容器（缺省源码镜像；DUTYMGR_IMAGE=dutymgr:bundle 用发布镜像；--build 重建时自动注入 git 版本）
+    cmd: DUTYMGR_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
   docker:build:bundle:
     desc: 用最新 Release Bundle 构建 dutymgr:bundle 镜像（代理 10808 在线则走代理，否则直连）
     cmd: |

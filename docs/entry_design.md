@@ -86,6 +86,11 @@ AND EXISTS (SELECT 1 FROM entry_values v
   user → t-select（数据源 `GET /api/users` 拉姓名，multiple 按 config）；upload → t-upload 自定义 request 调 `POST /api/uploads`（kind=字段类型，成功回填 upload id 列表）；
   richtext → wangEditor（新增前端依赖 @wangeditor/editor-for-vue@next）
 - 提交体 `{values: {field_id: value}}`；upload 值 = 逗号分隔 upload id
+- 附件生命周期：登记值与 uploads 表无外键（只存 id 串），删除/编辑登记不会级联到 uploads。
+  服务端在单删/批删登记、编辑移除附件后做孤儿清理——候选 upload id 重新扫描全库
+  上传类字段值（仅 image/video/audio/file 类型，避免误认 user 等同为数字串的字段），
+  仍被引用的剔除，其余删行并尽力删盘文件；引用扫描或删行失败整体跳过（宁留孤儿不误删）。
+  注意：表单里已上传但未随登记保存的文件不在此清理范围（草稿孤儿），如需治理可加周期清扫
 
 ## 6. 需要新增的东西
 

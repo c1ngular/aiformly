@@ -118,6 +118,11 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
 | verify | 同一 curl health 检查，目标 https://localhost |
 
 实现：`docker/Dockerfile.release` 直接 COPY Bundle 内二进制（`TARGETARCH` 自动选架构）；compose 经 `DUTYMGR_IMAGE=dutymgr:bundle` 切换运行 Bundle 镜像（缺省仍为源码构建）。
+
+版本注入：容器内无 `.git`，Go 的 VCS 烙印不可用。源码镜像经 compose `APP_VERSION` 构建参数接收
+`DUTYMGR_VERSION`（`task docker:up -- --build` 已自动传 `git describe`）；Bundle 镜像无需注入——
+二进制由 build_release.sh 构建时已烙印（详见 [versioning.md](versioning.md)）。
+
 证书：`docker/cert.docker.yaml`（SAN localhost/127.0.0.1）独立于生产 cert.yaml；`docker/setup-certs.sh` 生成。
 
 ## 7. 实施路线图（已完成，2026-11-25）
@@ -136,3 +141,6 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
   才注入 `--build-arg http(s)_proxy`（小写变量），离线时直连构建。容器运行时不需要外网。
 - Windows 安装包与 CA 的一致性依赖构建顺序，由 §4 门禁兜底。
 - SQLite 无主从：单实例假设；备份/快照是唯一恢复手段，app 阶段强制先快照。
+- **卷名前缀**：compose 按项目目录给卷加前缀，实际卷名为 `docker_dutymgr-data` /
+  `docker_dutymgr-backups` / `docker_dutymgr-keys`。手工检查/修数据时若挂错裸名卷
+  （`dutymgr-data`），会得到一个空库——SQLite 驱动对不存在的文件静默建空库，极易误判。
