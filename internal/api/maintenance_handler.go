@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // Maintenance 系统维护动作（superadmin）：应用数据层的检查与修复。

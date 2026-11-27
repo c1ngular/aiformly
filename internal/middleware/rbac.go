@@ -3,7 +3,7 @@ package middleware
 import (
 	"net/http"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // RequireAdmin 校验当前用户为管理员及以上（superadmin / admin，普通用户 403）。

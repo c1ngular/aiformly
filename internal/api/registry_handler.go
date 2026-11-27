@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // Registry 登记类型接口。

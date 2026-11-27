@@ -13,7 +13,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
+	"github.com/c1ngular/dutymgr/internal/fields"
 )
 
 // 导出记录数上限：防止无限制的全量导出拖垮内存。

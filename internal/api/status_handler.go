@@ -7,11 +7,11 @@ import (
 	"runtime"
 	"time"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/db"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/sysstats"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/db"
+	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/dutymgr/internal/sysstats"
+	"github.com/c1ngular/dutymgr/internal/version"
 )
 
 // Status 状态查看接口（superadmin）：应用 + 系统两级只读快照。

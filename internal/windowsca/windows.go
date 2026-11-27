@@ -12,7 +12,7 @@ import (
 	"strings"
 	"syscall"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/certificate"
+	"github.com/c1ngular/dutymgr/internal/certificate"
 )
 
 var (

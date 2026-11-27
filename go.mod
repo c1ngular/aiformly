@@ -1,4 +1,4 @@
-module gitea.f.lijiang.cn/ushow/dutymgr
+module github.com/c1ngular/dutymgr
 
 go 1.27.4
 

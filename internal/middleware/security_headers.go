@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // SecurityHeaders 按 app.yaml security.headers 设置安全响应头。

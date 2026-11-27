@@ -21,7 +21,7 @@ COPY frontend/dist/ ./frontend/dist/
 # （docker compose 传 DUTYMGR_VERSION，缺省 dev）
 ARG APP_VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags "-s -w -X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=${APP_VERSION}" \
+    -ldflags "-s -w -X github.com/c1ngular/dutymgr/internal/version.Version=${APP_VERSION}" \
     -o /out/dutymgr ./cmd/dutymgr
 
 # 运行阶段

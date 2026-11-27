@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/auth"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/auth"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // builtinAdminUsername 内置管理员的登录名（不可删除/停用/降级）。

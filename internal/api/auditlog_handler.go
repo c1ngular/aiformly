@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // AuditLogs 审计日志查询接口（只读，管理员专用）。

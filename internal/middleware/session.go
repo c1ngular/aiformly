@@ -6,8 +6,8 @@ import (
 
 	"database/sql"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/auth"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/auth"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 type ctxKey int

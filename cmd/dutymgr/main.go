@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"log"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/app"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/db"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
+	"github.com/c1ngular/dutymgr/internal/app"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/db"
+	"github.com/c1ngular/dutymgr/internal/version"
 )
 
 func main() {

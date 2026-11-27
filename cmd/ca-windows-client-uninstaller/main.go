@@ -14,9 +14,9 @@ import (
 	"fmt"
 	"os"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/certificate"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/windowsca"
+	"github.com/c1ngular/dutymgr/internal/certificate"
+	"github.com/c1ngular/dutymgr/internal/version"
+	"github.com/c1ngular/dutymgr/internal/windowsca"
 )
 
 //go:embed ca.crt

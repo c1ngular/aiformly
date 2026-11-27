@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 func testHandle(t *testing.T) *sql.DB {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
+	"github.com/c1ngular/dutymgr/internal/middleware"
 )
 
 // JSON 输出 JSON 响应。

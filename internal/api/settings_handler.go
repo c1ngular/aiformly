@@ -4,9 +4,9 @@ import (
 	"database/sql"
 	"net/http"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/settings"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/dutymgr/internal/settings"
 )
 
 // Settings 运行时设置接口（superadmin）：在线可调的行为开关。

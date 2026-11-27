@@ -71,7 +71,7 @@ cp "$CA" "$UNIN_SRC/ca.crt"
 # 版本可识别陈旧安装包）。文件名保持稳定——build_release.sh 以 mtime 比对
 # installer/windows/*.exe 与 ca.crt 的新鲜度，版本化文件名会永久误触发门禁。
 VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS="-s -w -X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=$VERSION"
+LDFLAGS="-s -w -X github.com/c1ngular/dutymgr/internal/version.Version=$VERSION"
 
 build_one() {
     src=$1; out=$2; arch=$3

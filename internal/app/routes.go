@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/frontend"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/api"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
+	"github.com/c1ngular/dutymgr/frontend"
+	"github.com/c1ngular/dutymgr/internal/api"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/middleware"
 )
 
 // newRouter 组装路由与中间件链。

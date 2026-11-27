@@ -1,5 +1,5 @@
 // Package version 应用版本号。
-// 发布构建通过 -ldflags "-X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=<git describe>" 注入；
+// 发布构建通过 -ldflags "-X github.com/c1ngular/dutymgr/internal/version.Version=<git describe>" 注入；
 // 未注入时回退 Go 工具链烙印的 VCS 信息（go build 在 git 仓库内自动记录），
 // 仍取不到则为 "dev"。
 package version

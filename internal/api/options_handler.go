@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // Options 选项集/选项管理接口。

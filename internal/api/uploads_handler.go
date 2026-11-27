@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/fields"
 )
 
 // Uploads 上传文件接口：上传落盘 + 内容下载/预览。

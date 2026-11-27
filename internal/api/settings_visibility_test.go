@@ -4,8 +4,8 @@ import (
 	"database/sql"
 	"testing"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/settings"
+	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/dutymgr/internal/settings"
 
 	_ "modernc.org/sqlite"
 )

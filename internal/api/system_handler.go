@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/auth"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/db"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/settings"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/version"
+	"github.com/c1ngular/dutymgr/internal/auth"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/db"
+	"github.com/c1ngular/dutymgr/internal/settings"
+	"github.com/c1ngular/dutymgr/internal/version"
 )
 
 // System 系统管理接口（超级管理员专用）：会话、备份、运行配置。

@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // backupPrefix 备份文件名前缀，保留期清理只处理该前缀的产物。

@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/fields"
 )
 
 // 字段标识：字母开头，仅字母/数字/_，最长 64

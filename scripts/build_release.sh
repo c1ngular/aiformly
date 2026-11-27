@@ -83,7 +83,7 @@ mkdir -p "$OUT/certs" "$OUT/themes"
 
 echo "构建服务端二进制 ($VERSION):"
 # 版本注入：二进制内可查（-version / 启动日志 / API 页脚展示）
-LDFLAGS="-s -w -X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=$VERSION"
+LDFLAGS="-s -w -X github.com/c1ngular/dutymgr/internal/version.Version=$VERSION"
 for arch in amd64 arm64; do
     GOOS=linux GOARCH=$arch CGO_ENABLED=0 \
         go build -trimpath -ldflags "$LDFLAGS" \

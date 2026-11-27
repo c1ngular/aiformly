@@ -9,7 +9,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 // Open 按配置打开 SQLite 连接。

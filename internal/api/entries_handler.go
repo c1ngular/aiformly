@@ -11,9 +11,9 @@ import (
 
 	"github.com/microcosm-cc/bluemonday"
 
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/fields"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/middleware"
+	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/fields"
+	"github.com/c1ngular/dutymgr/internal/middleware"
 )
 
 // Entries 登记记录接口：动态字段的增删改查 + 按字段筛选。

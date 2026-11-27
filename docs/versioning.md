@@ -10,7 +10,7 @@
 `internal/version.Current()` 按以下顺序解析：
 
 1. **ldflags 注入**（发布路径）：构建时
-   `-ldflags "-X gitea.f.lijiang.cn/ushow/dutymgr/internal/version.Version=<git describe>"`
+   `-ldflags "-X github.com/c1ngular/dutymgr/internal/version.Version=<git describe>"`
 2. **Go VCS 烙印**（兜底）：git 仓库内 `go build` 自动记录 vcs.revision/vcs.modified，
    返回 `git-<短哈希>[-dirty]`
 3. **`dev`**：两者皆不可得（如 tarball 构建、`go run`——go run 不做 VCS 烙印）

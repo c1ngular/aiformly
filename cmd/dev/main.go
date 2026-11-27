@@ -3,8 +3,8 @@
 package main
 
 import (
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/app"
-	"gitea.f.lijiang.cn/ushow/dutymgr/internal/config"
+	"github.com/c1ngular/dutymgr/internal/app"
+	"github.com/c1ngular/dutymgr/internal/config"
 )
 
 func main() {
