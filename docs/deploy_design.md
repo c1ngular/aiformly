@@ -22,7 +22,7 @@
 ```
 workstation                                server (RHEL 系 Linux, amd64/arm64)
 ───────────                                ──────────────────────────────
-build_release.sh ──► release/<version>/ ──► deploy_ssh.sh (SSH, dutyadmin)
+build_release.sh ──► release/<version>/ ──► deploy_ssh.sh (SSH, aiformly-admin)
   │                   ├─ aiformly 二进制        ├─ preflight（deployment.check_*）
   │                   ├─ server.crt/key        ├─ system 供给（幂等）
   │                   ├─ app.yaml              ├─ certs 推送（0600/0750）
@@ -93,7 +93,7 @@ backend:  go build (CGO=0) ◄────┘─ go:embed ──► aiformly-lin
 ### 5.2 阶段要点
 
 - **preflight**：`server.yaml deployment.check_*`（OS/openEuler、架构、systemd、firewalld、SSH key）；`app`/`certs` 在新机器上快速失败。
-- **system**：dutyadmin/aiformly 用户、目录树（server.yaml `directories`）、权限（`permissions`）、firewalld 规则、SSH 加固、SELinux（enforcing）。全部 ensure 语义。
+- **system**：aiformly-admin/aiformly 用户、目录树（server.yaml `directories`）、权限（`permissions`）、firewalld 规则、SSH 加固、SELinux（enforcing）。全部 ensure 语义。
 - **certs**：上传 server.crt/key → 服务器端归档旧文件（同 cert-tool 的 `archive/<时间戳>/` 模式）→ 权限 0600/0750 → restart → verify。
 - **app**：上传 Bundle → SHA256 校验 → DB 快照 → 解包至 `/opt/aiformly/releases/<version>/` → **`current` 符号链接原子切换** → restart → verify → 失败自动回滚。
 - **rollback**：切回上一版本符号链接（或 `--version`）→ restart → verify。仅逆转当前变更，不回滚数据库（SQLite 由升级前快照兜底，人工恢复）。

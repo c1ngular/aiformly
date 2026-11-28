@@ -1,7 +1,7 @@
 #!/bin/sh
 # deploy_ssh.sh —— AIFormly 生产部署（SSH 推送，幂等，全程无 root 登录）。
 #
-# 连接: config/cert.yaml  deploy 段（host/port/user/ssh_key，用户为 dutyadmin）
+# 连接: config/cert.yaml  deploy 段（host/port/user/ssh_key，用户为 aiformly-admin）
 # 供给: config/server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
 #
 # 部署目标：systemd + RHEL 系 Linux（firewalld/SELinux 语义），amd64/arm64
@@ -22,7 +22,7 @@
 #   --version <v>      rollback 指定目标版本
 #
 # 前提（一次性手动引导，之后本脚本全程无 root）:
-#   1. 目标服务器上已存在 cert.yaml deploy.user 指定的账号（dutyadmin），
+#   1. 目标服务器上已存在 cert.yaml deploy.user 指定的账号（aiformly-admin），
 #      且具备 sudo 权限（wheel 组即可）；root SSH 登录保持关闭。
 #   2. ~/.ssh/ 下已配置 deploy.ssh_key 对应的公钥（authorized_keys）。
 #   system 首次运行时会安装 /etc/sudoers.d/aiformly-deploy 命令白名单
@@ -199,7 +199,7 @@ PERM_KEY=$(sv_get permissions.private_key)
 # sudoers 命令白名单：仅限部署所需命令（deployment_commands 范围）
 SUDOERS_CONTENT=$(cat <<'EOF'
 # 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。
-# 限定 dutyadmin 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。
+# 限定 aiformly-admin 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。
 Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = \
     /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
     /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \

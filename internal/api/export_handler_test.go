@@ -8,7 +8,7 @@ import (
 // TestExportFilename 导出文件名清洗：非法字符剔除、去重复后缀、限长、空回退。
 func TestExportFilename(t *testing.T) {
 	cases := []struct{ in, wantPrefix, wantSuffix string }{
-		{"值班记录", "值班记录", ".xlsx"},
+		{"信息记录", "信息记录", ".xlsx"},
 		{"报告.xlsx", "报告", ".xlsx"},                     // 不产生 .xlsx.xlsx
 		{`a/b\c:d*e?f"g<h>i|j`, "abcdefghij", ".xlsx"}, // Windows 非法字符剔除
 	}

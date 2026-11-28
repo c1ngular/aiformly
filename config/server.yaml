@@ -54,14 +54,14 @@ ssh:
   permit_root_login: false
 
   allow_users:
-    - "dutyadmin"
+    - "aiformly-admin"
 
   apply_hardening_after_key_test: true
 
 # 系统用户
 users:
   admin:
-    name: "dutyadmin"
+    name: "aiformly-admin"
     create: true
     shell: "/bin/bash"
     sudo: true

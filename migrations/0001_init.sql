@@ -130,7 +130,7 @@ CREATE UNIQUE INDEX idx_fields_type_key ON fields (registry_type_id, key);
 CREATE INDEX idx_fields_type_sort ON fields (registry_type_id, sort_order);
 
 -- ---------- 信息数据 ----------
--- 不内置业务列：值班人、值班日期等都是普通字段（修改权限由 RBAC 控制）
+-- 不内置业务列：经办人、发生日期等都是普通字段（读写归属由 entries 创建者与角色校验控制）
 CREATE TABLE entries (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     registry_type_id INTEGER NOT NULL REFERENCES registry_types (id) ON DELETE CASCADE,

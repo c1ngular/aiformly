@@ -66,7 +66,7 @@ func TestNormalizeConfigTypeMismatch(t *testing.T) {
 
 func TestValidateText(t *testing.T) {
 	d := def(t, "text")
-	if err := d.ValidateValue("值班正常"); err != nil {
+	if err := d.ValidateValue("已完成"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.ValidateValue(strings.Repeat("字", 201)); err == nil {

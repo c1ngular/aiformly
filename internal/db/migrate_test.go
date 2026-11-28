@@ -23,7 +23,7 @@ func TestMigrateFieldTypesRebuild(t *testing.T) {
 		t.Fatalf("全量迁移: %v", err)
 	}
 
-	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('duty', '值班')`); err != nil {
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('demo', '示例类型')`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -37,7 +37,7 @@ func TestMigrateFieldTypesRebuild(t *testing.T) {
 	// CHECK 约束已移除：注册表外的类型串应可写入（合法性由 Go 侧校验）
 	if _, err := handle.Exec(`
 		INSERT INTO fields (registry_type_id, key, name, field_type, config)
-		VALUES (1, 'owner', '值班人', 'user', '{"multiple":1}')`); err != nil {
+		VALUES (1, 'owner', '经办人', 'user', '{"multiple":1}')`); err != nil {
 		t.Fatalf("任意 field_type 应可写入（CHECK 已移除）: %v", err)
 	}
 

@@ -235,7 +235,7 @@ const columns = [
         @submit.prevent
       >
         <t-form-item label="名称" name="name" required-mark>
-          <t-input v-model="createForm.name" placeholder="如：设备巡检 / 信息报送" />
+          <t-input v-model="createForm.name" placeholder="如：事件上报 / 周报" />
         </t-form-item>
         <t-form-item label="编码" name="code" required-mark>
           <t-input v-model="createForm.code" placeholder="小写字母开头，创建后不可修改" />
