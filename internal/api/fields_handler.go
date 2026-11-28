@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -114,6 +115,9 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	configJSON, err := def.NormalizeConfig(body.Config)
 	if err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.checkUploadSizeCap(w, def, configJSON) {
 		return
 	}
 	// 唯一开关白名单（服务端强制；前端仅按 supports_unique 隐藏开关）
@@ -237,6 +241,9 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	configJSON, err := def.NormalizeConfig(body.Config)
 	if err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.checkUploadSizeCap(w, def, configJSON) {
 		return
 	}
 	// 唯一开关白名单（服务端强制；前端仅按 supports_unique 隐藏开关）
@@ -502,6 +509,27 @@ func (h *Fields) optionSetExists(w http.ResponseWriter, id int64) bool {
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM option_sets WHERE id = ?`, id).Scan(&n); err != nil || n == 0 {
 		Error(w, http.StatusBadRequest, "关联的选项集不存在")
+		return false
+	}
+	return true
+}
+
+// checkUploadSizeCap 上传类字段 config.max_size_mb 不得超过该类别的全局单文件上限
+// （全局上限在 /api/uploads 把关；字段级上限在填报保存时对照 uploads.size 强制，
+// 见 fields.ValidateValueFull）。非上传类型直接放行。
+func (h *Fields) checkUploadSizeCap(w http.ResponseWriter, def *fields.FieldTypeDef, configJSON string) bool {
+	if def.UploadKind() == "" {
+		return true
+	}
+	cfg, err := fields.ParseConfig(def, configJSON)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	fieldMB := int(cfg["max_size_mb"].(float64))
+	if globalMB := h.cfg.Security.Upload.MaxSizeMB[def.UploadKind()]; globalMB > 0 && fieldMB > globalMB {
+		Error(w, http.StatusBadRequest,
+			fmt.Sprintf("字段单文件上限 %dMB 超过 %s 类别全局上限 %dMB", fieldMB, def.UploadKind(), globalMB))
 		return false
 	}
 	return true

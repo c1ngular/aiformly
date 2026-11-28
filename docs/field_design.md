@@ -125,7 +125,9 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 
 - **拒绝清单优先**：html/htm/svg/js/exe/bat/sh 等无论挂哪个 kind 都拒绝（svg 含 XSS 向量）。
 - `kind=document/archive` 的下载一律 `Content-Disposition: attachment`；image/video/audio 按 inline 返回且 `Content-Type` 用入库时的 mime。
-- `fields.config.max_size_mb` 只能 ≤ 全局上限（服务端校验），字段级 `max_count` 1-20。
+- `fields.config.max_size_mb` 字段保存时强制 ≤ 对应 kind 全局上限（fields_handler 拒绝）；
+  填报保存时对照 `uploads.size` 逐文件强制（ValidateValueFull，2026-11-29 补齐此前
+  「仅 schema 声明、实际未强制」的缺口）。字段级 `max_count` 1-20。
 - 存量上传不可删除（本轮无删除端点）：entry_values 以逗号分隔 id 引用，无法可靠反查引用关系；孤儿清理留待后续按引用表或定期任务处理。
 
 ### 6.3 配置
@@ -168,8 +170,9 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 1 必填     required=1 且值为空 → 400
 2 格式     按 Storage/类型：number→ParseFloat、date/datetime→ISO8601、
            user→user_id 存在 users 表（multiple 时逗号分隔逐个校验）、
-           url/email→格式、file→逗号分隔 upload id 存在且 kind 匹配
-3 范围     config：min/max/decimal_places、max_length、max_count、max_size_mb(上传时)
+           url/email→格式、document/archive→逗号分隔 upload id 存在且 kind 匹配、
+           单文件大小 ≤ 字段级 max_size_mb（对照 uploads.size）
+3 范围     config：min/max/decimal_places、max_length、max_count
 4 选项集   select/multiselect 值 ∈ 选项集启用项（option_set_id 引用规则不变）
 ```
 

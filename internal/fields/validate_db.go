@@ -65,7 +65,13 @@ func ValidateValueFull(handle *sql.DB, ref FieldRef, value string) error {
 		}
 	case def.isUpload():
 		parts, _ := idParts(value)
-		if err := uploadsExist(handle, def.UploadKind(), parts); err != nil {
+		// 字段级单文件上限：对照 uploads.size 强制（上传接口先于字段提交，
+		// 全局类别上限在 /api/uploads 把关，字段级上限在此把关）
+		maxBytes := int64(0)
+		if mb, ok := cfg["max_size_mb"].(float64); ok && mb > 0 {
+			maxBytes = int64(mb) << 20
+		}
+		if err := uploadsExist(handle, def.UploadKind(), maxBytes, parts); err != nil {
 			return err
 		}
 	}
@@ -109,38 +115,46 @@ func usersExist(handle *sql.DB, ids []string) error {
 	return nil
 }
 
-func uploadsExist(handle *sql.DB, kind string, ids []string) error {
+func uploadsExist(handle *sql.DB, kind string, maxBytes int64, ids []string) error {
 	placeholders := strings.Repeat("?,", len(ids))
 	args := make([]any, 0, len(ids)+1)
 	for _, id := range ids {
 		args = append(args, id)
 	}
 	rows, err := handle.Query(
-		`SELECT id, kind FROM uploads WHERE id IN (`+placeholders[:len(placeholders)-1]+`)`,
+		`SELECT id, kind, size FROM uploads WHERE id IN (`+placeholders[:len(placeholders)-1]+`)`,
 		args...)
 	if err != nil {
 		return fmt.Errorf("校验上传文件失败: %w", err)
 	}
 	defer rows.Close()
-	kinds := map[int64]string{}
+	type uploadRow struct {
+		kind string
+		size int64
+	}
+	uploads := map[int64]uploadRow{}
 	for rows.Next() {
 		var id int64
-		var k string
-		if err := rows.Scan(&id, &k); err != nil {
+		var u uploadRow
+		if err := rows.Scan(&id, &u.kind, &u.size); err != nil {
 			return fmt.Errorf("校验上传文件失败: %w", err)
 		}
-		kinds[id] = k
+		uploads[id] = u
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("校验上传文件失败: %w", err)
 	}
-	if len(kinds) != len(ids) {
+	if len(uploads) != len(ids) {
 		return fmt.Errorf("包含不存在或无效的上传文件")
 	}
 	for _, id := range ids {
 		idNum, err := strconv.ParseInt(id, 10, 64)
-		if err != nil || kinds[idNum] != kind {
+		if err != nil || uploads[idNum].kind != kind {
 			return fmt.Errorf("文件 id %s 的类型与字段不符", id)
+		}
+		// maxBytes<=0 视为不限制（config 异常时兜底，不误伤存量值）
+		if maxBytes > 0 && uploads[idNum].size > maxBytes {
+			return fmt.Errorf("文件 %s 超过字段单文件上限（%d MB）", id, maxBytes>>20)
 		}
 	}
 	return nil
