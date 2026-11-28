@@ -424,20 +424,36 @@ onBeforeUnmount(() => {
 <!-- 打印样式必须全局（需隐藏布局层 chrome），固定白底黑字：纸面/PDF 是固定白色介质 -->
 <style>
 @media print {
+  /* 只打印信息数据：整树不可见，仅详情卡片子树可见（不受布局结构/主题影响）；
+     布局 chrome 再叠加 display:none 移出排版流，避免产生空白页 */
+  body * {
+    visibility: hidden !important;
+  }
+  .entry-detail,
+  .entry-detail * {
+    visibility: visible !important;
+  }
   .t-header,
   .t-aside,
+  .t-footer,
   .page-footer,
-  .license-banner {
+  .license-banner,
+  .t-image-viewer,
+  .entry-detail .detail-actions {
     display: none !important;
+  }
+  .entry-detail {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #fff;
   }
   body {
     background: #fff !important;
   }
-  .entry-detail .detail-actions {
-    display: none !important;
-  }
   .detail-card {
-    max-width: none;
+    max-width: none !important;
     border: none !important;
     box-shadow: none !important;
   }
