@@ -7,9 +7,9 @@ const state = ref('disabled') // disabled/valid/grace/expired（与服务端状�
 const info = ref({})
 const loaded = ref(false)
 
-// 只读模式：expired 且配置过授权时为 true（disabled 视为未启用，不设限）
+// 只读模式：expired 且启用过授权时为 true（disabled/加载失败不设限，行为与启用前一致）
 export const licenseReadonly = computed(
-  () => loaded.value && state.value === 'expired' && info.value.license_id !== undefined,
+  () => loaded.value && state.value === 'expired',
 )
 
 export const licenseState = state

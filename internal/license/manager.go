@@ -99,20 +99,30 @@ func (m *Manager) Reload() error {
 
 // State 返回当前状态：基于最近有效 claims 与当前时间动态推导。
 func (m *Manager) State() State {
+	s, _ := m.Snapshot()
+	return s
+}
+
+// Snapshot 一次性取回状态与最近有效 claims，避免调用方两次加锁间
+// 出现状态与 claims 代际错配（自查与上传回显使用）。
+func (m *Manager) Snapshot() (State, *Claims) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.stateLocked(), m.claims
+}
+
+func (m *Manager) stateLocked() State {
 	if m.path == "" {
 		return StateDisabled
 	}
-	m.mu.RLock()
-	claims := m.claims
-	m.mu.RUnlock()
-	if claims == nil {
+	if m.claims == nil {
 		return StateExpired
 	}
 	now := m.nowFn()
 	switch {
-	case now.Before(claims.Expires):
+	case now.Before(m.claims.Expires):
 		return StateValid
-	case now.Before(claims.Expires.Add(GracePeriod)):
+	case now.Before(m.claims.Expires.Add(GracePeriod)):
 		return StateGrace
 	default:
 		return StateExpired

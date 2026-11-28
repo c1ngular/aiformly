@@ -54,7 +54,7 @@ internal/license/
 └── license_test.go // 测试签名密钥覆盖过期/篡改/缺失/热更新路径
 ```
 
-- **Manager**：启动时 `Load(cfg)` 一次，之后 `atomic.Pointer` 持有已验证状态；后台每日复查（对齐 `cleanupLoop`/`backupLoop` 模式）——续期文件落盘后**无需重启**即生效；`POST /api/license` 成功后立即触发一次 Reload，前端即刻解除只读。
+- **Manager**：启动时 `Load(cfg)` 一次，之后 RWMutex 持有已验证状态（`Snapshot()` 一次性取回状态与 claims，供自查与上传回显避免代际错配）；后台每日复查（对齐 `cleanupLoop`/`backupLoop` 模式）——续期文件落盘后**无需重启**即生效；`POST /api/license` 成功后立即触发一次 Reload，前端即刻解除只读。
 - **策略常量**（刻意极小，全部代码定义）：
 
 ```go

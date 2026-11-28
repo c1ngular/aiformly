@@ -154,12 +154,13 @@ function onDropdownClick(data) {
 }
 
 // ========== 授权横幅（docs/license_design.md §5） ==========
-// 琥珀色到期提醒仅管理员可见（普通用户无能为力，不制造噪音）；
-// 过期只读红横幅向全体用户广播——他们需要知道为什么填报按钮不可用。
+// 琥珀色到期提醒仅超级管理员可见（续期上传是超管权限，管理员/普通用户
+// 无能为力，不制造噪音）；过期只读红横幅向全体用户广播——他们需要知道
+// 为什么填报按钮不可用。
 const licState = licenseState
 const licInfo = licenseInfo
 const licAdminWarn = computed(() => {
-  if (!isAdmin.value) return null
+  if (!isSuperAdmin.value) return null
   if (licState.value === 'grace') {
     // 剩余宽限期天数按 grace_until 计算（days_left 相对到期日已为负）
     const graceMs = new Date(licInfo.value.grace_until || 0).getTime() - Date.now()

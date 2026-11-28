@@ -37,10 +37,10 @@ type licenseStatus struct {
 	WarnDays   int        `json:"warn_days"`             // 到期前提醒窗口（前端计算琥珀横幅起点）
 }
 
-// status 组装当前状态响应。
+// status 组装当前状态响应。Snapshot 一次取回状态与 claims，避免代际错配。
 func (h *LicenseHandler) status() licenseStatus {
-	st := licenseStatus{State: string(h.mgr.State()), WarnDays: license.WarnBeforeDays}
-	claims := h.mgr.Claims()
+	state, claims := h.mgr.Snapshot()
+	st := licenseStatus{State: string(state), WarnDays: license.WarnBeforeDays}
 	if claims == nil {
 		return st
 	}
@@ -82,9 +82,13 @@ func (h *LicenseHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
 	if err != nil || len(data) == 0 {
 		Error(w, http.StatusBadRequest, "授权文件读取失败或为空")
+		return
+	}
+	if len(data) > 1<<20 {
+		Error(w, http.StatusBadRequest, "授权文件过大（上限 1MiB），请确认文件来自签发方")
 		return
 	}
 
@@ -102,12 +106,25 @@ func (h *LicenseHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 先落盘（单一事实源：磁盘与内存一致），失败则不切换状态
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		Error(w, http.StatusInternalServerError, "授权文件目录创建失败")
+	// 原子落盘（临时文件 + rename）：杜绝半写文件让下次启动撞上 fail-fast
+	// 验签而拒绝启动；CreateTemp 默认 0600，经 rename 继承到正式路径
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".license-*")
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "授权文件写入失败")
 		return
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }() // rename 成功后删除报 ENOENT，忽略
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		Error(w, http.StatusInternalServerError, "授权文件写入失败")
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		Error(w, http.StatusInternalServerError, "授权文件写入失败")
+		return
+	}
+	if err := os.Rename(tmpName, path); err != nil {
 		Error(w, http.StatusInternalServerError, "授权文件写入失败")
 		return
 	}
