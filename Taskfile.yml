@@ -123,8 +123,15 @@ tasks:
     desc: 生成/重建 Docker 测试证书（docker/test-certs，localhost SAN）
     cmd: sh docker/setup-certs.sh
   docker:up:
-    desc: 启动测试容器（缺省源码镜像；AIFORMLY_IMAGE=aiformly:bundle 用发布镜像；--build 重建时自动注入 git 版本）
-    cmd: AIFORMLY_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
+    desc: 启动测试容器（缺省源码镜像；AIFORMLY_IMAGE=aiformly:bundle 用发布镜像；--build 重建时自动注入 git 版本；config/bootstrap.password 存在时自动供给 keys 卷并重启，供全新引导读取）
+    cmd: |
+      AIFORMLY_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
+      if [ -f config/bootstrap.password ]; then
+        docker cp config/bootstrap.password aiformly-test:/etc/aiformly/keys/bootstrap.password
+        docker exec -u root aiformly-test chown aiformly:aiformly /etc/aiformly/keys/bootstrap.password
+        docker restart aiformly-test >/dev/null
+        echo "bootstrap.password 已供给容器（属主 aiformly）"
+      fi
   docker:build:bundle:
     desc: 用最新 Release Bundle 构建 aiformly:bundle 镜像（代理 10808 在线则走代理，否则直连）
     cmd: |

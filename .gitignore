@@ -2,6 +2,9 @@
 certs/
 docker/test-certs/
 
+# 实例凭据：内置管理员引导密码文件（bootstrap.admin.password_file 指向的本地文件）
+config/bootstrap.password
+
 # 构建产物
 bin/
 installer/
