@@ -242,11 +242,13 @@ function uniqueSupported(code) {
   return true
 }
 
-// user 类型切到允许多选时，自动关闭唯一开关（与服务端白名单一致）
+// user 类型切到允许多选时，自动关闭唯一开关（与服务端白名单一致）；
+// 换到不支持唯一的类型（区间/switch/上传/多选等）时同样复位，
+// 避免开关随类型隐藏后残留 true，提交时被服务端 400
 watch(
-  () => form.config.multiple,
-  (v) => {
-    if (form.field_type === 'user' && Number(v) === 1) {
+  () => [form.field_type, form.config.multiple],
+  ([type, multiple]) => {
+    if (!uniqueSupported(type) || (type === 'user' && Number(multiple) === 1)) {
       form.unique = false
     }
   },

@@ -9,10 +9,16 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// TestUniqueSupported 唯一白名单：单值类型支持；多值（逗号拼接）类型排除；
-// user 仅 multiple=0 支持。
+// TestUniqueSupported 唯一白名单：单值类型支持；多值（逗号拼接）/复合值/值域
+// 过小的类型排除；user 仅 multiple=0 支持。
+// 名单与类型目录逐一对照（防目录调整后 unique 元数据漏改）。
 func TestUniqueSupported(t *testing.T) {
-	supported := []string{"text", "textarea", "number", "date", "datetime", "select", "url", "email", "richtext"}
+	supported := []string{
+		"text", "textarea", "number", "date", "datetime", "select", "url", "email",
+		"richtext",
+		// 2026-11-29 扩编的单值类型
+		"phone", "landline", "idcard", "time", "color",
+	}
 	for _, code := range supported {
 		def, ok := Get(code)
 		if !ok {
@@ -26,7 +32,12 @@ func TestUniqueSupported(t *testing.T) {
 		}
 	}
 
-	unsupported := []string{"multiselect", "image", "video", "audio", "document", "archive"}
+	unsupported := []string{
+		// 逗号拼接多值
+		"multiselect", "image", "video", "audio", "document", "archive",
+		// 复合值（start,end）与值域过小（0/1）
+		"daterange", "timerange", "switch",
+	}
 	for _, code := range unsupported {
 		def, ok := Get(code)
 		if !ok {
@@ -34,6 +45,9 @@ func TestUniqueSupported(t *testing.T) {
 		}
 		if UniqueSupportedJSON(def, "{}") {
 			t.Errorf("类型 %s 不应支持唯一", code)
+		}
+		if def.SupportsUnique {
+			t.Errorf("类型 %s 的 supports_unique 元数据应为 false", code)
 		}
 	}
 
