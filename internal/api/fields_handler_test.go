@@ -1,12 +1,18 @@
 package api
 
 import (
+	"database/sql"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/migrations"
+
+	_ "modernc.org/sqlite"
 )
 
 // TestCheckUploadSizeCap 上传类字段 config.max_size_mb ≤ 对应类别全局上限
@@ -42,4 +48,59 @@ func TestCheckUploadSizeCap(t *testing.T) {
 func rec(t *testing.T) *httptest.ResponseRecorder {
 	t.Helper()
 	return httptest.NewRecorder()
+}
+
+// TestFieldsListByType 列表接口回归：SELECT 列数必须与 scanField 一致
+// （曾因多写一列 tips 导致 Scan 失败、列表恒 500）。
+func TestFieldsListByType(t *testing.T) {
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("打开内存库: %v", err)
+	}
+	defer handle.Close()
+	if err := db.Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("迁移: %v", err)
+	}
+	res, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('demo', '演示')`)
+	if err != nil {
+		t.Fatalf("建类型: %v", err)
+	}
+	typeID, _ := res.LastInsertId()
+	if _, err := handle.Exec(`
+		INSERT INTO fields (registry_type_id, key, name, tips, default_value, field_type, required, unique_flag, option_set_id, config, sort_order, enabled)
+		VALUES (?, 'title', '标题', '必填项', '默认值', 'text', 0, 0, NULL, '{}', 0, 1),
+		       (?, 'count', '数量', '', '', 'number', 0, 0, NULL, '{}', 1, 1)`,
+		typeID, typeID); err != nil {
+		t.Fatalf("建字段: %v", err)
+	}
+
+	h := NewFields(&config.Config{}, handle)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/api/registry-types/1/fields", nil)
+	r.SetPathValue("id", "1")
+	h.ListByType(w, r)
+	if w.Code != 200 {
+		t.Fatalf("ListByType = %d %s, want 200", w.Code, w.Body.String())
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("响应不是 JSON 数组: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("返回 %d 个字段, want 2", len(list))
+	}
+	for _, f := range list {
+		if _, ok := f["tips"]; !ok {
+			t.Error("响应缺少 tips 字段")
+		}
+		if _, ok := f["default_value"]; !ok {
+			t.Error("响应缺少 default_value 字段")
+		}
+	}
+	if list[0]["tips"] != "必填项" || list[0]["default_value"] != "默认值" {
+		t.Errorf("tips/default_value 回读不一致: %v", list[0])
+	}
+	if !strings.Contains(w.Body.String(), `"field_type":"text"`) {
+		t.Errorf("响应缺少 field_type: %s", w.Body.String())
+	}
 }

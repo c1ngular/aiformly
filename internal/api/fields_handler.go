@@ -57,7 +57,7 @@ func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.handle.Query(`
 		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
-		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, default_value, tips
+		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, default_value
 		FROM fields WHERE registry_type_id = ?
 		ORDER BY sort_order, id`, typeID)
 	if err != nil {
