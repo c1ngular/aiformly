@@ -19,7 +19,7 @@
 │   ├── reset-admin/        # 运维工具：重置 admin 密码（引导密码丢失时应急）
 │   ├── ca-windows-client-installer/   # Windows CA 客户端安装器（内嵌 ca.crt）
 │   ├── ca-windows-client-uninstaller/ # Windows CA 客户端卸载器
-│   └── smoke/              # 冒烟检查（预留）
+│   └── reset-admin/        # 运维工具：重置 admin 密码（引导密码丢失时应急）
 ├── internal/
 │   ├── api/                # HTTP handlers（用户/类型/字段/记录/统计/导出/审计/备份…）
 │   ├── app/                # 应用装配与路由注册
