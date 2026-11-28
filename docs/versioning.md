@@ -1,4 +1,4 @@
-# Aiformly 版本号体系
+# AIFormly 版本号体系
 
 一次构建产生一个版本号，贯穿二进制、API、页面与安装包。版本号是**构建事实，不可配置**——
 不存在 app.yaml 字段，运行期无法伪造，保证「页脚显示什么，跑的就是什么」。
@@ -30,7 +30,7 @@
 | 位置 | 形式 |
 |---|---|
 | `aiformly -version` | 单行版本号后退出 |
-| 启动日志 | `Aiformly <版本> 监听 <addr>（TLS=…）` |
+| 启动日志 | `AIFormly <版本> 监听 <addr>（TLS=…）` |
 | 页脚 | `Copyright © 2026 <公司名>. All Rights Reserved · <版本>`（公司名未配置则省略） |
 | `GET /api/app-config` | `{"name","company","version"}`（登录可读；登录页的未授权请求拿不到版本） |
 | `GET /api/system/config` | 管理员只读：`version` + `database.schema_version`（最新已应用迁移，如 `0008_entries_created_by_index`） |

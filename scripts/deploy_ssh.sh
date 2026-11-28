@@ -1,5 +1,5 @@
 #!/bin/sh
-# deploy_ssh.sh —— Aiformly 生产部署（SSH 推送，幂等，全程无 root 登录）。
+# deploy_ssh.sh —— AIFormly 生产部署（SSH 推送，幂等，全程无 root 登录）。
 #
 # 连接: config/cert.yaml  deploy 段（host/port/user/ssh_key，用户为 dutyadmin）
 # 供给: config/server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
@@ -198,7 +198,7 @@ PERM_KEY=$(sv_get permissions.private_key)
 
 # sudoers 命令白名单：仅限部署所需命令（deployment_commands 范围）
 SUDOERS_CONTENT=$(cat <<'EOF'
-# 由 Aiformly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。
+# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。
 # 限定 dutyadmin 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。
 Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = \
     /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
@@ -216,7 +216,7 @@ RW_PATHS=$(sv_list service.security.read_write_paths)
 RW_PATHS=${RW_PATHS% }
 UNIT_CONTENT=$(cat <<EOF
 [Unit]
-Description=Aiformly 信息登记与管理系统
+Description=AIFormly 信息登记与管理系统
 After=network-online.target
 Wants=network-online.target
 
@@ -258,7 +258,7 @@ SSH_PWD=${SSH_PWD/false/no}; SSH_PWD=${SSH_PWD/true/yes}
 ALLOW_USERS=$(sv_list ssh.allow_users)
 ALLOW_USERS=${ALLOW_USERS% }
 SSHD_CONTENT=$(cat <<EOF
-# 由 Aiformly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
 # 仅在确认密钥登录可用后安装（server.yaml: apply_hardening_after_key_test）
 PermitRootLogin $SSH_ROOT
 PasswordAuthentication $SSH_PWD
@@ -268,7 +268,7 @@ EOF
 
 # 禁用 core dump（server.yaml hardening.disable_core_dumps）
 LIMITS_CONTENT=$(cat <<'EOF'
-# 由 Aiformly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
 * hard core 0
 EOF
 )

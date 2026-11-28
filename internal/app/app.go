@@ -87,7 +87,7 @@ func Run(cfg *config.Config) error {
 			serveErr <- err
 			return
 		}
-		log.Printf("Aiformly %s 监听 %s（TLS=%v）", version.Current(), srv.Addr, cfg.TLS.Enabled)
+		log.Printf("AIFormly %s 监听 %s（TLS=%v）", version.Current(), srv.Addr, cfg.TLS.Enabled)
 		if cfg.TLS.Enabled {
 			serveErr <- srv.ServeTLS(ln, cfg.TLS.CertFile, cfg.TLS.KeyFile)
 		} else {

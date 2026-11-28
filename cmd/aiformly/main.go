@@ -1,4 +1,4 @@
-// Aiformly 服务端入口。
+// AIFormly 服务端入口。
 package main
 
 import (

@@ -1,4 +1,4 @@
-# Aiformly Docker 测试环境
+# AIFormly Docker 测试环境
 # 用法:
 #   docker/setup-certs.sh        # 先生成本地测试证书（localhost SAN）
 #   docker compose -f docker/docker-compose.yml up -d --build

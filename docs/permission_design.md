@@ -1,4 +1,4 @@
-# Aiformly 权限设计（角色三分）
+# AIFormly 权限设计（角色三分）
 
 > 状态：设计定稿（2026-11-26，迁移 0007）；2026-11-27 增补登记数据可见性运行时开关（迁移 0009）。
 > 关联：entry_design.md（登记数据）、option_design.md（选项集合）、system-management-design.md（系统管理）。

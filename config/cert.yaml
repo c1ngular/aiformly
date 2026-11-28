@@ -1,5 +1,5 @@
 # ==========================================
-# Aiformly - Certificate Tool Configuration
+# AIFormly - Certificate Tool Configuration
 # ==========================================
 # cert-tool 与构建/部署脚本的配置。
 
@@ -12,7 +12,7 @@ deploy:
 
 # 证书配置
 certificate:
-  organization: "Aiformly"
+  organization: "AIFormly"
   common_name: "aiformly-server"
   ip_san:
     - "192.168.1.100"

@@ -1,5 +1,5 @@
 # ==========================================
-# Aiformly - Application Configuration
+# AIFormly - Application Configuration
 # ==========================================
 # Application process config: HTTP listener, TLS,
 # database, security, audit, logging, backup, limits.

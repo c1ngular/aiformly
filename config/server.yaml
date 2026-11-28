@@ -1,5 +1,5 @@
 # ==========================================
-# Aiformly - Server System Configuration
+# AIFormly - Server System Configuration
 # ==========================================
 # 自动供给目标：systemd + RHEL 系发行版（firewalld/SELinux 语义），
 # 架构 amd64/arm64 —— 项目级支持矩阵见 docs/deploy_design.md §1。

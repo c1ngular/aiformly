@@ -1,6 +1,6 @@
 version: '3'
 
-# Aiformly 统一任务入口：薄封装现有脚本与 cert-tool，逻辑零迁移。
+# AIFormly 统一任务入口：薄封装现有脚本与 cert-tool，逻辑零迁移。
 # 依赖：brew install go-task
 vars:
   CERT_CONFIG: config/cert.yaml

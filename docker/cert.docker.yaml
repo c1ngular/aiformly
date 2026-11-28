@@ -1,11 +1,11 @@
 # ==========================================
-# Aiformly - Docker 测试环境证书配置
+# AIFormly - Docker 测试环境证书配置
 # 仅用于本地 Docker 测试（SAN 为 localhost），
 # 生产部署仍使用 config/cert.yaml。
 # ==========================================
 
 certificate:
-  organization: "Aiformly"
+  organization: "AIFormly"
   common_name: "aiformly-test"
   dns_san:
     - "localhost"

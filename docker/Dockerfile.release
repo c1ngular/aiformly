@@ -1,5 +1,5 @@
 # ==========================================
-# Aiformly 服务端镜像 —— 直接消费 Release Bundle
+# AIFormly 服务端镜像 —— 直接消费 Release Bundle
 # （"测的就是要发布的"：与 deploy_ssh.sh 使用同一产物）
 #
 # 用法:

@@ -1,4 +1,4 @@
-# Aiformly 登记管理设计（Phase 3）
+# AIFormly 登记管理设计（Phase 3）
 
 > 状态：设计定稿（2026-11-25），实现进行中。
 > 依赖：Phase 2 字段类型体系（internal/fields 值校验）、Phase 2.5 选项管理（list/tree）。
