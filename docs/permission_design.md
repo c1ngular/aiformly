@@ -12,8 +12,12 @@
 | 普通用户 | `normal` | 登记人 | 登记、维护自己的数据 |
 
 - 角色存 `users.role` 单列（CHECK 约束，迁移 0007 重建表）；无 RBAC 关联表（0004 已删）。
-- 内置超级管理员：登录名 `admin`（保留字），`is_builtin=1`，不可删除/停用/降级，
-  由 bootstrap 在无任何管理员时自动创建；存量 admin 账号在 0007 自动升级 superadmin。
+- 内置超级管理员：登录名由 app.yaml `bootstrap.admin.username` 配置（缺省 `admin`，
+  创建后即为保留用户名，建号接口拒绝同名），`is_builtin=1`，不可删除/停用/降级，
+  由 bootstrap 在无任何管理员时自动创建一次（display_name/email/phone 同段可配；
+  初始密码优先级 password_file > password > 随机生成，随机时仅启动日志打印一次）；
+  存量 admin 账号在 0007 自动升级 superadmin。引导完成后调整配置不影响既有账号；
+  此时配置用户名与真实内置用户名可能不一致，重名防护由 username 唯一索引兜底。
 - 登录响应与 `/api/auth/me` 携带 `role` 字段，前端按角色渲染菜单与按钮（软隐藏），
   服务端中间件/handler 强制校验（硬边界）。
 

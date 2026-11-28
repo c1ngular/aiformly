@@ -7,8 +7,9 @@
 
 RBAC 四表已删除（迁移 0004）。用户分三级角色（`users.role`，迁移 0007 重建表）：
 **superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）**，另有内置超级管理员
-`admin`（`users.is_builtin = 1`，不可删除/停用/降级，由 bootstrap 在无任何管理员时
-自动创建；登录名保留字，display_name 为"系统管理员"；存量 admin 自动升级 superadmin）。
+（`users.is_builtin = 1`，不可删除/停用/降级，由 bootstrap 在无任何管理员时自动创建
+一次；登录名由 app.yaml `bootstrap.admin.username` 配置，缺省 `admin`，创建后即为
+保留用户名，display_name 缺省"系统管理员"；存量 admin 自动升级 superadmin）。
 用户名规则：字母/数字/`_-./`，不含汉字。用户无法自助注册，全部由管理员创建。
 
 层级委派：超管管理全部账号并可分配任意角色；**管理员仅能管理普通用户账号、

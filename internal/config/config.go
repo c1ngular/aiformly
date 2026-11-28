@@ -22,6 +22,7 @@ type Config struct {
 	Audit         AuditConfig         `yaml:"audit"`
 	Backup        BackupConfig        `yaml:"backup"`
 	Limits        LimitsConfig        `yaml:"limits"`
+	Bootstrap     BootstrapConfig     `yaml:"bootstrap"`
 }
 
 // AppConfig 应用级展示配置（系统名称、公司名称、界面主题等）。
@@ -200,6 +201,41 @@ type LimitsConfig struct {
 	MaxRequestBodySize int `yaml:"max_request_body_size"`
 }
 
+// BootstrapConfig 首次引导配置：仅在数据库零管理员时生效一次；
+// 已有管理员时整段忽略，不回填、不触碰任何现存账号。
+type BootstrapConfig struct {
+	Admin BootstrapAdminConfig `yaml:"admin"`
+}
+
+// BootstrapAdminConfig 内置管理员初始信息。角色固定 superadmin（角色值不做配置化）。
+// 初始密码来源优先级：password_file > password > 随机生成（随机时仅启动日志打印一次）。
+type BootstrapAdminConfig struct {
+	// Username 登录名：创建后即为保留用户名（建号接口拒绝同名）。
+	Username string `yaml:"username"`
+	// DisplayName 姓名。
+	DisplayName string `yaml:"display_name"`
+	// Password 明文初始密码（与 PasswordFile 互斥，同时配置启动报错）。
+	Password string `yaml:"password"`
+	// PasswordFile 外部密码文件路径（建议 chmod 600，内容去除首尾空白后为密码）。
+	PasswordFile string `yaml:"password_file"`
+	// Email 邮箱（选填，不做格式校验，与建号接口行为一致）。
+	Email string `yaml:"email"`
+	// Phone 手机号（选填，非空时须为 1 开头的 11 位数字）。
+	Phone string `yaml:"phone"`
+}
+
+// DefaultBuiltinAdminUsername 内置管理员登录名缺省值。
+const DefaultBuiltinAdminUsername = "admin"
+
+// DefaultBuiltinAdminDisplayName 内置管理员姓名缺省值。
+const DefaultBuiltinAdminDisplayName = "系统管理员"
+
+// bootstrapUsernameRE 与 api.validUsername 同语义：字母/数字/_/-/.，长度 1-64（不含中文）。
+var bootstrapUsernameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// bootstrapPhoneRE 与 api.phoneRE 同语义：1 开头的 11 位数字。
+var bootstrapPhoneRE = regexp.MustCompile(`^1\d{10}$`)
+
 // Load 读取并解析配置文件。
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
@@ -229,6 +265,33 @@ func (c *Config) validate() error {
 	if c.Security.Password.MinLength <= 0 {
 		// 未配置时按 NIST SP 800-63B 建议取 8；app.yaml 显式配置优先
 		c.Security.Password.MinLength = 8
+	}
+	// 首次引导：内置管理员信息清洗与 fail-fast 校验（错配置拒绝启动，优于引导中途失败）
+	b := &c.Bootstrap.Admin
+	b.Username = strings.TrimSpace(b.Username)
+	if b.Username == "" {
+		b.Username = DefaultBuiltinAdminUsername
+	}
+	if !bootstrapUsernameRE.MatchString(b.Username) {
+		return fmt.Errorf("bootstrap.admin.username 只能包含字母、数字、_、-、.，长度 1-64（不含中文）")
+	}
+	b.DisplayName = strings.TrimSpace(b.DisplayName)
+	if b.DisplayName == "" {
+		b.DisplayName = DefaultBuiltinAdminDisplayName
+	}
+	b.Email = strings.TrimSpace(b.Email)
+	b.Phone = strings.TrimSpace(b.Phone)
+	if b.Phone != "" && !bootstrapPhoneRE.MatchString(b.Phone) {
+		return fmt.Errorf("bootstrap.admin.phone 格式不正确（1 开头的 11 位数字）")
+	}
+	b.Password = strings.TrimSpace(b.Password)
+	b.PasswordFile = strings.TrimSpace(b.PasswordFile)
+	if b.Password != "" && b.PasswordFile != "" {
+		return fmt.Errorf("bootstrap.admin.password 与 password_file 只能配置其一")
+	}
+	if b.Password != "" && len(b.Password) < c.Security.Password.MinLength {
+		return fmt.Errorf("bootstrap.admin.password 长度不得小于 security.password.min_length（当前 %d）",
+			c.Security.Password.MinLength)
 	}
 	// 开启登录限流但未配窗口时补缺省 1m
 	if c.Security.Login.RateLimit > 0 && c.Security.Login.RateLimitWindow <= 0 {

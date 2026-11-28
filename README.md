@@ -70,7 +70,7 @@ task dev            # 并行起后端(127.0.0.1:8443) 与前端 Vite(5173)
 task test           # go test + 前端构建检查
 ```
 
-首次启动若数据库为空会自动引导创建内置管理员 `admin`，初始密码打印在启动日志（`task docker:logs` 或进程 stdout），登录后请立即修改。
+首次启动若数据库为空会自动引导创建内置管理员：登录名可用 app.yaml `bootstrap.admin.username` 自定义（缺省 `admin`），初始密码优先级 `password_file` > `password` > 随机生成（随机时打印在启动日志，即 `task docker:logs` 或进程 stdout；来自配置/文件时不回显）。该段仅在数据库零管理员时生效一次，登录后请立即修改密码。
 
 ### 证书（生产 HTTPS）
 

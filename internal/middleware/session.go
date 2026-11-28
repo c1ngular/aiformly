@@ -24,8 +24,6 @@ const (
 	RoleSuperAdmin = "superadmin"
 	RoleAdmin      = "admin"
 	RoleNormal     = "normal"
-	// RoleBuiltin 内置管理员登录名（不可删除/停用/降级），不是角色值
-	RoleBuiltin = "admin"
 )
 
 // User 会话中间件注入的当前用户（含角色）。

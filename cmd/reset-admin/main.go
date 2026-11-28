@@ -1,5 +1,5 @@
-// 一次性运维工具：重置 docker 测试卷中 admin 账号的密码。
-// 用法: go run ./cmd/reset-admin -db /var/lib/aiformly/aiformly.db -password '新密码'
+// 一次性运维工具：重置内置管理员（is_builtin=1，用户名由 bootstrap.admin 配置决定）
+// 的密码。用法: go run ./cmd/reset-admin -db /var/lib/aiformly/aiformly.db -password '新密码'
 // 仅本地排障使用，不入库到发布流程。
 package main
 
@@ -48,16 +48,21 @@ func main() {
 	}
 	defer handle.Close()
 
-	res, err := handle.Exec(
+	var id int64
+	var username string
+	if err := handle.QueryRow(
+		`SELECT id, username FROM users WHERE is_builtin = 1`).Scan(&id, &username); err != nil {
+		if err == sql.ErrNoRows {
+			log.Fatalf("未找到内置管理员账号（is_builtin=1）")
+		}
+		log.Fatalf("查询内置管理员: %v", err)
+	}
+
+	if _, err := handle.Exec(
 		`UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL
-		 WHERE username = 'admin'`, hash)
-	if err != nil {
+		 WHERE id = ?`, hash, id); err != nil {
 		log.Fatalf("更新密码: %v", err)
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		log.Fatalf("未找到 admin 账号")
-	}
-	fmt.Printf("admin 密码已重置: %s\n", pwd)
+	fmt.Printf("内置管理员 %s 密码已重置: %s\n", username, pwd)
 	os.Exit(0)
 }

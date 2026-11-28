@@ -143,7 +143,7 @@ tasks:
     desc: 部署后验证（80 重定向/health/前端/登录链路，任一失败 exit 1）
     cmd: sh docker/verify.sh
   docker:logs:
-    desc: 跟踪测试容器日志（含首次引导的初始管理员密码）
+    desc: 跟踪测试容器日志（含首次引导的内置管理员信息；密码来自 bootstrap 配置时不打印）
     cmd: docker logs -f aiformly-test
   docker:ssh:
     desc: 进入测试容器排查（alpine sh）

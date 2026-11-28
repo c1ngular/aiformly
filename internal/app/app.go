@@ -41,14 +41,24 @@ func Run(cfg *config.Config) error {
 		return fmt.Errorf("执行启动引导: %w", err)
 	}
 	if created {
-		fmt.Printf(`
+		if initialPassword != "" {
+			fmt.Printf(`
 ========================================
  首次启动引导完成
- 内置管理员账号: admin
+ 内置管理员账号: %s
  初始密码: %s
  请立即登录并修改密码！
 ========================================
-`, initialPassword)
+`, cfg.Bootstrap.Admin.Username, initialPassword)
+		} else {
+			fmt.Printf(`
+========================================
+ 首次启动引导完成
+ 内置管理员账号: %s
+ 初始密码来自 bootstrap 配置（不回显），请直接登录使用
+========================================
+`, cfg.Bootstrap.Admin.Username)
+		}
 	}
 
 	// 后台定期清理过期会话

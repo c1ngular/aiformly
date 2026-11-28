@@ -125,6 +125,19 @@ backup:
   encrypt: true
   encryption_key_file: "/etc/aiformly/keys/backup.key"
 
+# 首次引导（仅数据库零管理员时生效一次；已有管理员则整段忽略，不触碰现存账号）
+#bootstrap:
+#  admin:
+#    # 登录名（创建后即为保留用户名，缺省 admin）
+#    username: "admin"
+#    # 姓名（缺省 系统管理员）
+#    display_name: "系统管理员"
+#    # 初始密码来源优先级：password_file > password > 随机生成（随机时密码仅打印一次）
+#    # password_file: "/etc/aiformly/keys/bootstrap.password"   # 建议 chmod 600
+#    # password: "明文初始密码"    # 与 password_file 互斥；长度须不小于 security.password.min_length
+#    # email: ""
+#    # phone: ""                  # 1 开头 11 位数字
+
 limits:
   # 全局请求体硬上限（字节，含 multipart 开销）：登录/登记等所有接口统一封顶，
   # 须不小于 security.upload.max_file_size + 64KiB（上传接口在此之下按类别收紧）

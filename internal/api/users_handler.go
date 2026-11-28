@@ -129,8 +129,8 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
 		return
 	}
-	// 内置管理员用户名保留，防止绕过保护逻辑
-	if body.Username == middleware.RoleBuiltin {
+	// 内置管理员用户名保留（来自 bootstrap.admin.username 配置），防止绕过保护逻辑
+	if body.Username == h.cfg.Bootstrap.Admin.Username {
 		Error(w, http.StatusBadRequest, "该用户名保留，不能使用")
 		return
 	}
