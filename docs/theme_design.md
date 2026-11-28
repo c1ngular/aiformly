@@ -140,3 +140,17 @@ TDesign 通用 Design Token 全部以 CSS Variables 声明（官方推荐的自�
 - `scripts/deploy_ssh.sh`：systemd 单元增 `WorkingDirectory=<应用目录>/current`；app 部署 scp -r 推送 `themes/` 并按 sudoers 白名单内 `install` 逐文件安装到 `releases/<v>/themes`
 - `docker/Dockerfile` / `docker/Dockerfile.release`：`WORKDIR /opt/aiformly` + 内置 `themes/`
 - 测试：`internal/api/theme_handler_test.go`（空配置/有效内容/304 命中/陈旧 ETag/非法名矩阵/大小写清洗/缺文件/级联升档断言）、`internal/config/theme_test.go`（AppTheme 18 例矩阵 + AppThemeDir）
+
+## 6. 每部署品牌图标（favicon_file，2026-11-28）
+
+与主题同策略的装饰性配置：`app.yaml app.favicon_file` 指向部署自有图标文件
+（svg/png/ico）。配置后由服务端接管 `GET /favicon.svg`（`internal/api/favicon_handler.go`，
+公开无认证，非识别扩展名按 SVG Content-Type 返回）；留空时由 SPA 静态服务直接
+返回内嵌缺省图标（零行为变化）。文件缺失/不可读时请求期回退内嵌缺省（fail-open，
+不阻断启动）；`Cache-Control: no-cache` 保证换图标普通刷新即生效。浏览器标签页
+标题随 `app.name`（前端 `setAppName` 同步 `document.title`，index.html 静态标题
+仅为首屏缺省）。
+
+决策记录：UI 顶栏 logo 为纯文字应用名，无图片 logo 消费方，故不设 `logo_file`
+配置项，避免死配置。测试见 `internal/app/routes_test.go TestFaviconBranding`
+（缺省静态服务/接管返回自定义内容/文件缺失回退三态）。

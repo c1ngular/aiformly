@@ -101,7 +101,7 @@ task docker:release     # 构建发布包 → Bundle 镜像 → 起容器 → 4 
 task docker:fresh       # 全新安装演练（清卷重建，重新生成初始管理员）
 task docker:upgrade     # 升级演练（换镜像保留数据卷，验证迁移与数据存活）
 task docker:verify      # 部署后验证（80 跳转/health/前端/登录链路）
-task docker:logs        # 跟踪容器日志（含初始密码）
+task docker:logs        # 跟踪容器日志（随机生成密码时含初始密码）
 ```
 
 浏览器访问 `https://localhost`，信任 `docker/test-certs/ca/ca.crt` 即可全功能测试。

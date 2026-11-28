@@ -131,6 +131,13 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/ai
 
 证书：`docker/cert.docker.yaml`（SAN localhost/127.0.0.1）独立于生产 cert.yaml；`docker/setup-certs.sh` 生成。
 
+引导凭据（2026-11-28）：内置管理员初始密码经 `bootstrap.admin.password_file` 外部文件提供
+（`/etc/aiformly/keys/bootstrap.password`，仓库零明文凭据）。本机凭据文件 `config/bootstrap.password`
+（gitignored、chmod 600）由 `task docker:up` / `docker:up:bundle` 在容器 up **之前**经一次性
+alpine 写入 keys 卷（属主 10001:10001），全新引导零竞态；文件不存在时该步自动跳过
+（回退随机生成，密码打印于启动日志一次）。`docker/verify.sh` 内置最长 30s 服务就绪等待，
+冷启动/引导不再误报 FAIL。compose 会提示 keys 卷非其创建（warning，可忽略）。
+
 ## 7. 实施路线图（已完成，2026-11-25）
 
 1. ✅ **前端内嵌**：`go:embed frontend/dist` + routes 静态服务（SPA fallback + 分级缓存）＋ HTTP 重定向 Location 修复（请求 Host + TLS 端口）。

@@ -138,7 +138,8 @@ bootstrap:
     display_name: "系统管理员"
     # 初始密码来源优先级：password_file > password > 随机生成（随机时密码仅打印一次）
     # password_file 指向仅含一行密码的本地文件（不入库，chmod 600）；
-    # 容器路径在 aiformly-keys 卷内，task docker:up 检测到本地文件即自动供给
+    # 容器路径在 aiformly-keys 卷内，task docker:up / docker:up:bundle 检测到
+    # 本地凭据文件即于容器启动前写入该卷（全新引导零竞态）
     password_file: "/etc/aiformly/keys/bootstrap.password"
     # password: "..."   # 与 password_file 互斥；长度须不小于 security.password.min_length；两者皆缺省 → 随机生成
     email: "306881449@qq.com"
