@@ -48,28 +48,40 @@ var registry = map[string]*FieldTypeDef{ ... }  // 注册即生效
 - `ConfigSchema` 同时承担两个职责：服务端校验/规范化 `fields.config` JSON（未知键、越界值拒绝），前端按 schema 动态渲染"字段配置"表单。
 - `Validate` 只做值格式校验；必填（required）、选项集存在性由提交逻辑统一处理。
 
-## 4. 类型目录（15 种）
-
-现有 6 种保留，新增 9 种：
+## 4. 类型目录（24 种）
 
 | Code | 名称 | Storage | Config 配置项 | 值校验 |
 |---|---|---|---|---|
-| text | 单行文本 | text | `max_length`(默认200), `placeholder` | 长度 ≤ max_length |
-| textarea | 多行文本 | text | `max_length`(默认2000), `placeholder` | 同上 |
+| text | 单行文本 | text | `max_length`(默认200), `placeholder`, `pattern`(正则，RE2) | 长度 ≤ max_length；pattern 非空时须匹配 |
+| textarea | 多行文本 | text | `max_length`(默认2000), `placeholder`, `pattern`(正则，RE2) | 同上 |
 | number | 数字 | number | `min`, `max`, `decimal_places`(0-6，默认 2，0 为整数) | ParseFloat + 范围 + 精度 |
-| date | 日期 | date | — | `2006-01-02` |
-| **datetime** | 日期时间 | date | — | `2006-01-02T15:04:05`（前端选择器带时间） |
+| date | 日期 | date | `min_date`, `max_date`（YYYY-MM-DD，可选） | `2006-01-02` + 范围 |
+| **datetime** | 日期时间 | date | `min_date`, `max_date`（日期粒度约束） | `2006-01-02T15:04:05` + 范围 |
 | select | 单选 | text | — | 值 ∈ 选项集启用项 |
 | multiselect | 多选 | text | — | 逗号分隔，逐项 ∈ 启用项，去重 |
 | **user** | 人员 | user | `multiple`(默认 false) | user_id（多选逗号分隔），须为存在用户；展示反查姓名。如"填报人"、"添加人" |
-| **url** | 链接 | text | — | http/https 且可解析 |
-| **email** | 邮箱 | text | — | net/mail 可解析 |
+| **url** | 链接 | text | — | http/https 且可解析，≤ 2000 字符 |
+| **email** | 邮箱 | text | — | net/mail 可解析，≤ 254 字符 |
+| **phone** | 手机号 | text | — | `^1[3-9]\d{9}$` |
+| **landline** | 固定电话 | text | — | `^0\d{2,3}-\d{7,8}(-\d{1,6})?$`（区号-号码-可选分机） |
+| **idcard** | 身份证号 | text | — | 18 位 GB 11643 校验码 + 出生日期段验证 |
+| **time** | 时间 | text | — | `HH:mm`（零填充文本，排序正确） |
+| **daterange** | 日期区间 | text | — | `start,end` 两段日期，start ≤ end（端点相同合法） |
+| **timerange** | 时间区间 | text | — | `start,end` 两段 HH:mm，start ≤ end |
+| **color** | 颜色 | text | — | `#RRGGBB` |
+| **switch** | 是否 | text | — | 仅 "1"/"0" |
 | **richtext** | 富文本 | html | `max_length`(默认20000) | 入库前白名单净化（§7） |
 | **image** | 图片上传 | file | `max_size_mb`(默认5), `max_count`(默认5) | §6 |
 | **video** | 视频上传 | file | `max_size_mb`(默认200), `max_count`(默认3) | §6 |
 | **audio** | 音频上传 | file | `max_size_mb`(默认20), `max_count`(默认5) | §6 |
 | **document** | 文档上传 | file | `max_size_mb`(默认50), `max_count`(默认10) | §6 |
 | **archive** | 压缩包上传 | file | `max_size_mb`(默认200), `max_count`(默认5) | §6 |
+
+- `pattern`（text/textarea）与 `min_date`/`max_date`（date/datetime）为 string 类配置项，
+  带 `kind` 格式约束（regex / date），字段保存时即校验配置本身合法性（非法正则/非法日期拒绝）。
+- 区间类型（daterange/timerange）与 switch 不支持唯一约束（复合值/值域过小）。
+- 2026-11-29 新增：phone/landline/idcard/time/daterange/timerange/color/switch；
+  前端控件对应 TDesign TimePicker / DateRangePicker / TimeRangePicker / ColorPicker / Switch。
 
 `NeedsOptionSet` 为 true 的仅 select/multiselect，规则不变（创建/更新时必须挂选项集，其他类型强制清空引用）。
 

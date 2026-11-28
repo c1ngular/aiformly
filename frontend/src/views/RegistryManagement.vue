@@ -182,7 +182,7 @@
         >
           <!-- 文本类 -->
           <t-input
-            v-if="['text', 'url', 'email'].includes(f.field_type)"
+            v-if="['text', 'url', 'email', 'phone', 'landline', 'idcard'].includes(f.field_type)"
             v-model="formModel[f.id]"
             clearable
             :placeholder="configOf(f).placeholder || ''"
@@ -217,6 +217,44 @@
             enable-time-picker
             format="YYYY-MM-DD HH:mm:ss"
             style="width: 240px"
+          />
+          <!-- 时间 -->
+          <t-time-picker
+            v-else-if="f.field_type === 'time'"
+            v-model="formModel[f.id]"
+            clearable
+            format="HH:mm"
+            style="width: 160px"
+          />
+          <!-- 起止区间：值存 "start,end"，双端选择器经 rangeValueOf/setRangeValue 转换 -->
+          <t-date-range-picker
+            v-else-if="f.field_type === 'daterange'"
+            clearable
+            :value="rangeValueOf(f)"
+            @change="(v) => setRangeValue(f, v)"
+            style="width: 280px"
+          />
+          <t-time-range-picker
+            v-else-if="f.field_type === 'timerange'"
+            clearable
+            format="HH:mm"
+            :value="rangeValueOf(f)"
+            @change="(v) => setRangeValue(f, v)"
+            style="width: 240px"
+          />
+          <!-- 是否 -->
+          <t-switch
+            v-else-if="f.field_type === 'switch'"
+            :value="formModel[f.id] === '1'"
+            @change="(v) => (formModel[f.id] = v ? '1' : '0')"
+          />
+          <!-- 颜色 -->
+          <t-color-picker
+            v-else-if="f.field_type === 'color'"
+            v-model="formModel[f.id]"
+            clearable
+            format="HEX"
+            :enable-alpha="false"
           />
           <!-- 单选（选项集 kind 决定平铺/级联） -->
           <t-select
@@ -451,7 +489,8 @@ function formatCell(field, raw) {
     case 'image':
     case 'video':
     case 'audio':
-    case 'file': {
+    case 'document':
+    case 'archive': {
       const names = raw.split(',').map((id) => uploadName(id))
       return names
         .map(
@@ -459,6 +498,16 @@ function formatCell(field, raw) {
             `<a href="/api/uploads/${esc(raw.split(',')[i])}/content" target="_blank" rel="noopener">${esc(n)}</a>`,
         )
         .join(' ')
+    }
+    case 'daterange':
+    case 'timerange':
+      return esc(raw.split(',').join(' ~ '))
+    case 'switch':
+      return esc(raw === '1' ? '是' : '否')
+    case 'color': {
+      // 颜色小样 + 色值文本（c 已按 #RRGGBB 校验后才用于 style，防样式注入）
+      const c = /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : '#999999'
+      return `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:12px;height:12px;border-radius:2px;background:${esc(c)};border:1px solid var(--td-component-stroke)"></i>${esc(raw)}</span>`
     }
     case 'url':
       return `<a href="${esc(raw)}" target="_blank" rel="noopener noreferrer">${esc(raw.slice(0, 40))}</a>`
@@ -598,8 +647,14 @@ function hasValue(v) {
 }
 
 const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
+const PHONE_RE = /^1[3-9]\d{9}$/
+const LANDLINE_RE = /^0\d{2,3}-\d{7,8}(-\d{1,6})?$/
+const IDCARD_RE = /^\d{17}[0-9Xx]$/
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/
 
-// 动态校验规则：必填字段按字段定义生成；email 类型字段允许为空但填了必须合法
+// 动态校验规则：必填字段按字段定义生成；格式类字段（email/phone/landline/
+// idcard/color）允许为空但填了必须合法——与服务端校验对齐，即时反馈；
+// pattern/区间先后等复杂校验交给服务端（单一事实来源）
 const formRules = computed(() => {
   const rules = {}
   for (const f of fields.value) {
@@ -608,15 +663,23 @@ const formRules = computed(() => {
       list.push({
         validator: hasValue,
         message: `请填写${f.name}`,
-        trigger: ['text', 'textarea', 'url', 'email', 'number'].includes(f.field_type)
+        trigger: ['text', 'textarea', 'url', 'email', 'number', 'phone', 'landline', 'idcard'].includes(f.field_type)
           ? 'blur'
           : 'change',
       })
     }
-    if (f.field_type === 'email') {
+    const formatRules = {
+      email: [EMAIL_RE, '邮箱格式不正确'],
+      phone: [PHONE_RE, '手机号格式不正确'],
+      landline: [LANDLINE_RE, '固定电话格式不正确'],
+      idcard: [IDCARD_RE, '身份证号应为 18 位'],
+      color: [COLOR_RE, '颜色格式应为 #RRGGBB'],
+    }
+    if (formatRules[f.field_type]) {
+      const [re, msg] = formatRules[f.field_type]
       list.push({
-        validator: (v) => !hasValue(v) || EMAIL_RE.test(v),
-        message: '邮箱格式不正确',
+        validator: (v) => !hasValue(v) || re.test(v),
+        message: msg,
         trigger: 'blur',
       })
     }
@@ -646,6 +709,17 @@ function configOf(f) {
 
 const isTreeSet = (f) => optionsBySet[f.option_set_id]?.kind === 'tree'
 const isUpload = (f) => ['image', 'video', 'audio', 'document', 'archive'].includes(f.field_type)
+
+// 区间字段值转换：存储为 "start,end"，双端选择器消费 [start, end]
+const rangeValueOf = (f) => {
+  const raw = formModel[f.id]
+  if (!raw) return undefined
+  const parts = String(raw).split(',')
+  return parts.length === 2 ? parts : undefined
+}
+const setRangeValue = (f, v) => {
+  formModel[f.id] = Array.isArray(v) && v.length === 2 ? `${v[0]},${v[1]}` : ''
+}
 
 function acceptOf(f) {
   return UPLOAD_ACCEPT[f.field_type] || ''

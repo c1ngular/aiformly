@@ -612,6 +612,16 @@ func (l *labeler) display(fd fieldBrief, raw string) string {
 		return l.mapJoin(raw, l.uploads)
 	case fd.NeedsOptionSet && fd.OptionSetID.Valid:
 		return l.mapJoin(raw, l.options[strconvFormatInt(fd.OptionSetID.Int64)])
+	case fd.FieldType == "switch":
+		if raw == "1" {
+			return "是"
+		}
+		return "否"
+	case fd.FieldType == "daterange" || fd.FieldType == "timerange":
+		if parts := strings.Split(raw, ","); len(parts) == 2 {
+			return parts[0] + " ~ " + parts[1]
+		}
+		return raw
 	default:
 		return raw
 	}

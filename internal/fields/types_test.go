@@ -156,6 +156,144 @@ func TestValidateUploadCount(t *testing.T) {
 	}
 }
 
+// TestValidateNewTypes 2026-11-29 新增类型矩阵：phone/landline/idcard/time/
+// daterange/timerange/color/switch。
+func TestValidateNewTypes(t *testing.T) {
+	ok := map[string][]string{
+		"phone":     {"13800138000", "19912345678"},
+		"landline":  {"010-88886666", "0755-1234567", "0755-1234567-801"},
+		"time":      {"00:00", "08:30", "23:59"},
+		"daterange": {"2026-01-01,2026-01-31", "2026-05-05,2026-05-05"},
+		"timerange": {"08:30,17:30", "09:00,09:00"},
+		"color":     {"#FF0000", "#00ff00", "#AbCdEf"},
+		"switch":    {"1", "0"},
+	}
+	for code, values := range ok {
+		for _, v := range values {
+			if err := def(t, code).ValidateValue(v); err != nil {
+				t.Errorf("%s 合法值 %q 应放行: %v", code, v, err)
+			}
+		}
+	}
+
+	bad := map[string][]string{
+		"phone":     {"12800138000", "1380013800", "138001380001", "138-0013-8000"},
+		"landline":  {"13800138000", "010-123456", "755-1234567", "01088886666", "010-12345678-12345678"},
+		"time":      {"8:30", "24:00", "08:60", "0830", "08:30:15"},
+		"daterange": {"2026-01-01", "2026-01-01,2026-01-31,2026-02-01", "2026-13-01,2026-01-02", "2026-01-31,2026-01-01", "2026-01-01,,2026-01-31"},
+		"timerange": {"08:30", "08:30,17:30,22:00", "17:30,08:30", "08:60,09:00"},
+		"color":     {"FF0000", "#F00", "#GGGGGG", "#FF00000", "rgb(0,0,0)"},
+		"switch":    {"true", "on", "2", "yes", ""},
+	}
+	for code, values := range bad {
+		for _, v := range values {
+			if err := def(t, code).ValidateValue(v); err == nil {
+				t.Errorf("%s 非法值 %q 应拒绝", code, v)
+			}
+		}
+	}
+
+	// 身份证号：合法样例（校验码按 GB 11643 加权算出）+ 校验码错误/出生日期非法
+	idOK := []string{"11010519491231002X", "440524188001010014"}
+	for _, v := range idOK {
+		if err := def(t, "idcard").ValidateValue(v); err != nil {
+			t.Errorf("合法身份证 %q 应放行: %v", v, err)
+		}
+	}
+	if err := def(t, "idcard").ValidateValue("110105194912310021"); err == nil {
+		t.Error("校验码错误的身份证应拒绝")
+	}
+	if err := def(t, "idcard").ValidateValue("11010519501331002X"); err == nil {
+		t.Error("出生日期段非法（13 月）的身份证应拒绝")
+	}
+	if err := def(t, "idcard").ValidateValue("11010519491231002"); err == nil {
+		t.Error("17 位身份证应拒绝")
+	}
+}
+
+// TestValidateDateRangeBounds 区间字段不支持唯一（复合值）。
+func TestValidateDateRangeUniqueUnsupported(t *testing.T) {
+	if def(t, "daterange").SupportsUnique || def(t, "timerange").SupportsUnique || def(t, "switch").SupportsUnique {
+		t.Error("区间/是否类型不应支持唯一约束")
+	}
+}
+
+// TestValidatePatternConfig text/textarea 自定义正则：配置非法正则在保存时拒绝，
+// 值不匹配时报「不符合自定义格式规则」。
+func TestValidatePatternConfig(t *testing.T) {
+	// 非法正则：NormalizeConfig 拒绝（配置即校验）
+	if _, err := def(t, "text").NormalizeConfig(json.RawMessage(`{"pattern":"[a-"}`)); err == nil {
+		t.Fatal("非法正则配置应被拒绝")
+	}
+	// 合法正则：值匹配放行、不匹配拒绝
+	cfg := `{"max_length":200,"pattern":"^A[0-9]{3}$"}`
+	d := def(t, "text")
+	parsed, err := ParseConfig(d, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.validate("A123", parsed); err != nil {
+		t.Fatalf("匹配值应放行: %v", err)
+	}
+	if err := d.validate("B123", parsed); err == nil || !strings.Contains(err.Error(), "自定义格式") {
+		t.Fatalf("不匹配值应报自定义格式错误, got %v", err)
+	}
+	// 空 pattern 不参与校验
+	parsed2, _ := ParseConfig(d, `{"max_length":200}`)
+	if err := d.validate("任意文本", parsed2); err != nil {
+		t.Fatalf("无 pattern 时应只受长度约束: %v", err)
+	}
+}
+
+// TestValidateDateBounds date/datetime 最早/最晚日期约束。
+func TestValidateDateBounds(t *testing.T) {
+	d := def(t, "date")
+	parsed, err := ParseConfig(d, `{"min_date":"2026-01-01","max_date":"2026-12-31"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.validate("2026-06-15", parsed); err != nil {
+		t.Fatalf("范围内日期应放行: %v", err)
+	}
+	if err := d.validate("2025-12-31", parsed); err == nil || !strings.Contains(err.Error(), "早于") {
+		t.Fatalf("早于最早日期应拒绝, got %v", err)
+	}
+	if err := d.validate("2027-01-01", parsed); err == nil || !strings.Contains(err.Error(), "晚于") {
+		t.Fatalf("晚于最晚日期应拒绝, got %v", err)
+	}
+
+	// datetime：日期粒度约束（T 分隔与空格分隔两种写法）
+	dt := def(t, "datetime")
+	parsedDT, _ := ParseConfig(dt, `{"min_date":"2026-01-01"}`)
+	if err := dt.validate("2026-01-01T08:00:00", parsedDT); err != nil {
+		t.Fatalf("datetime 边界日期应放行: %v", err)
+	}
+	if err := dt.validate("2025-12-31 23:59:59", parsedDT); err == nil {
+		t.Fatal("datetime 早于最小日期应拒绝")
+	}
+
+	// 非法日期配置在字段保存时被 NormalizeConfig 拒绝
+	if _, err := d.NormalizeConfig(json.RawMessage(`{"min_date":"2026/01/01"}`)); err == nil {
+		t.Fatal("非 YYYY-MM-DD 的日期配置应被拒绝")
+	}
+}
+
+// TestValidateURLAndEmailCaps 链接/邮箱长度上限（审计修复）。
+func TestValidateURLAndEmailCaps(t *testing.T) {
+	if err := def(t, "url").ValidateValue("https://example.com/" + strings.Repeat("a", 2001)); err == nil {
+		t.Fatal("超过 2000 字符的链接应拒绝")
+	}
+	if err := def(t, "url").ValidateValue("https://example.com/ok"); err != nil {
+		t.Fatalf("正常链接应放行: %v", err)
+	}
+	if err := def(t, "email").ValidateValue(strings.Repeat("a", 250) + "@example.com"); err == nil {
+		t.Fatal("超过 254 字符的邮箱应拒绝")
+	}
+	if err := def(t, "email").ValidateValue("user@example.com"); err != nil {
+		t.Fatalf("正常邮箱应放行: %v", err)
+	}
+}
+
 // ---------- 上传 kind 映射 ----------
 
 func TestUploadKind(t *testing.T) {

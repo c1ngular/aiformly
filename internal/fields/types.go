@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -21,7 +22,8 @@ type ConfigParam struct {
 	Key     string   `json:"key"`
 	Type    string   `json:"type"`              // number / string
 	Label   string   `json:"label"`             // 前端表单标签
-	Control string   `json:"control,omitempty"` // 控件提示：switch（缺省按 Type 推导）
+	Control string   `json:"control,omitempty"` // 控件提示：switch / date（缺省按 Type 推导）
+	Kind    string   `json:"kind,omitempty"`    // string 附加格式约束：regex / date（保存时校验）
 	Min     *float64 `json:"min,omitempty"`     // number：取值下限；string：无意义
 	Max     *float64 `json:"max,omitempty"`     // number：取值上限；string：最大长度
 	Default any      `json:"default,omitempty"`
@@ -86,8 +88,14 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(10000), Default: float64(200)},
 				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
+				{Key: "pattern", Type: "string", Kind: "regex", Label: "自定义正则校验", Max: fl(200)},
 			},
-			validate: func(v string, cfg map[string]any) error { return checkMaxLength(v, cfg, "max_length") },
+			validate: func(v string, cfg map[string]any) error {
+				if err := checkMaxLength(v, cfg, "max_length"); err != nil {
+					return err
+				}
+				return checkPattern(v, cfg)
+			},
 		},
 		{
 			Code: "textarea", Name: "多行文本", Storage: "text",
@@ -95,8 +103,14 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(65535), Default: float64(2000)},
 				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
+				{Key: "pattern", Type: "string", Kind: "regex", Label: "自定义正则校验", Max: fl(200)},
 			},
-			validate: func(v string, cfg map[string]any) error { return checkMaxLength(v, cfg, "max_length") },
+			validate: func(v string, cfg map[string]any) error {
+				if err := checkMaxLength(v, cfg, "max_length"); err != nil {
+					return err
+				}
+				return checkPattern(v, cfg)
+			},
 		},
 		{
 			Code: "number", Name: "数字", Storage: "number",
@@ -111,12 +125,20 @@ func buildCatalog() []*FieldTypeDef {
 		{
 			Code: "date", Name: "日期", Storage: "date",
 			SupportsUnique: true,
-			validate:       validateDate,
+			ConfigSchema: []ConfigParam{
+				{Key: "min_date", Type: "string", Kind: "date", Control: "date", Label: "最早日期"},
+				{Key: "max_date", Type: "string", Kind: "date", Control: "date", Label: "最晚日期"},
+			},
+			validate: validateDate,
 		},
 		{
 			Code: "datetime", Name: "日期时间", Storage: "date",
 			SupportsUnique: true,
-			validate:       validateDatetime,
+			ConfigSchema: []ConfigParam{
+				{Key: "min_date", Type: "string", Kind: "date", Control: "date", Label: "最早日期"},
+				{Key: "max_date", Type: "string", Kind: "date", Control: "date", Label: "最晚日期"},
+			},
+			validate: validateDatetime,
 		},
 		{
 			Code: "select", Name: "单选", Storage: "text", NeedsOptionSet: true,
@@ -152,6 +174,43 @@ func buildCatalog() []*FieldTypeDef {
 			Code: "email", Name: "邮箱", Storage: "text",
 			SupportsUnique: true,
 			validate:       validateEmail,
+		},
+		{
+			Code: "phone", Name: "手机号", Storage: "text",
+			SupportsUnique: true,
+			validate:       validatePhone,
+		},
+		{
+			Code: "landline", Name: "固定电话", Storage: "text",
+			SupportsUnique: true,
+			validate:       validateLandline,
+		},
+		{
+			Code: "idcard", Name: "身份证号", Storage: "text",
+			SupportsUnique: true,
+			validate:       validateIDCard,
+		},
+		{
+			Code: "time", Name: "时间", Storage: "text",
+			SupportsUnique: true,
+			validate:       validateTime,
+		},
+		{
+			Code: "daterange", Name: "日期区间", Storage: "text",
+			validate: validateDateRange,
+		},
+		{
+			Code: "timerange", Name: "时间区间", Storage: "text",
+			validate: validateTimeRange,
+		},
+		{
+			Code: "color", Name: "颜色", Storage: "text",
+			SupportsUnique: true,
+			validate:       validateColor,
+		},
+		{
+			Code: "switch", Name: "是否", Storage: "text",
+			validate: validateSwitch,
 		},
 		{
 			Code: "richtext", Name: "富文本", Storage: "html",
@@ -255,6 +314,18 @@ func (d *FieldTypeDef) NormalizeConfig(raw json.RawMessage) (string, error) {
 			if p.Max != nil && utf8.RuneCountInString(s) > int(*p.Max) {
 				return "", fmt.Errorf("配置项 %q 长度不能超过 %d", k, int(*p.Max))
 			}
+			switch p.Kind {
+			case "regex":
+				if _, err := regexp.Compile(s); err != nil {
+					return "", fmt.Errorf("配置项 %q 不是合法的正则表达式: %v", k, err)
+				}
+			case "date":
+				if s != "" {
+					if _, err := time.Parse("2006-01-02", s); err != nil {
+						return "", fmt.Errorf("配置项 %q 须为 YYYY-MM-DD 格式日期", k)
+					}
+				}
+			}
 			out[k] = s
 		default:
 			return "", fmt.Errorf("配置项 %q 的类型 %q 非法", k, p.Type)
@@ -335,6 +406,12 @@ func validateDate(v string, cfg map[string]any) error {
 	if _, err := time.Parse("2006-01-02", v); err != nil {
 		return fmt.Errorf("不是合法的日期，格式应为 YYYY-MM-DD")
 	}
+	if min, _ := cfg["min_date"].(string); min != "" && v < min {
+		return fmt.Errorf("日期不能早于 %s", min)
+	}
+	if max, _ := cfg["max_date"].(string); max != "" && v > max {
+		return fmt.Errorf("日期不能晚于 %s", max)
+	}
 	return nil
 }
 
@@ -342,6 +419,14 @@ func validateDatetime(v string, cfg map[string]any) error {
 	// 兼容 ISO（T 分隔）与常见空格分隔两种写法，两者按文本排序均正确
 	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
 		if _, err := time.Parse(layout, v); err == nil {
+			// 日期部分（前 10 位两种写法一致）对照 min/max 日期粒度约束
+			day := v[:10]
+			if min, _ := cfg["min_date"].(string); min != "" && day < min {
+				return fmt.Errorf("日期不能早于 %s", min)
+			}
+			if max, _ := cfg["max_date"].(string); max != "" && day > max {
+				return fmt.Errorf("日期不能晚于 %s", max)
+			}
 			return nil
 		}
 	}
@@ -349,6 +434,9 @@ func validateDatetime(v string, cfg map[string]any) error {
 }
 
 func validateURL(v string, cfg map[string]any) error {
+	if utf8.RuneCountInString(v) > 2000 {
+		return fmt.Errorf("链接长度不能超过 2000 个字符")
+	}
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("不是合法的链接，须以 http:// 或 https:// 开头")
@@ -357,6 +445,9 @@ func validateURL(v string, cfg map[string]any) error {
 }
 
 func validateEmail(v string, cfg map[string]any) error {
+	if utf8.RuneCountInString(v) > 254 {
+		return fmt.Errorf("邮箱长度不能超过 254 个字符")
+	}
 	addr, err := mail.ParseAddress(v)
 	if err != nil || addr.Address != v {
 		return fmt.Errorf("不是合法的邮箱地址")
@@ -368,6 +459,127 @@ func validateEmail(v string, cfg map[string]any) error {
 func validateValueParts(v string, cfg map[string]any) error {
 	_, err := valueParts(v)
 	return err
+}
+
+// ---------- 新增类型校验 ----------
+
+var phoneRe = regexp.MustCompile(`^1[3-9]\d{9}$`)
+
+func validatePhone(v string, cfg map[string]any) error {
+	if !phoneRe.MatchString(v) {
+		return fmt.Errorf("不是合法的手机号（1 开头的 11 位数字）")
+	}
+	return nil
+}
+
+// 固定电话：区号（0 开头 3-4 位）- 号码（7-8 位），可带分机（-1~6 位）。
+var landlineRe = regexp.MustCompile(`^0\d{2,3}-\d{7,8}(-\d{1,6})?$`)
+
+func validateLandline(v string, cfg map[string]any) error {
+	if !landlineRe.MatchString(v) {
+		return fmt.Errorf("不是合法的固定电话（如 010-88886666、0755-1234567-801）")
+	}
+	return nil
+}
+
+var timeRe = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
+
+func validateTime(v string, cfg map[string]any) error {
+	if !timeRe.MatchString(v) {
+		return fmt.Errorf("不是合法的时间，格式应为 HH:mm")
+	}
+	return nil
+}
+
+// 身份证号（GB 11643-1999）：18 位，末位校验码按前 17 位加权模 11 计算。
+var idcardRe = regexp.MustCompile(`^\d{17}[0-9Xx]$`)
+
+var idcardWeights = [...]int{7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2}
+var idcardCheckcodes = [...]byte{'1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2'}
+
+func validateIDCard(v string, cfg map[string]any) error {
+	if !idcardRe.MatchString(v) {
+		return fmt.Errorf("不是合法的身份证号（18 位，末位可为 X）")
+	}
+	sum := 0
+	for i := 0; i < 17; i++ {
+		sum += int(v[i]-'0') * idcardWeights[i]
+	}
+	if idcardCheckcodes[sum%11] != byte(unicode.ToUpper(rune(v[17]))) {
+		return fmt.Errorf("身份证校验码不正确")
+	}
+	if _, err := time.Parse("20060102", v[6:14]); err != nil {
+		return fmt.Errorf("身份证出生日期段不合法")
+	}
+	return nil
+}
+
+var colorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+func validateColor(v string, cfg map[string]any) error {
+	if !colorRe.MatchString(v) {
+		return fmt.Errorf("不是合法的颜色值，格式应为 #RRGGBB")
+	}
+	return nil
+}
+
+func validateSwitch(v string, cfg map[string]any) error {
+	if v != "1" && v != "0" {
+		return fmt.Errorf("取值只能为 1 或 0")
+	}
+	return nil
+}
+
+// 区间类型：逗号分隔恰好两段（端点相同合法，故不走 valueParts 的去重校验），
+// 文本比较即可判定先后（零填充格式排序正确）。
+func validateDateRange(v string, cfg map[string]any) error {
+	parts := strings.Split(v, ",")
+	if len(parts) != 2 {
+		return fmt.Errorf("值应为「开始日期,结束日期」两段")
+	}
+	if err := validateDate(parts[0], cfg); err != nil {
+		return fmt.Errorf("开始日期: %v", err)
+	}
+	if err := validateDate(parts[1], cfg); err != nil {
+		return fmt.Errorf("结束日期: %v", err)
+	}
+	if parts[0] > parts[1] {
+		return fmt.Errorf("开始日期不能晚于结束日期")
+	}
+	return nil
+}
+
+func validateTimeRange(v string, cfg map[string]any) error {
+	parts := strings.Split(v, ",")
+	if len(parts) != 2 {
+		return fmt.Errorf("值应为「开始时间,结束时间」两段")
+	}
+	if err := validateTime(parts[0], cfg); err != nil {
+		return fmt.Errorf("开始时间: %v", err)
+	}
+	if err := validateTime(parts[1], cfg); err != nil {
+		return fmt.Errorf("结束时间: %v", err)
+	}
+	if parts[0] > parts[1] {
+		return fmt.Errorf("开始时间不能晚于结束时间")
+	}
+	return nil
+}
+
+// checkPattern 自定义正则校验（text/textarea 的 pattern 配置项；RE2 无灾难回溯）。
+func checkPattern(v string, cfg map[string]any) error {
+	p, _ := cfg["pattern"].(string)
+	if p == "" {
+		return nil
+	}
+	re, err := regexp.Compile(p)
+	if err != nil {
+		return fmt.Errorf("自定义正则非法")
+	}
+	if !re.MatchString(v) {
+		return fmt.Errorf("不符合自定义格式规则")
+	}
+	return nil
 }
 
 // ---------- 内部辅助 ----------
