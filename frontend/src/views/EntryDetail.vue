@@ -11,18 +11,22 @@
                 更新人：{{ entry.updated_by_name }}　更新时间：{{ entry.updated_at }}
               </div>
             </div>
+            <!-- 头部操作区：开关与按钮同行等高（均 medium），整体固定右侧；打印时隐藏 -->
             <div class="detail-side">
-              <t-space size="small" class="view-toggles">
+              <t-space size="small" align="center" class="detail-actions">
                 <span class="toggle-item">
-                  <t-switch v-model="showTitle" size="small"></t-switch>
+                  <t-switch v-model="showTitle"></t-switch>
                   <span class="toggle-label">标题</span>
                 </span>
                 <span class="toggle-item">
-                  <t-switch v-model="showMeta" size="small"></t-switch>
+                  <t-switch v-model="showMeta"></t-switch>
                   <span class="toggle-label">提交信息</span>
                 </span>
-              </t-space>
-              <t-space size="small" class="detail-actions">
+                <span class="toggle-item">
+                  <t-switch v-model="twoColumns" :custom-value="[2, 1]"></t-switch>
+                  <span class="toggle-label">双列</span>
+                </span>
+                <t-divider layout="vertical"></t-divider>
                 <t-button variant="outline" @click="goBack">返回</t-button>
                 <t-tooltip
                   v-if="canEdit"
@@ -42,12 +46,19 @@
           </div>
         </template>
 
-        <!-- 统一单列网格：混排 span 会导致行内空洞与列宽参差；固定布局 + 固定标签列宽保证各行列宽一致 -->
-        <t-descriptions :column="1" bordered table-layout="fixed" :label-style="{ width: '160px' }">
+        <!-- 列数可选（双列开启时空洞由宽字段 span 补齐；打印固定单列）；
+             固定布局 + 固定标签列宽保证各行列宽一致 -->
+        <t-descriptions
+          :column="printing ? 1 : (twoColumns ? 2 : 1)"
+          bordered
+          table-layout="fixed"
+          :label-style="{ width: '160px' }"
+        >
           <t-descriptions-item
             v-for="f in printFields"
             :key="f.id"
             :label="f.name"
+            :span="detailSpan(f)"
           >
             <!-- 空值统一占位 -->
             <span v-if="isEmpty(f)">—</span>
@@ -264,6 +275,14 @@ const showTitle = ref(pref('aiformly_detail_show_title', true))
 const showMeta = ref(pref('aiformly_detail_show_meta', true))
 watch(showTitle, (v) => localStorage.setItem('aiformly_detail_show_title', v ? '1' : '0'))
 watch(showMeta, (v) => localStorage.setItem('aiformly_detail_show_meta', v ? '1' : '0'))
+// 网格双列开关（2/1，打印固定单列）
+const twoColumns = ref(pref('aiformly_detail_columns', false))
+watch(twoColumns, (v) => localStorage.setItem('aiformly_detail_columns', v ? '1' : '0'))
+
+// 双列时空字段独占整行，避免行内空洞；单列/打印一律 1
+const WIDE_TYPES = ['richtext', 'textarea', 'image', 'video', 'audio', 'document', 'archive']
+const detailSpan = (f) =>
+  printing.value || !twoColumns.value ? 1 : WIDE_TYPES.includes(f.field_type) ? 2 : 1
 
 // 选项颜色点（服务端 #RRGGBB 校验，此处二次防御后才可入 style）
 function optionColor(f, value) {
@@ -367,13 +386,8 @@ onBeforeUnmount(() => {
 }
 .detail-side {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--td-comp-margin-s);
-  flex-shrink: 0;
-}
-.view-toggles {
   align-items: center;
+  flex-shrink: 0;
 }
 .toggle-item {
   display: inline-flex;
