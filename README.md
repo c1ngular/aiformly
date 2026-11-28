@@ -1,10 +1,10 @@
-# AIFormly 信息登记与管理系统
+# AIFormly
 
-内部信息登记与管理系统：管理员定义登记类型与字段，登记人按表单填写提交，支持统计概览、导出、审计与备份。单二进制部署，内置 HTTPS、静态资源与 SQLite，无外部依赖。
+项目中文名「内部信息登记与管理系统」：管理员定义登记类型与字段，登记人按表单填写提交，支持统计概览、导出、审计与备份。单二进制部署，内置 HTTPS、静态资源与 SQLite，无外部依赖。
 
 ## 技术栈
 
-- **后端**：Go 1.22+（stdlib `net/http` ServeMux，无 Web 框架）+ SQLite（modernc 纯 Go 驱动，CGO 免依赖）
+- **后端**：Go 1.27+（stdlib `net/http` ServeMux，无 Web 框架）+ SQLite（modernc 纯 Go 驱动，CGO 免依赖）
 - **前端**：Vue 3 + TDesign Vue Next + Vite，构建产物经 `go:embed` 打进二进制
 - **认证**：session cookie（HttpOnly/SameSite=Strict/Secure）+ CSRF 双 cookie 校验 + argon2id 密码哈希
 - **任务编排**：[go-task](https://taskfile.dev)（`Taskfile.yml` 覆盖开发/测试/证书/构建/Docker/部署/维护全流程）
@@ -61,7 +61,7 @@
 
 ### 环境要求
 
-Go 1.22+、Node.js、go-task（`brew install go-task`）、可选 Docker。
+Go 1.27+、Node.js、go-task（`brew install go-task`）、可选 Docker。
 
 ### 本地开发
 
