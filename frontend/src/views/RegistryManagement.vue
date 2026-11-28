@@ -495,6 +495,10 @@ function optionLabelPath(setId, value) {
   return parts.join(' / ')
 }
 
+// esc HTML 转义（模块级：optionLabelHtml 与 formatCell 共用；拼接 HTML 前必须过这里）
+const esc = (s) =>
+  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
 function optionLabelHtml(field, value) {
   const set = optionsBySet[field.option_set_id]
   const opt = set?.byValue[value]
@@ -513,8 +517,6 @@ function stripHtml(html) {
 
 function formatCell(field, raw) {
   if (!raw) return '—'
-  const esc = (s) =>
-    String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   switch (field.field_type) {
     case 'select':
       if (isTreeSet(field)) return esc(optionLabelPath(field.option_set_id, raw))
