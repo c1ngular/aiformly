@@ -245,6 +245,14 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 | 客户端校验 | 必填动态规则 + 格式类字段 blur 即时校验（email/phone/landline/idcard/color 正则与服务端对齐）；pattern/区间先后以服务端为单一事实来源 |
 | 控件行为配置 | 字段 tips 经 t-form-item help 渲染；默认值预填（仅新建；resetForm(useDefaults)）；text/textarea maxlength 客户端镜像；number 透传 step/suffix；textarea autosize 行数；select/multiselect 按 layout 渲染平铺控件；date 系透传 presets（token→值函数）与 first-day-of-week（运行时设置 first_day_of_week，经 /api/app-config 下发）；time/range 按 with_seconds 切格式；richtext 工具栏预设/高度/占位；上传受控 files（__fid ↔ upload id 双向同步），image 类 theme=image-flow，文档/压缩包 draggable，树形 tree-select 透传 expandLevel |
 
+### 11.1 复审修正（2026-11-29，浏览器端到端验证暴露）
+
+| 问题 | 修正 |
+|---|---|
+| 字段列表 SELECT 误重复一列 `tips`（16 列 vs scanField 15 目标），`GET /api/registry-types/{id}/fields` 恒 500 | 去重列；补内存库全量迁移回归测试（TestFieldsListByType） |
+| 前端 `configOf` 对 API 返回的 config **对象**再走 `JSON.parse` 抛错吞成 `{}`（自 b3b80a1 起全部 config 驱动行为静默失效：placeholder/min-max/precision/multiple/layout/presets/step/suffix/expand_level 等）| 对象直接采用，仅字符串形态兜底解析；FieldManagement 编辑保存此前会把自定义 config 重置为 schema 默认（数据丢失），同修 |
+| `optionLabelHtml` 引用 formatCell 局部 `esc`，select/multiselect 列渲染色点抛 `esc is not defined`，填报列表整表渲染失败（显示 共 0 条数据）| `esc` 提升为模块级常量共用 |
+
 ## 12. 路线图
 
 1. **迁移 0002** + Go 类型注册表 + `GET /api/field-types`
