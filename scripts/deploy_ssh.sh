@@ -216,7 +216,7 @@ RW_PATHS=$(sv_list service.security.read_write_paths)
 RW_PATHS=${RW_PATHS% }
 UNIT_CONTENT=$(cat <<EOF
 [Unit]
-Description=Aiformly 舆情值班登记管理系统
+Description=Aiformly 信息登记与管理系统
 After=network-online.target
 Wants=network-online.target
 

@@ -26,7 +26,7 @@ type Config struct {
 
 // AppConfig 应用级展示配置（系统名称、公司名称、界面主题等）。
 type AppConfig struct {
-	// Name 系统名称：登录页/logo/浏览器标题展示；缺省「舆情值班登记管理系统」。
+	// Name 系统名称：登录页/logo/浏览器标题展示；缺省「信息登记与管理系统」。
 	Name string `yaml:"name"`
 	// Company 公司/组织名称：页脚版权信息展示；留空则只显示通用版权文案。
 	Company string `yaml:"company"`
@@ -39,7 +39,7 @@ type AppConfig struct {
 }
 
 // AppDefaultName 系统名称缺省值（app.yaml 未配置 app.name 时生效）。
-const AppDefaultName = "舆情值班登记管理系统"
+const AppDefaultName = "信息登记与管理系统"
 
 // AppName 返回系统名称（空值回退缺省）。
 func (c *Config) AppName() string {

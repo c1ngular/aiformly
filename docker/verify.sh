@@ -42,7 +42,7 @@ health_check() {
 }
 
 frontend_check() {
-    curl -sS --cacert "$CA" "$BASE/" | grep -q '舆情值班登记管理系统'
+    curl -sS --cacert "$CA" "$BASE/" | grep -q '信息登记与管理系统'
 }
 
 login_check() {
