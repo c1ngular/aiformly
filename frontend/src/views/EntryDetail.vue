@@ -49,7 +49,7 @@
         <!-- 列数可选（双列开启时空洞由宽字段 span 补齐；打印固定单列）；
              固定布局 + 固定标签列宽保证各行列宽一致 -->
         <t-descriptions
-          :column="printing ? 1 : (twoColumns ? 2 : 1)"
+          :column="printing ? 1 : twoColumns"
           bordered
           table-layout="fixed"
           :label-style="{ width: '160px' }"
@@ -275,14 +275,14 @@ const showTitle = ref(pref('aiformly_detail_show_title', true))
 const showMeta = ref(pref('aiformly_detail_show_meta', true))
 watch(showTitle, (v) => localStorage.setItem('aiformly_detail_show_title', v ? '1' : '0'))
 watch(showMeta, (v) => localStorage.setItem('aiformly_detail_show_meta', v ? '1' : '0'))
-// 网格双列开关（2/1，打印固定单列）
-const twoColumns = ref(pref('aiformly_detail_columns', false))
-watch(twoColumns, (v) => localStorage.setItem('aiformly_detail_columns', v ? '1' : '0'))
+// 网格双列开关（custom-value [2,1]，值本身即列数 2/1；打印固定单列）
+const twoColumns = ref(pref('aiformly_detail_columns', false) ? 2 : 1)
+watch(twoColumns, (v) => localStorage.setItem('aiformly_detail_columns', v === 2 ? '1' : '0'))
 
 // 双列时空字段独占整行，避免行内空洞；单列/打印一律 1
 const WIDE_TYPES = ['richtext', 'textarea', 'image', 'video', 'audio', 'document', 'archive']
 const detailSpan = (f) =>
-  printing.value || !twoColumns.value ? 1 : WIDE_TYPES.includes(f.field_type) ? 2 : 1
+  printing.value || twoColumns.value === 1 ? 1 : WIDE_TYPES.includes(f.field_type) ? 2 : 1
 
 // 选项颜色点（服务端 #RRGGBB 校验，此处二次防御后才可入 style）
 function optionColor(f, value) {
