@@ -59,7 +59,7 @@ var (
 
 func fl(f float64) *float64 { return &f }
 
-// buildCatalog 声明全部内置类型（值班登记场景）。
+// buildCatalog 声明全部内置字段类型。
 // 值校验只做纯格式检查；选项集/用户/上传 id 的引用有效性由 ValidateValueFull 查库校验。
 func buildCatalog() []*FieldTypeDef {
 	uploadCfg := func(defaultMaxSizeMB, defaultMaxCount int) []ConfigParam {

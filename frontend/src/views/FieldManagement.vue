@@ -438,10 +438,10 @@ onMounted(async () => {
     >
       <t-form ref="formRef" :data="form" :rules="formRules" label-width="90px">
         <t-form-item label="字段名称" name="name" required-mark>
-          <t-input v-model="form.name" clearable placeholder="如 值班人员" />
+          <t-input v-model="form.name" clearable placeholder="如 登记人 / 负责人" />
         </t-form-item>
         <t-form-item label="字段标识" name="key" required-mark>
-          <t-input v-model="form.key" clearable placeholder="字母开头，如 duty_person" />
+          <t-input v-model="form.key" clearable placeholder="字母开头，如 contact_person" />
         </t-form-item>
         <t-form-item label="类型" name="field_type" required-mark>
           <t-select
