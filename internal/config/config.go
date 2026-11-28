@@ -22,7 +22,15 @@ type Config struct {
 	Audit         AuditConfig         `yaml:"audit"`
 	Backup        BackupConfig        `yaml:"backup"`
 	Limits        LimitsConfig        `yaml:"limits"`
+	License       LicenseConfig       `yaml:"license"`
 	Bootstrap     BootstrapConfig     `yaml:"bootstrap"`
+}
+
+// LicenseConfig 授权配置（docs/license_design.md §6）。权益出自签名、策略出自代码，
+// 此处仅保留文件路径一个管道项；留空 = 不启用授权校验（自有部署/dev 默认）。
+type LicenseConfig struct {
+	// File license 文件路径（建议 /etc/aiformly/keys/license，0600）。
+	File string `yaml:"file"`
 }
 
 // AppConfig 应用级展示配置（系统名称、公司名称、界面主题等）。
@@ -263,6 +271,7 @@ func (c *Config) validate() error {
 	if c.Database.Path == "" {
 		return fmt.Errorf("database.path 不能为空")
 	}
+	c.License.File = strings.TrimSpace(c.License.File)
 	if c.Security.Session.CookieName == "" {
 		c.Security.Session.CookieName = "aiformly_session"
 	}

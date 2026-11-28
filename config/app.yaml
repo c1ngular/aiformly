@@ -150,3 +150,10 @@ limits:
   # 全局请求体硬上限（字节，含 multipart 开销）：登录/填报等所有接口统一封顶，
   # 须不小于 security.upload.max_file_size + 64KiB（上传接口在此之下按类别收紧）
   max_request_body_size: 268500992
+
+# 授权（docs/license_design.md）。权益出自签名、策略出自代码，此处仅文件路径一项；
+# 留空/整段注释 = 不启用授权校验（自有部署/dev 默认）。
+# 自建站点测试签发：task license:issue SITE=<站点> → 将 license.json 放入 keys 卷后取消注释。
+license:
+  file: ""
+  # file: "/etc/aiformly/keys/license"   # 0600；过期进入宽限→只读，续期经设置页上传免重启

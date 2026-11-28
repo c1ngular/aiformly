@@ -14,6 +14,10 @@ release/
 cmd/ca-windows-client-installer/ca.crt
 cmd/ca-windows-client-uninstaller/ca.crt
 
+# 授权签发私钥与站点密钥：本地持有，不入库（docs/license_design.md §7）
+ops/*/keys/
+ops/vendor-key/
+
 # go-task 本地缓存
 .task/
 

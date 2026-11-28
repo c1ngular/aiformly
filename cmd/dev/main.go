@@ -23,6 +23,9 @@ func main() {
 	// 引导密码文件指向容器内路径（/etc/aiformly/keys），开发机不存在：dev 清库引导时
 	// 沿用随机生成初始密码（打印在启动日志），与容器 keys 卷解耦
 	cfg.Bootstrap.Admin.PasswordFile = ""
+	// dev 不启用授权校验（license.file 留空即 disabled）；需要调试授权链路时
+	// 用 cmd/licensegen + 测试 key 签发后显式指向临时文件
+	cfg.License.File = ""
 	cfg.Security.Upload.Dir = "/tmp/aiformly_dev_uploads"
 
 	if err := app.Run(cfg); err != nil {
