@@ -251,6 +251,15 @@ function defaultPlaceholder(code) {
   return ''
 }
 
+// parseConfigSafe 字符串形态的 config 兜底解析（对象形态已在 openEdit 直接展开）
+function parseConfigSafe(c) {
+  try {
+    return JSON.parse(c || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
 // 唯一开关：类型支持（supports_unique）才显示；user 类型还需单选（multiple=0）
 const showUnique = computed(() => uniqueSupported(form.field_type))
 
@@ -324,11 +333,10 @@ function openEdit(row) {
     option_set_id: row.option_set_id,
     enabled: row.enabled,
   })
-  try {
-    form.config = JSON.parse(row.config || '{}')
-  } catch {
-    form.config = {}
-  }
+  // config 由后端以 json.RawMessage 输出（API 返回即对象；历史数据兼容字符串），
+  // 直接 JSON.parse 对象会抛错被吞成 {}，导致编辑保存时把自定义 config 重置为默认
+  form.config =
+    row.config && typeof row.config === 'object' ? { ...row.config } : parseConfigSafe(row.config)
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
 }

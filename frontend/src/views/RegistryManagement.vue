@@ -745,9 +745,13 @@ watch(drawerVisible, (v) => {
   }
 })
 
+// config 由后端以 json.RawMessage 输出（API 返回即对象；历史数据兼容字符串），
+// JSON.parse 直接作用于对象会抛错被吞成 {}，导致所有 config 行为失效
 function configOf(f) {
+  const c = f.config
+  if (c && typeof c === 'object') return c
   try {
-    return JSON.parse(f.config || '{}') || {}
+    return JSON.parse(c || '{}') || {}
   } catch {
     return {}
   }
