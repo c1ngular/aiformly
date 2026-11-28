@@ -123,15 +123,9 @@ tasks:
     desc: 生成/重建 Docker 测试证书（docker/test-certs，localhost SAN）
     cmd: sh docker/setup-certs.sh
   docker:up:
-    desc: 启动测试容器（缺省源码镜像；AIFORMLY_IMAGE=aiformly:bundle 用发布镜像；--build 重建时自动注入 git 版本；config/bootstrap.password 存在时自动供给 keys 卷并重启，供全新引导读取）
-    cmd: |
-      AIFORMLY_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
-      if [ -f config/bootstrap.password ]; then
-        docker cp config/bootstrap.password aiformly-test:/etc/aiformly/keys/bootstrap.password
-        docker exec -u root aiformly-test chown aiformly:aiformly /etc/aiformly/keys/bootstrap.password
-        docker restart aiformly-test >/dev/null
-        echo "bootstrap.password 已供给容器（属主 aiformly）"
-      fi
+    desc: 启动测试容器（缺省源码镜像；AIFORMLY_IMAGE=aiformly:bundle 用发布镜像；--build 重建时自动注入 git 版本；up 前自动供给引导密码文件，全新引导不踩缺文件坑）
+    deps: [docker:provision-password]
+    cmd: AIFORMLY_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
   docker:build:bundle:
     desc: 用最新 Release Bundle 构建 aiformly:bundle 镜像（代理 10808 在线则走代理，否则直连）
     cmd: |
@@ -142,10 +136,21 @@ tasks:
         docker build -f docker/Dockerfile.release --build-arg RELEASE=$RELEASE -t aiformly:bundle .
       fi
   docker:up:bundle:
-    desc: 用发布包镜像启动测试容器（需先 docker:build:bundle）
+    desc: 用发布包镜像启动测试容器（需先 docker:build:bundle；up 前自动供给引导密码文件）
+    deps: [docker:provision-password]
     env:
       AIFORMLY_IMAGE: aiformly:bundle
     cmd: docker compose -f docker/docker-compose.yml up -d
+  docker:provision-password:
+    internal: true
+    desc: up 前把 config/bootstrap.password 写入 keys 卷（属主 10001/aiformly，600），全新引导零竞态
+    cmd: |
+      if [ -f config/bootstrap.password ]; then
+        docker volume create docker_aiformly-keys >/dev/null
+        docker run --rm -v docker_aiformly-keys:/keys -v "$(pwd)/config:/src:ro" alpine:3.21 \
+          sh -c 'cp /src/bootstrap.password /keys/bootstrap.password && chown 10001:10001 /keys/bootstrap.password && chmod 600 /keys/bootstrap.password'
+        echo "bootstrap.password 已写入 keys 卷（属主 aiformly）"
+      fi
   docker:verify:
     desc: 部署后验证（80 重定向/health/前端/登录链路，任一失败 exit 1）
     cmd: sh docker/verify.sh

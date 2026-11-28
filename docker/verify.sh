@@ -17,6 +17,13 @@ if [ ! -f "$CA" ]; then
     exit 1
 fi
 
+# 服务就绪等待（容器冷启动/引导需数秒，最多 30s，超时照常进入检查并如实报 FAIL）
+i=0
+until curl -sk "$BASE/api/health" 2>/dev/null | grep -q '"status":"ok"' || [ "$i" -ge 30 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+
 PASS=0
 FAIL=0
 
