@@ -1,5 +1,5 @@
 <script setup>
-// 授权管理：license 状态展示 + 续期上传（仅超级管理员可见的页签）。
+// 授权管理：license 状态展示 + 续期上传（独立菜单项，管理员及以上可见可操作）。
 // 上传成功即时生效（服务端落盘+内存切换），横幅与只读态同步解除，无需重启。
 import { computed, onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'

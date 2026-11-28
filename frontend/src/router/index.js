@@ -13,6 +13,8 @@ const routes = [
   // /registry 无参数时由页面内部重定向到第一个启用类型
   { path: '/registry/:typeId(\\d+)?', name: 'registry', meta: { title: '数据填报' }, component: () => import('../views/RegistryManagement.vue') },
   { path: '/system', name: 'system', meta: { title: '系统管理', minRole: 'superadmin' }, component: () => import('../views/SystemManagement.vue') },
+  // 授权管理独立菜单项：管理员及以上可见可操作（续期上传），docs/license_design.md §5
+  { path: '/license', name: 'license', meta: { title: '授权管理', minRole: 'admin' }, component: () => import('../views/LicenseManagement.vue') },
 ]
 
 const router = createRouter({

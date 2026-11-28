@@ -39,11 +39,13 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager) http
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/auth/me", authH.Me)
 	authed.HandleFunc("POST /api/auth/logout", authH.Logout)
-	// 授权状态（登录即可：全体用户的横幅/灰按钮需要 state）与续期上传（仅超管，
-	// 且为只读模式豁免端点——续期通道永不被锁，见 docs/license_design.md §4）
+	// 授权状态（登录即可：全体用户的横幅/灰按钮需要 state）与续期上传（管理员即可：
+	// 上传是唯一应用内授权操作，坏文件 400 拒收且旧授权不受影响，无伪造签名能力即无
+	// 风险，超管缺席时管理员可续期；且为只读模式豁免端点——续期通道永不被锁，
+	// 见 docs/license_design.md §4）
 	licH := api.NewLicense(licMgr)
 	authed.HandleFunc("GET /api/license", licH.Get)
-	authed.Handle("POST /api/license", superAdminOnly(cfg, licH.Upload))
+	authed.Handle("POST /api/license", adminOnly(cfg, licH.Upload))
 	// 应用展示配置（系统名称等，登录可读，无敏感信息）；sysH 声明见下方系统管理段
 	authed.HandleFunc("GET /api/app-config", api.NewSystem(cfg, handle).AppConfig)
 	authed.HandleFunc("PUT /api/me", authH.UpdateMe)

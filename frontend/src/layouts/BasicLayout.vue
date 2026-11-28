@@ -10,6 +10,7 @@ import {
   CheckCircleIcon,
   EditIcon,
   SettingIcon,
+  SecuredIcon,
   DashboardIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -111,12 +112,13 @@ onMounted(async () => {
 
 // 菜单按角色分段：
 //   数据类（全员）：数据概览 + 每个启用中的信息类型一个独立菜单项
-//   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）
+//   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）/ 授权管理（续期上传，docs/license_design.md §5）
 //   超级管理员：类型管理 / 系统管理
 const adminMenus = [
   { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
   { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
+  { path: '/license', title: '授权管理', icon: () => SecuredIcon },
 ]
 const superMenus = [
   { path: '/types', title: '类型管理', icon: () => RootListIcon },
@@ -154,21 +156,21 @@ function onDropdownClick(data) {
 }
 
 // ========== 授权横幅（docs/license_design.md §5） ==========
-// 琥珀色到期提醒仅超级管理员可见（续期上传是超管权限，管理员/普通用户
-// 无能为力，不制造噪音）；过期只读红横幅向全体用户广播——他们需要知道
-// 为什么填报按钮不可用。
+// 琥珀色到期提醒对两个管理员角色可见（续期上传已放宽到管理员——他们能行动，
+// 才需要提醒）；普通用户无操作入口不制造噪音。过期只读红横幅向全体用户
+// 广播——他们需要知道为什么填报按钮不可用。
 const licState = licenseState
 const licInfo = licenseInfo
 const licAdminWarn = computed(() => {
-  if (!isSuperAdmin.value) return null
+  if (!isAdmin.value) return null
   if (licState.value === 'grace') {
     // 剩余宽限期天数按 grace_until 计算（days_left 相对到期日已为负）
     const graceMs = new Date(licInfo.value.grace_until || 0).getTime() - Date.now()
     const days = Math.max(Math.ceil(graceMs / 86400000), 0)
-    return `系统授权已过期，宽限期至 ${fmtDate(licInfo.value.grace_until)}（剩余 ${days} 天），期满后系统将进入只读模式。请尽快在"系统管理 → 授权管理"中续期`
+    return `系统授权已过期，宽限期至 ${fmtDate(licInfo.value.grace_until)}（剩余 ${days} 天），期满后系统将进入只读模式。请尽快在"授权管理"中续期`
   }
   if (licState.value === 'valid' && licInfo.value.days_left <= licInfo.value.warn_days) {
-    return `系统授权将于 ${fmtDate(licInfo.value.expires)} 到期（剩余 ${licInfo.value.days_left} 天），请尽快在"系统管理 → 授权管理"中续期`
+    return `系统授权将于 ${fmtDate(licInfo.value.expires)} 到期（剩余 ${licInfo.value.days_left} 天），请尽快在"授权管理"中续期`
   }
   return null
 })

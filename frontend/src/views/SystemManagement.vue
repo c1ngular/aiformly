@@ -1,5 +1,6 @@
 <script setup>
 // 系统管理：审计日志 / 在线会话 / 数据库备份 / 系统状态（状态快照+运行配置）/ 运行配置（在线可调）/ 系统维护
+// （授权管理已独立为一级菜单项 /license，admin 及以上可操作）
 import { ref } from 'vue'
 import StatsTab from './system/StatsTab.vue'
 import MaintenanceTab from './system/MaintenanceTab.vue'
@@ -8,7 +9,6 @@ import SessionsTab from './system/SessionsTab.vue'
 import BackupsTab from './system/BackupsTab.vue'
 import ConfigTab from './system/ConfigTab.vue'
 import VisibilityTab from './system/VisibilityTab.vue'
-import LicenseTab from './system/LicenseTab.vue'
 
 const activeTab = ref('audit')
 </script>
@@ -36,10 +36,6 @@ const activeTab = ref('audit')
       <t-tab-panel value="config" label="运行配置">
         <!-- 运行时设置：在线可调、即时生效（区别于系统状态页签中的只读 app.yaml 快照） -->
         <VisibilityTab />
-      </t-tab-panel>
-      <t-tab-panel value="license" label="授权管理">
-        <!-- 授权状态与续期上传：到期/只读横幅的解除入口（docs/license_design.md §5） -->
-        <LicenseTab />
       </t-tab-panel>
       <t-tab-panel value="maintenance" label="系统维护">
         <MaintenanceTab />
