@@ -166,6 +166,7 @@ contact:
 运维要点：
 
 - `task license:due`：扫描 `sites/*/site.yaml`，按日期排序输出即将到期项（license / HTTPS 证书 / CA）。供应商每周自查，替代一切提醒系统。任务定义在 `Taskfile.yml`（与 `cert:*` 同款薄封装），逻辑在 `scripts/ops_due.sh`。
+- `task license:init SITE=acme`：生成站点脚手架（`license.yaml`/`site.yaml` 待填模板 + `keys/`），拒绝覆盖已有目录；目录粒度是**站点（部署）**而非客户——同一客户多站点 = 多目录，客户组织名是 `site.yaml` 的 `client` 字段与 claims 的 `licensee`，不作为目录唯一键。
 - `task license:issue SITE=acme`（`cmd/licensegen` 薄封装）：读 `sites/acme/license.yaml` 签发 → 写入 `sites/acme/keys/license.json` → 交付客户（设置页上传，或部署时放入 keys 卷）。
 - 版本台账自动化：deploy 脚本成功后回写 `deployed.version/date`，否则台账必然腐化。
 - `keys/` 不入库但**必须加密备份**（age 等）：丢 `license.json` 可重签，丢站点 CA 私钥 = 重新签 CA + 逐台 Windows 重装信任。

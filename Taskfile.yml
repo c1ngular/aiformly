@@ -71,6 +71,9 @@ tasks:
       - task: cert:https:verify
 
   # ---------- 授权（licensegen 薄封装，操作 ops/ 站点台账，见 docs/license_design.md §7） ----------
+  license:init:
+    desc: 新建站点脚手架（ops/sites/<site>/ 的 license.yaml + site.yaml 模板）
+    cmd: sh scripts/ops_init.sh {{.SITE}}
   license:issue:
     desc: 给指定站点签发授权（读 ops/sites/<site>/license.yaml，写入该站点 keys/）
     cmd: go run ./cmd/licensegen issue --site ops/sites/{{.SITE}}
