@@ -4,38 +4,50 @@
       <t-card v-if="entry" class="detail-card" :bordered="true">
         <template #header>
           <div class="detail-header">
-            <div>
-              <div class="detail-title">{{ typeName }} · 记录 #{{ entry.id }}</div>
-              <div class="detail-meta">
+            <div v-if="showTitle || showMeta">
+              <div v-if="showTitle" class="detail-title">{{ typeName }} · 记录 #{{ entry.id }}</div>
+              <div v-if="showMeta" class="detail-meta">
                 提交人：{{ entry.created_by_name }}　提交时间：{{ entry.created_at }}　
                 更新人：{{ entry.updated_by_name }}　更新时间：{{ entry.updated_at }}
               </div>
             </div>
-            <t-space size="small" class="detail-actions">
-              <t-button variant="outline" @click="goBack">返回</t-button>
-              <t-tooltip
-                v-if="canEdit"
-                content="授权已过期，系统为只读模式"
-                :disabled="!licenseReadonly"
-              >
-                <t-button
-                  theme="primary"
-                  variant="outline"
-                  :disabled="licenseReadonly"
-                  @click="goEdit"
-                >编辑</t-button>
-              </t-tooltip>
-              <t-button variant="outline" @click="printView">打印</t-button>
-            </t-space>
+            <div class="detail-side">
+              <t-space size="small" class="view-toggles">
+                <span class="toggle-item">
+                  <t-switch v-model="showTitle" size="small"></t-switch>
+                  <span class="toggle-label">标题</span>
+                </span>
+                <span class="toggle-item">
+                  <t-switch v-model="showMeta" size="small"></t-switch>
+                  <span class="toggle-label">提交信息</span>
+                </span>
+              </t-space>
+              <t-space size="small" class="detail-actions">
+                <t-button variant="outline" @click="goBack">返回</t-button>
+                <t-tooltip
+                  v-if="canEdit"
+                  content="授权已过期，系统为只读模式"
+                  :disabled="!licenseReadonly"
+                >
+                  <t-button
+                    theme="primary"
+                    variant="outline"
+                    :disabled="licenseReadonly"
+                    @click="goEdit"
+                  >编辑</t-button>
+                </t-tooltip>
+                <t-button variant="outline" @click="printView">打印</t-button>
+              </t-space>
+            </div>
           </div>
         </template>
 
-        <t-descriptions :column="printing ? 1 : 2" bordered>
+        <!-- 统一单列网格：混排 span 会导致行内空洞与列宽参差；固定布局 + 固定标签列宽保证各行列宽一致 -->
+        <t-descriptions :column="1" bordered table-layout="fixed" :label-style="{ width: '160px' }">
           <t-descriptions-item
             v-for="f in printFields"
             :key="f.id"
             :label="f.name"
-            :span="detailSpan(f)"
           >
             <!-- 空值统一占位 -->
             <span v-if="isEmpty(f)">—</span>
@@ -239,9 +251,19 @@ const splitVal = (f) => String(rawVal(f)).split(',').filter((v) => v !== '')
 const uploadIds = (f) => splitVal(f)
 const uploadUrl = (id) => `/api/uploads/${id}/content`
 
-// 宽字段独占整行（打印单列时一律 1）
-const WIDE_TYPES = ['richtext', 'textarea', 'image', 'video', 'audio', 'document', 'archive']
-const detailSpan = (f) => (printing.value ? 1 : WIDE_TYPES.includes(f.field_type) ? 2 : 1)
+// ========== 头部显示开关（localStorage 持久化，标题/提交信息独立控制） ==========
+const pref = (key, fallback) => {
+  try {
+    const v = localStorage.getItem(key)
+    return v == null ? fallback : v === '1'
+  } catch {
+    return fallback
+  }
+}
+const showTitle = ref(pref('aiformly_detail_show_title', true))
+const showMeta = ref(pref('aiformly_detail_show_meta', true))
+watch(showTitle, (v) => localStorage.setItem('aiformly_detail_show_title', v ? '1' : '0'))
+watch(showMeta, (v) => localStorage.setItem('aiformly_detail_show_meta', v ? '1' : '0'))
 
 // 选项颜色点（服务端 #RRGGBB 校验，此处二次防御后才可入 style）
 function optionColor(f, value) {
@@ -261,7 +283,7 @@ const openPreview = (url) => {
 }
 
 // ========== 打印（打印=PDF：浏览器对话框内「另存为 PDF」） ==========
-// beforeprint 切单列布局；打印样式见文件末尾全局 @media print（固定白底黑字）
+// beforeprint 进入打印态（字段过滤/媒体退化；网格本就单列）；打印样式见文件末尾全局 @media print
 const printing = ref(false)
 const onBeforePrint = () => (printing.value = true)
 const onAfterPrint = () => (printing.value = false)
@@ -342,6 +364,26 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--td-comp-margin-l);
+}
+.detail-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--td-comp-margin-s);
+  flex-shrink: 0;
+}
+.view-toggles {
+  align-items: center;
+}
+.toggle-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--td-comp-margin-xs);
+}
+.toggle-label {
+  font: var(--td-font-body-small);
+  color: var(--td-text-color-secondary);
+  user-select: none;
 }
 .detail-title {
   font: var(--td-font-body-large);
@@ -463,7 +505,7 @@ onBeforeUnmount(() => {
   .page-footer,
   .license-banner,
   .t-image-viewer,
-  .entry-detail .detail-actions {
+  .entry-detail .detail-side {
     display: none !important;
   }
   .entry-detail {
