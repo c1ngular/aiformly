@@ -98,32 +98,34 @@
         max-height="600"
       >
         <template #op="{ row }">
-          <t-space v-if="rowEditable(row)" size="small">
-            <t-tooltip
-              :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
-              :disabled="!licenseReadonly"
-            >
-              <t-link
-                theme="primary"
-                hover="color"
-                :disabled="licenseReadonly"
-                @click="openEdit(row)"
-              >编辑</t-link>
-            </t-tooltip>
-            <t-popconfirm
-              v-if="!licenseReadonly"
-              theme="danger"
-              :content="`确定删除「${row.id}」吗？`"
-              :confirm-btn="{ content: '删除', theme: 'danger' }"
-              @confirm="deleteEntry(row)"
-            >
-              <t-link theme="danger" hover="color">删除</t-link>
-            </t-popconfirm>
-            <t-tooltip v-else content="授权已过期，系统为只读模式">
-              <t-link theme="danger" hover="color" disabled>删除</t-link>
-            </t-tooltip>
+          <t-space size="small">
+            <t-link theme="default" hover="color" @click="goDetail(row)">详情</t-link>
+            <template v-if="rowEditable(row)">
+              <t-tooltip
+                :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
+                :disabled="!licenseReadonly"
+              >
+                <t-link
+                  theme="primary"
+                  hover="color"
+                  :disabled="licenseReadonly"
+                  @click="openEdit(row)"
+                >编辑</t-link>
+              </t-tooltip>
+              <t-popconfirm
+                v-if="!licenseReadonly"
+                theme="danger"
+                :content="`确定删除「${row.id}」吗？`"
+                :confirm-btn="{ content: '删除', theme: 'danger' }"
+                @confirm="deleteEntry(row)"
+              >
+                <t-link theme="danger" hover="color">删除</t-link>
+              </t-popconfirm>
+              <t-tooltip v-else content="授权已过期，系统为只读模式">
+                <t-link theme="danger" hover="color" disabled>删除</t-link>
+              </t-tooltip>
+            </template>
           </t-space>
-          <span v-else>—</span>
         </template>
         <template #empty>
           <span>{{ activeTypeId ? '暂无信息记录' : '请先在"信息类型"中创建类型' }}</span>
@@ -398,11 +400,30 @@ import { useRoute, useRouter } from 'vue-router'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api, { getCookie, getFirstDayOfWeek } from '../api/client'
+import { useEntryDisplay } from '../composables/useEntryDisplay'
 import { licenseReadonly } from '../api/license'
 import { themeMode } from '../theme'
 
 const route = useRoute()
 const router = useRouter()
+
+// 字段/选项集/人员/上传文件名 加载与展示辅助（与信息详情页共用）
+const {
+  fields,
+  usersList,
+  optionsBySet,
+  uploadNamesMap,
+  loadFields,
+  loadUsers,
+  loadUploadNames,
+  optionLabel,
+  optionLabelPath,
+  userName,
+  uploadName,
+  configOf,
+  isTreeSet,
+  isUpload,
+} = useEntryDisplay()
 
 const UPLOAD_ACCEPT = {
   image: '.png,.jpg,.jpeg,.gif,.webp',
@@ -433,9 +454,6 @@ const canManageAll = computed(() => myRole === 'admin' || myRole === 'superadmin
 // ========== 基础数据 ==========
 const registryTypes = ref([])
 const activeTypeId = ref(null)
-const fields = ref([])
-const usersList = ref([])
-const optionsBySet = reactive({}) // setId -> { kind, list, byValue, byId }
 
 // ========== 列表 ==========
 const entries = ref([])
@@ -487,7 +505,7 @@ const columns = computed(() => {
   cols.push(
     { colKey: 'created_by_name', title: '提交人', width: 100, fixed: 'right' },
     { colKey: 'created_at', title: '提交时间', width: 170, fixed: 'right' },
-    { colKey: 'op', title: '操作', width: 120, fixed: 'right' },
+    { colKey: 'op', title: '操作', width: 150, fixed: 'right' },
   )
   return cols
 })
@@ -495,26 +513,12 @@ const columns = computed(() => {
 // 行操作按权限/属主显示（服务端同样硬校验）
 const rowEditable = (row) => canManageAll.value || row.created_by === myId
 
-// ========== 值展示 ==========
-function optionLabel(setId, value) {
-  const set = optionsBySet[setId]
-  if (!set) return value
-  const opt = set.byValue[value]
-  return opt ? `${opt.label}` : value
-}
+// 跳转信息详情页（所有可见该记录的用户均可查看）
+const goDetail = (row) => router.push(`/registry/${activeTypeId.value}/entry/${row.id}`)
 
-function optionLabelPath(setId, value) {
-  const set = optionsBySet[setId]
-  if (!set) return value
-  let opt = set.byValue[value]
-  if (!opt) return value
-  const parts = [opt.label]
-  while (opt && opt.parent_id) {
-    opt = set.byId[opt.parent_id]
-    if (opt) parts.unshift(opt.label)
-  }
-  return parts.join(' / ')
-}
+// ========== 值展示 ==========
+// 选项标签取值（optionLabel/optionLabelPath）与人员/上传名称展示
+// 已上移至 useEntryDisplay 组合式函数，与信息详情页共用
 
 // esc HTML 转义（模块级：optionLabelHtml 与 formatCell 共用；拼接 HTML 前必须过这里）
 const esc = (s) =>
@@ -578,32 +582,7 @@ function formatCell(field, raw) {
   }
 }
 
-function userName(id) {
-  const u = usersList.value.find((x) => String(x.id) === String(id))
-  return u ? u.display_name || u.username : `#${id}`
-}
-
-// upload id -> 原始文件名（loadEntries 时批量拉取缓存）
-const uploadNamesMap = reactive({})
-function uploadName(id) {
-  return uploadNamesMap[id] || `文件#${id}`
-}
-async function loadUploadNames(rows) {
-  const ids = new Set()
-  for (const f of fields.value) {
-    if (!isUpload(f)) continue
-    for (const row of rows) {
-      const raw = (row.values || {})[String(f.id)]
-      if (!raw) continue
-      for (const id of String(raw).split(',')) {
-        if (id.trim() && !uploadNamesMap[id]) ids.add(id.trim())
-      }
-    }
-  }
-  if (!ids.size) return
-  const metas = await api.get(`/api/uploads/batch-meta?ids=${[...ids].join(',')}`)
-  for (const m of metas) uploadNamesMap[m.id] = m.name
-}
+// 上传 id -> 原始文件名（useEntryDisplay 批量拉取缓存）
 
 // ========== 数据加载 ==========
 // 类型由路由参数决定（/registry/:typeId，动态菜单每类型一项）；
@@ -623,41 +602,7 @@ async function loadRegistryTypes() {
   }
 }
 
-async function loadFields() {
-  if (!activeTypeId.value) {
-    fields.value = []
-    return
-  }
-  fields.value = await api.get(`/api/registry-types/${activeTypeId.value}/fields`)
-  fields.value = fields.value.filter((f) => f.enabled)
-  // 拉取关联选项集的选项（展示与表单都要用）
-  for (const f of fields.value) {
-    if (f.option_set_id && !optionsBySet[f.option_set_id]) {
-      // 选项与集合元信息（kind）并行拉取；kind 必须取真实值，不能靠首条选项的 parent_id 推断
-      const [list, setInfo] = await Promise.all([
-        api.get(`/api/option-sets/${f.option_set_id}/options`),
-        api.get(`/api/option-sets/${f.option_set_id}`),
-      ])
-      const byValue = {}
-      const byId = {}
-      for (const o of list) {
-        byValue[o.value] = o
-        byId[o.id] = o
-      }
-      optionsBySet[f.option_set_id] = {
-        kind: setInfo?.kind === 'tree' ? 'tree' : 'list',
-        leafOnly: setInfo?.leaf_only !== false,
-        list,
-        byValue,
-        byId,
-      }
-    }
-  }
-}
-
-async function loadUsers() {
-  usersList.value = await api.get('/api/users/options')
-}
+// 字段定义/选项集/人员加载已上移至 useEntryDisplay（loadFields(typeId)/loadUsers）
 
 // 请求序号守卫：筛选快速连续变更时只采纳最后一次响应，防止乱序覆盖
 let searchSeq = 0
@@ -767,21 +712,6 @@ watch(drawerVisible, (v) => {
     for (const k of Object.keys(editors)) delete editors[k]
   }
 })
-
-// config 由后端以 json.RawMessage 输出（API 返回即对象；历史数据兼容字符串），
-// JSON.parse 直接作用于对象会抛错被吞成 {}，导致所有 config 行为失效
-function configOf(f) {
-  const c = f.config
-  if (c && typeof c === 'object') return c
-  try {
-    return JSON.parse(c || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
-const isTreeSet = (f) => optionsBySet[f.option_set_id]?.kind === 'tree'
-const isUpload = (f) => ['image', 'video', 'audio', 'document', 'archive'].includes(f.field_type)
 
 // 区间字段值转换：存储为 "start,end"，双端选择器消费 [start, end]
 const rangeValueOf = (f) => {
@@ -982,6 +912,11 @@ function openCreate() {
 
 async function openEdit(row) {
   const detail = await api.get(`/api/entries/${row.id}`)
+  // 深链直达时（详情页跳回），列表行可能不在当前页——按记录归属校验
+  if (!canManageAll.value && detail.created_by !== myId) {
+    MessagePlugin.error('只能编辑本人创建的信息记录')
+    return
+  }
   editingId.value = row.id
   resetForm(false)
   for (const f of fields.value) {
@@ -1027,6 +962,8 @@ async function save() {
     }
     MessagePlugin.success('保存成功')
     drawerVisible.value = false
+    // 深链编辑（?edit=）保存后清掉查询参数，避免刷新重复打开抽屉
+    if (route.query.edit) router.replace({ query: {} })
     await loadEntries()
   } catch (err) {
     MessagePlugin.error(err.message)
@@ -1158,13 +1095,29 @@ onMounted(async () => {
   try {
     await Promise.all([loadRegistryTypes(), loadUsers()])
     if (activeTypeId.value) {
-      await loadFields()
+      await loadFields(activeTypeId.value)
       await loadEntries()
+      tryOpenEditFromQuery()
     }
   } catch (err) {
     MessagePlugin.error(err.message)
   }
 })
+
+// 从详情页「编辑」跳回：/registry/:typeId?edit=<id> 自动打开编辑抽屉；
+// openEdit 自行拉取 /api/entries/{id} 并做归属校验，无需记录在当前页
+function tryOpenEditFromQuery() {
+  const id = Number(route.query.edit)
+  if (!id || !activeTypeId.value || !fields.value.length) return
+  openEdit({ id })
+}
+
+watch(
+  () => route.query.edit,
+  (v) => {
+    if (v && activeTypeId.value && fields.value.length) tryOpenEditFromQuery()
+  },
+)
 
 // 动态菜单切换类型：路由参数变化时重载字段与数据
 watch(
@@ -1179,7 +1132,7 @@ watch(
     page.value = 1
     selectedRowKeys.value = []
     try {
-      await loadFields()
+      await loadFields(activeTypeId.value)
       await loadEntries()
     } catch (err) {
       MessagePlugin.error(err.message)

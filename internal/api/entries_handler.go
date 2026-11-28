@@ -34,17 +34,18 @@ func NewEntries(cfg *config.Config, handle *sql.DB) *Entries {
 var richtextPolicy = bluemonday.UGCPolicy()
 
 type entryRow struct {
-	ID            int64           `json:"id"`
-	CreatedBy     int64           `json:"created_by"`
-	Values        json.RawMessage `json:"values"`
-	CreatedByName string          `json:"created_by_name"`
-	UpdatedByName string          `json:"updated_by_name"`
-	CreatedAt     string          `json:"created_at"`
-	UpdatedAt     string          `json:"updated_at"`
+	ID             int64           `json:"id"`
+	RegistryTypeID int64           `json:"registry_type_id"`
+	CreatedBy      int64           `json:"created_by"`
+	Values         json.RawMessage `json:"values"`
+	CreatedByName  string          `json:"created_by_name"`
+	UpdatedByName  string          `json:"updated_by_name"`
+	CreatedAt      string          `json:"created_at"`
+	UpdatedAt      string          `json:"updated_at"`
 }
 
 const entrySelect = `
-	SELECT e.id, e.created_by, e.created_at, e.updated_at,
+	SELECT e.id, e.registry_type_id, e.created_by, e.created_at, e.updated_at,
 	       cu.display_name, uu.display_name
 	FROM entries e
 	JOIN users cu ON cu.id = e.created_by
@@ -137,7 +138,7 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	items := []entryRow{}
 	for rows.Next() {
 		var e entryRow
-		if err := rows.Scan(&e.ID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
+		if err := rows.Scan(&e.ID, &e.RegistryTypeID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
 			&e.CreatedByName, &e.UpdatedByName); err != nil {
 			Error(w, http.StatusInternalServerError, "读取信息记录失败")
 			return
@@ -411,10 +412,10 @@ func (h *Entries) UserOptions(w http.ResponseWriter, r *http.Request) {
 // ---------- 内部辅助 ----------
 
 // entryWithMeta 带信息类型的条目（内部用）。
+// registry_type_id/created_by 已收编进 entryRow（含 json 标签），
+// 此处不再重复声明（避免外层无标签字段遮蔽内嵌字段、JSON 漏字段）。
 type entryWithMeta struct {
 	entryRow
-	RegistryTypeID int64
-	CreatedBy      int64
 }
 
 func (h *Entries) canManageAll(u *middleware.User) bool {

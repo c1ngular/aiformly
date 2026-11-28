@@ -1,0 +1,462 @@
+<template>
+  <div class="entry-detail">
+    <t-loading :loading="loading" show-overlay>
+      <t-card v-if="entry" class="detail-card" :bordered="true">
+        <template #header>
+          <div class="detail-header">
+            <div>
+              <div class="detail-title">{{ typeName }} · 记录 #{{ entry.id }}</div>
+              <div class="detail-meta">
+                提交人：{{ entry.created_by_name }}　提交时间：{{ entry.created_at }}　
+                更新人：{{ entry.updated_by_name }}　更新时间：{{ entry.updated_at }}
+              </div>
+            </div>
+            <t-space size="small" class="detail-actions">
+              <t-button variant="outline" @click="goBack">返回</t-button>
+              <t-tooltip
+                v-if="canEdit"
+                content="授权已过期，系统为只读模式"
+                :disabled="!licenseReadonly"
+              >
+                <t-button
+                  theme="primary"
+                  variant="outline"
+                  :disabled="licenseReadonly"
+                  @click="goEdit"
+                >编辑</t-button>
+              </t-tooltip>
+              <t-button variant="outline" @click="printView">打印</t-button>
+            </t-space>
+          </div>
+        </template>
+
+        <t-descriptions :column="printing ? 1 : 2" bordered>
+          <t-descriptions-item
+            v-for="f in fields"
+            :key="f.id"
+            :label="f.name"
+            :span="detailSpan(f)"
+          >
+            <!-- 空值统一占位 -->
+            <span v-if="isEmpty(f)">—</span>
+
+            <!-- 是否 -->
+            <t-tag
+              v-else-if="f.field_type === 'switch'"
+              :theme="rawVal(f) === '1' ? 'success' : 'default'"
+              variant="light"
+            >{{ rawVal(f) === '1' ? '是' : '否' }}</t-tag>
+
+            <!-- 评分（组件无 readonly，disabled 呈现只读态） -->
+            <t-rate
+              v-else-if="f.field_type === 'rate'"
+              :value="Number(rawVal(f))"
+              :count="Number(configOf(f).max) || 5"
+              :allow-half="configOf(f).allow_half === 1"
+              disabled
+            />
+
+            <!-- 颜色（数据色：仅渲染经 #RRGGBB 校验的值） -->
+            <span v-else-if="f.field_type === 'color'" class="color-cell">
+              <i class="color-swatch" :style="{ background: safeColor(rawVal(f)) || 'var(--td-bg-color-component-disabled)' }"></i>
+              {{ rawVal(f) }}
+            </span>
+
+            <!-- 单选（选项集 kind 决定标签/路径） -->
+            <span v-else-if="f.field_type === 'select' && !isTreeSet(f)" class="opt-cell">
+              <i
+                v-if="optionColor(f, rawVal(f))"
+                class="opt-dot"
+                :style="{ background: optionColor(f, rawVal(f)) }"
+              ></i>{{ optionLabel(f.option_set_id, rawVal(f)) }}
+            </span>
+            <span v-else-if="f.field_type === 'select'">{{ optionLabelPath(f.option_set_id, rawVal(f)) }}</span>
+
+            <!-- 多选 -->
+            <template v-else-if="f.field_type === 'multiselect' && !isTreeSet(f)">
+              <span v-for="v in splitVal(f)" :key="v" class="opt-cell opt-cell-inline">
+                <i
+                  v-if="optionColor(f, v)"
+                  class="opt-dot"
+                  :style="{ background: optionColor(f, v) }"
+                ></i>{{ optionLabel(f.option_set_id, v) }}
+              </span>
+            </template>
+            <span v-else-if="f.field_type === 'multiselect'">
+              {{ splitVal(f).map((v) => optionLabelPath(f.option_set_id, v)).join('、') }}
+            </span>
+
+            <!-- 人员 -->
+            <span v-else-if="f.field_type === 'user'">
+              {{ splitVal(f).map(userName).join('、') }}
+            </span>
+
+            <!-- 链接（仅放行 http/https，防 javascript: 注入） -->
+            <t-link
+              v-else-if="f.field_type === 'url' && safeUrl(rawVal(f))"
+              :href="safeUrl(rawVal(f))"
+              target="_blank"
+              rel="noopener noreferrer"
+              hover="color"
+            >{{ rawVal(f) }}</t-link>
+            <span v-else-if="f.field_type === 'url'">{{ rawVal(f) }}</span>
+            <t-link
+              v-else-if="f.field_type === 'email'"
+              :href="`mailto:${rawVal(f)}`"
+              hover="color"
+            >{{ rawVal(f) }}</t-link>
+
+            <!-- 图片（缩略图 + 单图预览大图） -->
+            <div v-else-if="f.field_type === 'image'" class="img-grid">
+              <span
+                v-for="id in uploadIds(f)"
+                :key="id"
+                class="img-thumb"
+                @click="openPreview(uploadUrl(id))"
+              >
+                <t-image :src="uploadUrl(id)" fit="cover" shape="round"></t-image>
+              </span>
+            </div>
+
+            <!-- 视频 / 音频 -->
+            <div v-else-if="f.field_type === 'video'" class="media-list">
+              <video
+                v-for="id in uploadIds(f)"
+                :key="id"
+                :src="uploadUrl(id)"
+                controls
+                preload="metadata"
+                class="video-item"
+              ></video>
+            </div>
+            <div v-else-if="f.field_type === 'audio'" class="audio-list">
+              <div v-for="id in uploadIds(f)" :key="id" class="audio-item">
+                <span class="audio-name">{{ uploadName(id) }}</span>
+                <audio :src="uploadUrl(id)" controls preload="metadata"></audio>
+              </div>
+            </div>
+
+            <!-- 文档 / 压缩包 -->
+            <div v-else-if="isUpload(f)" class="file-list">
+              <t-link
+                v-for="id in uploadIds(f)"
+                :key="id"
+                :href="uploadUrl(id)"
+                target="_blank"
+                rel="noopener"
+                hover="color"
+              >{{ uploadName(id) }}</t-link>
+            </div>
+
+            <!-- 富文本（入库时经服务端 bluemonday 净化，可直接渲染） -->
+            <div v-else-if="f.field_type === 'richtext'" class="richtext-view" v-html="rawVal(f)"></div>
+
+            <!-- 多行文本 -->
+            <div v-else-if="f.field_type === 'textarea'" class="prewrap">{{ rawVal(f) }}</div>
+
+            <!-- 其余文本类 -->
+            <span v-else>{{ rawVal(f) }}</span>
+          </t-descriptions-item>
+        </t-descriptions>
+        <t-empty v-if="!fields.length" description="该信息类型暂无启用字段"></t-empty>
+      </t-card>
+    </t-loading>
+
+    <!-- 图片大图预览（单图打开，避免受控 index 与内部翻页互抢状态） -->
+    <t-image-viewer v-model:visible="previewVisible" :images="previewImages"></t-image-viewer>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { MessagePlugin } from 'tdesign-vue-next'
+import api from '../api/client'
+import { licenseReadonly } from '../api/license'
+import { useEntryDisplay } from '../composables/useEntryDisplay'
+
+const route = useRoute()
+const router = useRouter()
+
+const {
+  fields,
+  optionsBySet,
+  loadFields,
+  loadUsers,
+  loadUploadNames,
+  optionLabel,
+  optionLabelPath,
+  userName,
+  uploadName,
+  configOf,
+  isTreeSet,
+  isUpload,
+} = useEntryDisplay()
+
+// 当前登录用户（与列表页同口径；仅用于编辑按钮显隐，查看范围由服务端强制）
+const myRole = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').role || 'normal'
+  } catch {
+    return 'normal'
+  }
+})()
+const myId = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').id
+  } catch {
+    return null
+  }
+})()
+const canManageAll = computed(() => myRole === 'admin' || myRole === 'superadmin')
+
+const loading = ref(false)
+const entry = ref(null)
+const typeName = ref('')
+let loadedTypeId = null
+
+const canEdit = computed(() => !!entry.value && (canManageAll.value || entry.value.created_by === myId))
+
+// ========== 取值辅助 ==========
+const rawVal = (f) => (entry.value?.values || {})[String(f.id)]
+const isEmpty = (f) => rawVal(f) == null || rawVal(f) === ''
+const splitVal = (f) => String(rawVal(f)).split(',').filter((v) => v !== '')
+const uploadIds = (f) => splitVal(f)
+const uploadUrl = (id) => `/api/uploads/${id}/content`
+
+// 宽字段独占整行（打印单列时一律 1）
+const WIDE_TYPES = ['richtext', 'textarea', 'image', 'video', 'audio', 'document', 'archive']
+const detailSpan = (f) => (printing.value ? 1 : WIDE_TYPES.includes(f.field_type) ? 2 : 1)
+
+// 选项颜色点（服务端 #RRGGBB 校验，此处二次防御后才可入 style）
+function optionColor(f, value) {
+  const opt = optionsBySet[f.option_set_id]?.byValue[value]
+  return opt?.color && /^#[0-9a-fA-F]{6}$/.test(opt.color) ? opt.color : ''
+}
+
+const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(String(c)) ? c : '')
+const safeUrl = (u) => (/^https?:\/\//i.test(String(u)) ? String(u) : '')
+
+// ========== 图片预览 ==========
+const previewVisible = ref(false)
+const previewImages = ref([])
+const openPreview = (url) => {
+  previewImages.value = [url]
+  previewVisible.value = true
+}
+
+// ========== 打印（打印=PDF：浏览器对话框内「另存为 PDF」） ==========
+// beforeprint 切单列布局；打印样式见文件末尾全局 @media print（固定白底黑字）
+const printing = ref(false)
+const onBeforePrint = () => (printing.value = true)
+const onAfterPrint = () => (printing.value = false)
+const printView = () => window.print()
+
+// ========== 数据加载 ==========
+async function load() {
+  const typeId = Number(route.params.typeId)
+  const id = Number(route.params.id)
+  loading.value = true
+  try {
+    // 先取记录：URL 类型与记录实际类型不符（如手改链接/类型不存在）→ 重定向到正确类型
+    const detail = await api.get(`/api/entries/${id}`)
+    if (detail.registry_type_id !== typeId) {
+      router.replace(`/registry/${detail.registry_type_id}/entry/${detail.id}`)
+      return
+    }
+    if (loadedTypeId !== typeId) {
+      const [, , types] = await Promise.all([loadFields(typeId), loadUsers(), api.get('/api/registry-types')])
+      typeName.value = types.find((t) => t.id === typeId)?.name || `类型#${typeId}`
+      loadedTypeId = typeId
+    }
+    entry.value = detail
+    await loadUploadNames([detail])
+  } catch (err) {
+    // 404（记录不存在）/ 403（entries_visibility=own 非本人记录）→ 提示后回列表
+    MessagePlugin.error(err.message)
+    router.replace(`/registry/${typeId}`)
+  } finally {
+    loading.value = false
+  }
+}
+
+const goBack = () => router.push(`/registry/${route.params.typeId}`)
+const goEdit = () => router.push({ path: `/registry/${route.params.typeId}`, query: { edit: entry.value.id } })
+
+onMounted(() => {
+  load()
+  window.addEventListener('beforeprint', onBeforePrint)
+  window.addEventListener('afterprint', onAfterPrint)
+})
+
+// 详情页间跳转（类型纠正 replace、上下条切换）时组件复用，按路由参数重载
+watch(
+  () => [route.params.typeId, route.params.id],
+  ([typeId, id], [oldTypeId]) => {
+    if (typeId !== oldTypeId) loadedTypeId = null
+    if (typeId && id) load()
+  },
+)
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeprint', onBeforePrint)
+  window.removeEventListener('afterprint', onAfterPrint)
+})
+</script>
+
+<style scoped>
+/* 自定义样式一律使用 TDesign 主题变量，浅色/深色模式自动跟随 */
+.entry-detail {
+  min-height: 200px;
+}
+.detail-card {
+  max-width: 1100px;
+  margin: 0 auto;
+}
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--td-comp-margin-l);
+}
+.detail-title {
+  font: var(--td-font-body-large);
+  font-weight: 600;
+  color: var(--td-text-color-primary);
+}
+.detail-meta {
+  margin-top: var(--td-comp-margin-s);
+  font: var(--td-font-body-small);
+  color: var(--td-text-color-secondary);
+}
+.opt-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--td-comp-margin-xs);
+  margin-right: var(--td-comp-margin-s);
+}
+.opt-cell:last-child {
+  margin-right: 0;
+}
+.opt-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--td-component-stroke);
+}
+.color-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--td-comp-margin-s);
+}
+.color-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--td-component-stroke);
+}
+.img-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--td-comp-margin-s);
+}
+.img-thumb {
+  width: 96px;
+  height: 96px;
+  cursor: zoom-in;
+  display: inline-block;
+}
+.media-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--td-comp-margin-s);
+}
+.video-item {
+  max-width: 480px;
+  width: 100%;
+  border-radius: var(--radius-medium);
+}
+.audio-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--td-comp-margin-s);
+}
+.audio-item {
+  display: flex;
+  align-items: center;
+  gap: var(--td-comp-margin-s);
+  flex-wrap: wrap;
+}
+.audio-name {
+  min-width: 120px;
+  color: var(--td-text-color-primary);
+}
+.file-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--td-comp-margin-xs);
+  align-items: flex-start;
+}
+.richtext-view {
+  border: 1px solid var(--td-component-stroke);
+  border-radius: var(--radius-medium);
+  padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-s);
+  background: var(--td-bg-color-container);
+}
+/* 富文本内容样式继承正文排版 */
+.richtext-view :deep(p) {
+  margin: 0 0 var(--td-comp-margin-s);
+}
+.richtext-view :deep(p:last-child) {
+  margin-bottom: 0;
+}
+.richtext-view :deep(img) {
+  max-width: 100%;
+}
+.prewrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+</style>
+
+<!-- 打印样式必须全局（需隐藏布局层 chrome），固定白底黑字：纸面/PDF 是固定白色介质 -->
+<style>
+@media print {
+  .t-header,
+  .t-aside,
+  .page-footer,
+  .license-banner {
+    display: none !important;
+  }
+  body {
+    background: #fff !important;
+  }
+  .entry-detail .detail-actions {
+    display: none !important;
+  }
+  .detail-card {
+    max-width: none;
+    border: none !important;
+    box-shadow: none !important;
+  }
+  /* 详情页子树内重置为浅色（深色模式打印仍白底黑字），仅覆盖页面所用的 TDesign 变量 */
+  .entry-detail {
+    --td-text-color-primary: #171717;
+    --td-text-color-secondary: #444;
+    --td-text-color-placeholder: #888;
+    --td-text-color-anti: #fff;
+    --td-bg-color-container: #fff;
+    --td-bg-color-container-hover: #f5f5f5;
+    --td-bg-color-page: #fff;
+    --td-bg-color-secondarycontainer: #fafafa;
+    --td-component-stroke: #d9d9d9;
+    --td-component-border: #dcdcdc;
+    --td-border-level-1-color: #e7e7e7;
+    --td-brand-color: #0052d9;
+    --td-success-color: #2ba471;
+    --td-success-color-2: #e3f9e9;
+  }
+}
+</style>

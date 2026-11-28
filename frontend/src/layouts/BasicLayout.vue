@@ -63,7 +63,10 @@ const userRole = computed(() =>
 )
 
 const profileVisible = ref(false)
-const activeMenu = computed(() => route.path)
+// 信息详情页挂在 /registry/:typeId/entry/:id 下，菜单高亮回所属类型的数据填报项
+const activeMenu = computed(() =>
+  route.name === 'registry-entry' ? `/registry/${route.params.typeId}` : route.path,
+)
 
 // ========== 信息类型动态菜单：每个启用中的类型一个一级菜单项 ==========
 const registryTypes = ref([])
