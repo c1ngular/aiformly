@@ -24,7 +24,7 @@
 | **user** | **条件支持** | `multiple=0` 单值 ✓；`multiple=1` 逗号拼接 ✗ |
 | multiselect | ✗ | 逗号拼接多值 |
 | image / video / audio / document / archive | ✗ | 逗号拼接多值（2026-11-28 file 拆分为 document/archive） |
-| daterange / timerange / switch | ✗ | 复合值 / 值域过小（2026-11-29 新增类型，默认不支持） |
+| daterange / timerange / switch / rate | ✗ | 复合值 / 值域过小（2026-11-29 新增类型，默认不支持） |
 
 - `email` 类型的唯一索引用 `COLLATE NOCASE`：`A@x.com` 与 `a@x.com` 视为同一值。
 - 白名单由服务端强制（Create/Update 均校验），前端仅按 `/api/field-types` 新增的 `supports_unique` 隐藏开关——前端可被绕过，服务端是唯一防线。

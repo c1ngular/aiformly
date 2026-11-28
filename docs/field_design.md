@@ -2,8 +2,8 @@
 
 > 状态：已实现（2026-11-25）。迁移 SQL 已用 sqlite3 验证；服务端 + 字段管理页已落地并完成端到端冒烟。
 > Phase 1（字段/信息类型 CRUD + 字段管理页）已在 ac88298 落地，本文档在其上扩展。
-> 后续演进：2026-11-28 上传类型拆分（§6.4，迁移 0011）；2026-11-29 类型扩编至 24 种
-> （§4）+ pattern/日期范围配置 + 字段级单文件上限强制（§6.2）。
+> 后续演进：2026-11-28 上传类型拆分（§6.4，迁移 0011）；2026-11-29 类型扩编至 25 种
+> （§4，含 rate）+ pattern/日期范围配置 + 字段级单文件上限强制（§6.2）。
 
 ## 1. 目标与原则
 
@@ -55,7 +55,7 @@ type FieldTypeDef struct {
 - `validate` 只做值格式校验；必填（required）、引用有效性（选项集/用户/上传 id）由
   `ValidateValueFull` 查库统一处理。
 
-## 4. 类型目录（24 种）
+## 4. 类型目录（25 种）
 
 | Code | 名称 | Storage | Config 配置项 | 值校验 |
 |---|---|---|---|---|
@@ -77,6 +77,7 @@ type FieldTypeDef struct {
 | **timerange** | 时间区间 | text | — | `start,end` 两段 HH:mm，start ≤ end |
 | **color** | 颜色 | text | — | `#RRGGBB` |
 | **switch** | 是否 | text | — | 仅 "1"/"0" |
+| **rate** | 评分 | number | `max`(1-10，默认5), `allow_half`(默认 false) | 0 ~ max；整数或 0.5 步进（按 allow_half）；0 = 清除态 |
 | **richtext** | 富文本 | html | `max_length`(默认20000) | 入库前白名单净化（§7） |
 | **image** | 图片上传 | file | `max_size_mb`(默认5), `max_count`(默认5) | §6 |
 | **video** | 视频上传 | file | `max_size_mb`(默认200), `max_count`(默认3) | §6 |
@@ -86,9 +87,10 @@ type FieldTypeDef struct {
 
 - `pattern`（text/textarea）与 `min_date`/`max_date`（date/datetime）为 string 类配置项，
   带 `kind` 格式约束（regex / date），字段保存时即校验配置本身合法性（非法正则/非法日期拒绝）。
-- 区间类型（daterange/timerange）与 switch 不支持唯一约束（复合值/值域过小）。
-- 2026-11-29 新增：phone/landline/idcard/time/daterange/timerange/color/switch；
-  前端控件对应 TDesign TimePicker / DateRangePicker / TimeRangePicker / ColorPicker / Switch。
+- 区间类型（daterange/timerange）与 switch/rate 不支持唯一约束（复合值/值域过小）。
+- 2026-11-29 新增：phone/landline/idcard/time/daterange/timerange/color/switch/rate；
+  前端控件对应 TDesign TimePicker / DateRangePicker / TimeRangePicker / ColorPicker /
+  Switch / Rate。
 
 `NeedsOptionSet` 为 true 的仅 select/multiselect，规则不变（创建/更新时必须挂选项集，其他类型强制清空引用）。
 
@@ -229,7 +231,7 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 | 页面/组件 | 变更 |
 |---|---|
 | 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段配置"区，按 ConfigSchema 动态渲染（switch 开关 / date 选择器 / number 输入 / 文本输入——regex 参数带占位提示，无配置的类型隐藏该区） |
-| 填报表单 | 按 field_type 映射 TDesign 控件：t-input（text/url/email/phone/landline/idcard）/ t-textarea / t-input-number / t-date-picker（datetime 开 enable-time-picker）/ t-time-picker（time）/ t-date-range-picker + t-time-range-picker（区间，经 rangeValueOf/setRangeValue 与 "start,end" 存储值互转）/ t-switch（switch）/ t-color-picker（color）/ t-select + t-cascader / t-tree-select（选项集树形）/ user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ wangEditor / t-upload（accept 按 kind 白名单，多文件按 max_count） |
+| 填报表单 | 按 field_type 映射 TDesign 控件：t-input（text/url/email/phone/landline/idcard）/ t-textarea / t-input-number / t-date-picker（datetime 开 enable-time-picker）/ t-time-picker（time）/ t-date-range-picker + t-time-range-picker（区间，经 rangeValueOf/setRangeValue 与 "start,end" 存储值互转）/ t-switch（switch）/ t-rate（rate，count=max、allow-half 按配置）/ t-color-picker（color）/ t-select + t-cascader / t-tree-select（选项集树形）/ user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ wangEditor / t-upload（accept 按 kind 白名单，多文件按 max_count） |
 | 值展示 | upload 类型渲染文件下载链接（原文件名）；richtext 渲染净化后 HTML；user 类型渲染姓名；select/multiselect 渲染选项 label（树形含层级路径）；switch 渲染 是/否；daterange/timerange 渲染 `start ~ end`；color 渲染色样+色值（色值经 #RRGGBB 校验后才可入 style，防样式注入）；其余直接文本 |
 | 客户端校验 | 必填动态规则 + 格式类字段 blur 即时校验（email/phone/landline/idcard/color 正则与服务端对齐）；pattern/区间先后以服务端为单一事实来源 |
 

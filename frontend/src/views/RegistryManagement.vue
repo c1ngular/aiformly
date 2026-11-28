@@ -248,6 +248,14 @@
             :value="formModel[f.id] === '1'"
             @change="(v) => (formModel[f.id] = v ? '1' : '0')"
           />
+          <!-- 评分 -->
+          <t-rate
+            v-else-if="f.field_type === 'rate'"
+            v-model="formModel[f.id]"
+            clearable
+            :count="Number(configOf(f).max) || 5"
+            :allow-half="configOf(f).allow_half === 1"
+          />
           <!-- 颜色 -->
           <t-color-picker
             v-else-if="f.field_type === 'color'"
@@ -854,7 +862,7 @@ async function openEdit(row) {
       formModel[f.id] = f.field_type === 'multiselect' ? raw.split(',') : raw.split(',').map(Number)
     } else if (f.field_type === 'user' && configOf(f).multiple === 1) {
       formModel[f.id] = raw.split(',').map(Number)
-    } else if (f.field_type === 'number') {
+    } else if (f.field_type === 'number' || f.field_type === 'rate') {
       formModel[f.id] = Number(raw)
     } else {
       formModel[f.id] = raw

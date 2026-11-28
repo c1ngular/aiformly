@@ -35,8 +35,8 @@ func TestUniqueSupported(t *testing.T) {
 	unsupported := []string{
 		// 逗号拼接多值
 		"multiselect", "image", "video", "audio", "document", "archive",
-		// 复合值（start,end）与值域过小（0/1）
-		"daterange", "timerange", "switch",
+		// 复合值（start,end）与值域过小（0/1、≤10 档评分）
+		"daterange", "timerange", "switch", "rate",
 	}
 	for _, code := range unsupported {
 		def, ok := Get(code)

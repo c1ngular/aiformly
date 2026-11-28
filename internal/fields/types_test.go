@@ -211,6 +211,44 @@ func TestValidateNewTypes(t *testing.T) {
 	}
 }
 
+// TestValidateRate 评分：0~max 范围、整数/半星步进按配置。
+func TestValidateRate(t *testing.T) {
+	d := def(t, "rate") // 默认 max=5、不允许半星
+	for _, v := range []string{"1", "3", "5", "0"} {
+		if err := d.ValidateValue(v); err != nil {
+			t.Errorf("默认配置合法评分 %q 应放行: %v", v, err)
+		}
+	}
+	for _, v := range []string{"6", "-1", "3.5", "abc"} {
+		if err := d.ValidateValue(v); err == nil {
+			t.Errorf("默认配置非法评分 %q 应拒绝", v)
+		}
+	}
+
+	// 允许半星：0.5 步进放行，0.3 步进拒绝；max 生效
+	parsed, err := ParseConfig(d, `{"max":10,"allow_half":1}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.validate("7.5", parsed); err != nil {
+		t.Fatalf("半星 7.5 应放行: %v", err)
+	}
+	if err := d.validate("7.3", parsed); err == nil {
+		t.Error("7.3 非 0.5 步进应拒绝")
+	}
+	if err := d.validate("10", parsed); err != nil {
+		t.Fatalf("max=10 时 10 分应放行: %v", err)
+	}
+	if err := d.validate("10.5", parsed); err == nil {
+		t.Error("超过 max 应拒绝")
+	}
+
+	// 非法配置在字段保存时被 NormalizeConfig 拒绝
+	if _, err := d.NormalizeConfig(json.RawMessage(`{"max":11}`)); err == nil {
+		t.Fatal("max 超出 1-10 应被拒绝")
+	}
+}
+
 // TestValidateDateRangeBounds 区间字段不支持唯一（复合值）。
 func TestValidateDateRangeUniqueUnsupported(t *testing.T) {
 	if def(t, "daterange").SupportsUnique || def(t, "timerange").SupportsUnique || def(t, "switch").SupportsUnique {

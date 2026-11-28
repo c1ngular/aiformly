@@ -6,6 +6,7 @@ package fields
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/mail"
 	"net/url"
 	"regexp"
@@ -206,6 +207,15 @@ func buildCatalog() []*FieldTypeDef {
 		{
 			Code: "switch", Name: "是否", Storage: "text",
 			validate: validateSwitch,
+		},
+		{
+			Code: "rate", Name: "评分", Storage: "number",
+			// 值域小（≤10 档），不支持唯一约束（同 switch 的取舍）
+			ConfigSchema: []ConfigParam{
+				{Key: "max", Type: "number", Label: "最高分值", Min: fl(1), Max: fl(10), Default: float64(5)},
+				{Key: "allow_half", Type: "number", Control: "switch", Label: "允许半星", Min: fl(0), Max: fl(1), Default: float64(0)},
+			},
+			validate: validateRate,
 		},
 		{
 			Code: "richtext", Name: "富文本", Storage: "html",
@@ -521,6 +531,29 @@ func validateColor(v string, cfg map[string]any) error {
 func validateSwitch(v string, cfg map[string]any) error {
 	if v != "1" && v != "0" {
 		return fmt.Errorf("取值只能为 1 或 0")
+	}
+	return nil
+}
+
+// validateRate 评分：0 ~ max（0 = 清除态），整数或 0.5 步进（按 allow_half）。
+func validateRate(v string, cfg map[string]any) error {
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return fmt.Errorf("不是合法的评分")
+	}
+	max := float64(5)
+	if m, ok := cfg["max"].(float64); ok && m > 0 {
+		max = m
+	}
+	if n < 0 || n > max {
+		return fmt.Errorf("评分须在 0 ~ %g 之间", max)
+	}
+	if allowHalf, _ := cfg["allow_half"].(float64); allowHalf == 1 {
+		if math.Mod(n*2, 1) != 0 {
+			return fmt.Errorf("开启半星后评分须为 0.5 的整数倍")
+		}
+	} else if n != float64(int(n)) {
+		return fmt.Errorf("未开启允许半星，评分须为整数")
 	}
 	return nil
 }
