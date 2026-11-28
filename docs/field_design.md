@@ -3,7 +3,8 @@
 > 状态：已实现（2026-11-25）。迁移 SQL 已用 sqlite3 验证；服务端 + 字段管理页已落地并完成端到端冒烟。
 > Phase 1（字段/信息类型 CRUD + 字段管理页）已在 ac88298 落地，本文档在其上扩展。
 > 后续演进：2026-11-28 上传类型拆分（§6.4，迁移 0011）；2026-11-29 类型扩编至 25 种
-> （§4，含 rate）+ pattern/日期范围配置 + 字段级单文件上限强制（§6.2）。
+> （§4，含 rate）+ pattern/日期范围配置 + 字段级单文件上限强制（§6.2）+ 字段级 tips
+> 说明（迁移 0012）+ 布局/步长/多选上限等控件行为配置。
 
 ## 1. 目标与原则
 
@@ -61,11 +62,11 @@ type FieldTypeDef struct {
 |---|---|---|---|---|
 | text | 单行文本 | text | `max_length`(默认200), `placeholder`, `pattern`(正则，RE2) | 长度 ≤ max_length；pattern 非空时须匹配 |
 | textarea | 多行文本 | text | `max_length`(默认2000), `placeholder`, `pattern`(正则，RE2) | 同上 |
-| number | 数字 | number | `min`, `max`, `decimal_places`(0-6，默认 2，0 为整数) | ParseFloat + 范围 + 精度 |
+| number | 数字 | number | `min`, `max`, `decimal_places`(0-6，默认 2，0 为整数), `step`(步长，UI 行为), `suffix`(单位后缀) | ParseFloat + 范围 + 精度 |
 | date | 日期 | date | `min_date`, `max_date`（YYYY-MM-DD，可选） | `2006-01-02` + 范围 |
 | **datetime** | 日期时间 | date | `min_date`, `max_date`（日期粒度约束） | `2006-01-02T15:04:05` + 范围 |
-| select | 单选 | text | — | 值 ∈ 选项集启用项 |
-| multiselect | 多选 | text | — | 逗号分隔，逐项 ∈ 启用项，去重 |
+| select | 单选 | text | `layout`(dropdown/radio，默认 dropdown) | 值 ∈ 选项集启用项 |
+| multiselect | 多选 | text | `layout`(dropdown/checkbox，默认 dropdown), `max_selected`(0 为不限) | 逗号分隔，逐项 ∈ 启用项，去重，≤ max_selected |
 | **user** | 人员 | user | `multiple`(默认 false) | user_id（多选逗号分隔），须为存在用户；展示反查姓名。如"填报人"、"添加人" |
 | **url** | 链接 | text | — | http/https 且可解析，≤ 2000 字符 |
 | **email** | 邮箱 | text | — | net/mail 可解析，≤ 254 字符 |
@@ -86,7 +87,10 @@ type FieldTypeDef struct {
 | **archive** | 压缩包上传 | file | `max_size_mb`(默认200), `max_count`(默认5) | §6 |
 
 - `pattern`（text/textarea）与 `min_date`/`max_date`（date/datetime）为 string 类配置项，
-  带 `kind` 格式约束（regex / date），字段保存时即校验配置本身合法性（非法正则/非法日期拒绝）。
+  带 `kind` 格式约束（regex / date），字段保存时即校验配置本身合法性（非法正则/非法日期拒绝）；
+  `layout` 为 enum 约束（`ConfigParam.Enum`），非法取值同样保存时拒绝。
+- 字段级 `tips` 说明（迁移 0012）：控件下方说明文字，对所有类型生效，与 required 同层
+  （字段属性而非类型 config），≤ 200 字符，前端经 t-form-item help 渲染。
 - 区间类型（daterange/timerange）与 switch/rate 不支持唯一约束（复合值/值域过小）。
 - 2026-11-29 新增：phone/landline/idcard/time/daterange/timerange/color/switch/rate；
   前端控件对应 TDesign TimePicker / DateRangePicker / TimeRangePicker / ColorPicker /
@@ -230,10 +234,11 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 
 | 页面/组件 | 变更 |
 |---|---|
-| 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段配置"区，按 ConfigSchema 动态渲染（switch 开关 / date 选择器 / number 输入 / 文本输入——regex 参数带占位提示，无配置的类型隐藏该区） |
+| 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段说明"（tips）与"字段配置"区，按 ConfigSchema 动态渲染（switch 开关 / date 选择器 / enum 下拉（layout 等）/ number 输入 / 文本输入——regex 参数带占位提示，无配置的类型隐藏该区） |
 | 填报表单 | 按 field_type 映射 TDesign 控件：t-input（text/url/email/phone/landline/idcard）/ t-textarea / t-input-number / t-date-picker（datetime 开 enable-time-picker）/ t-time-picker（time）/ t-date-range-picker + t-time-range-picker（区间，经 rangeValueOf/setRangeValue 与 "start,end" 存储值互转）/ t-switch（switch）/ t-rate（rate，count=max、allow-half 按配置）/ t-color-picker（color）/ t-select + t-cascader / t-tree-select（选项集树形）/ user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ wangEditor / t-upload（accept 按 kind 白名单，多文件按 max_count） |
 | 值展示 | upload 类型渲染文件下载链接（原文件名）；richtext 渲染净化后 HTML；user 类型渲染姓名；select/multiselect 渲染选项 label（树形含层级路径）；switch 渲染 是/否；daterange/timerange 渲染 `start ~ end`；color 渲染色样+色值（色值经 #RRGGBB 校验后才可入 style，防样式注入）；其余直接文本 |
 | 客户端校验 | 必填动态规则 + 格式类字段 blur 即时校验（email/phone/landline/idcard/color 正则与服务端对齐）；pattern/区间先后以服务端为单一事实来源 |
+| 控件行为配置 | 字段 tips 经 t-form-item help 渲染；text/textarea maxlength 客户端镜像 max_length；number 透传 step/suffix；select/multiselect 按 layout 渲染 t-radio-group / t-checkbox-group（平铺）或下拉（树形仍走 cascader/tree-select）；上传受控 files（__fid ↔ upload id 双向同步），image 类 theme=image-flow 缩略图墙，其余 file 列表 |
 
 ## 12. 路线图
 

@@ -179,18 +179,21 @@
           :label="f.name"
           :name="String(f.id)"
           :required-mark="f.required"
+          :help="f.tips || undefined"
         >
           <!-- 文本类 -->
           <t-input
             v-if="['text', 'url', 'email', 'phone', 'landline', 'idcard'].includes(f.field_type)"
             v-model="formModel[f.id]"
             clearable
+            :maxlength="Number(configOf(f).max_length) || undefined"
             :placeholder="configOf(f).placeholder || ''"
           />
           <t-textarea
             v-else-if="f.field_type === 'textarea'"
             v-model="formModel[f.id]"
             :autosize="{ minRows: 3 }"
+            :maxlength="Number(configOf(f).max_length) || undefined"
             :placeholder="configOf(f).placeholder || ''"
           />
           <!-- 数字 -->
@@ -200,6 +203,8 @@
             :min="configOf(f).min ?? undefined"
             :max="configOf(f).max ?? undefined"
             :precision="configOf(f).decimal_places ?? undefined"
+            :step="configOf(f).step || undefined"
+            :suffix="configOf(f).suffix || undefined"
             theme="column"
             style="width: 200px"
           />
@@ -264,7 +269,13 @@
             format="HEX"
             :enable-alpha="false"
           />
-          <!-- 单选（选项集 kind 决定平铺/级联） -->
+          <!-- 单选（选项集 kind 决定平铺/级联；layout=radio 时平铺单选按钮组） -->
+          <t-radio-group
+            v-else-if="f.field_type === 'select' && !isTreeSet(f) && configOf(f).layout === 'radio'"
+            v-model="formModel[f.id]"
+          >
+            <t-radio v-for="o in enabledOptionChoices(f)" :key="o.value" :value="o.value">{{ o.label }}</t-radio>
+          </t-radio-group>
           <t-select
             v-else-if="f.field_type === 'select' && !isTreeSet(f)"
             v-model="formModel[f.id]"
@@ -278,7 +289,13 @@
             :check-strictly="anyNodeSelectable(f)"
             :options="treeChoices(f)"
           />
-          <!-- 多选 -->
+          <!-- 多选（layout=checkbox 时平铺多选框） -->
+          <t-checkbox-group
+            v-else-if="f.field_type === 'multiselect' && !isTreeSet(f) && configOf(f).layout === 'checkbox'"
+            v-model="formModel[f.id]"
+          >
+            <t-checkbox v-for="o in enabledOptionChoices(f)" :key="o.value" :value="o.value">{{ o.label }}</t-checkbox>
+          </t-checkbox-group>
           <t-select
             v-else-if="f.field_type === 'multiselect' && !isTreeSet(f)"
             v-model="formModel[f.id]"
@@ -306,27 +323,17 @@
             :min-collapsed-num="3"
             :options="userChoices"
           />
-          <!-- 上传 -->
-          <div v-else-if="isUpload(f)" class="upload-area">
-            <t-upload
-              :accept="acceptOf(f)"
-              :request-method="uploadRequest(f)"
-              :max="Number(configOf(f).max_count) || 5"
-              tips="上传成功后自动入库，可多次添加"
-              :trigger-button-props="{ content: (formModel[f.id] || []).length ? '添加' : '选择文件' }"
-            />
-            <div v-if="(formModel[f.id] || []).length" class="upload-files">
-              <t-tag
-                v-for="(fid, idx) in formModel[f.id]"
-                :key="fid"
-                variant="outline"
-                closable
-                @close="removeUpload(f, idx)"
-              >
-                <a :href="`/api/uploads/${fid}/content`" target="_blank" rel="noopener">{{ uploadNames[fid] || `文件 #${fid}` }}</a>
-              </t-tag>
-            </div>
-          </div>
+          <!-- 上传：受控文件列表；image 类用 image-flow 缩略图墙，其余文件列表 -->
+          <t-upload
+            v-else-if="isUpload(f)"
+            :accept="acceptOf(f)"
+            :request-method="uploadRequest(f)"
+            :max="Number(configOf(f).max_count) || 5"
+            :theme="f.field_type === 'image' ? 'image-flow' : 'file'"
+            :files="uploadFilesOf(f)"
+            @change="(ctx) => onUploadChange(f, ctx)"
+            tips="上传成功后自动入库，可多次添加"
+          />
           <!-- 富文本 -->
           <div v-else-if="f.field_type === 'richtext'" class="richtext-area">
             <Toolbar class="richtext-toolbar" :editor="editorOf(f)" :default-config="toolbarConfig" />
@@ -809,6 +816,7 @@ function editorConfig(f) {
 
 // 上传：kind 按字段类型，成功回填 upload id。
 // TDesign requestMethod 契约：返回 Promise<{status:'success'|'fail',...}>，没有 ctx.onSuccess 回调。
+// formModel 由 onUploadChange 统一同步（受控 files），此处不做双写。
 function uploadRequest(field) {
   return async function (ctx) {
     const fd = new FormData()
@@ -816,9 +824,6 @@ function uploadRequest(field) {
     fd.append('file', ctx.raw)
     try {
       const res = await api.upload('/api/uploads', fd)
-      const arr = formModel[field.id] || []
-      arr.push(res.id)
-      formModel[field.id] = arr
       uploadNames[res.id] = res.name || ''
       return { status: 'success', response: res }
     } catch (e) {
@@ -828,10 +833,22 @@ function uploadRequest(field) {
   }
 }
 
-function removeUpload(field, idx) {
-  const arr = [...(formModel[field.id] || [])]
-  arr.splice(idx, 1)
-  formModel[field.id] = arr
+// 受控文件列表：__fid 关联 upload id，供 onChange 反推 formModel；
+// 编辑回显项带 url 供 image-flow 缩略图与文件名展示。
+const uploadFilesOf = (f) =>
+  (formModel[f.id] || []).map((fid) => ({
+    __fid: fid,
+    name: uploadNames[fid] || `文件 #${fid}`,
+    url: `/api/uploads/${fid}/content`,
+    status: 'success',
+  }))
+
+// 组件文件列表变化（新增/删除）→ 以携带 upload id 的项重建 formModel。
+function onUploadChange(f, ctx) {
+  const files = Array.isArray(ctx?.files) ? ctx.files : []
+  formModel[f.id] = files
+    .map((item) => item.__fid ?? item.response?.id)
+    .filter((id) => id != null)
 }
 
 function resetForm() {

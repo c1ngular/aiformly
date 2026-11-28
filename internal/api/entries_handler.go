@@ -466,7 +466,7 @@ func (h *Entries) entryOr403(w http.ResponseWriter, r *http.Request) (*entryWith
 func (h *Entries) loadEnabledFields(typeID int64) ([]Field, error) {
 	rows, err := h.handle.Query(`
 		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
-		       option_set_id, config, sort_order, enabled, created_at, updated_at
+		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips
 		FROM fields WHERE registry_type_id = ? AND enabled = 1
 		ORDER BY sort_order, id`, typeID)
 	if err != nil {

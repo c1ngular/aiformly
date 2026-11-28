@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
@@ -31,6 +32,7 @@ type Field struct {
 	RegistryTypeID int64           `json:"registry_type_id"`
 	Key            string          `json:"key"`
 	Name           string          `json:"name"`
+	Tips           string          `json:"tips"`
 	FieldType      string          `json:"field_type"`
 	Required       bool            `json:"required"`
 	Unique         bool            `json:"unique"`
@@ -54,7 +56,7 @@ func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.handle.Query(`
 		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
-		       option_set_id, config, sort_order, enabled, created_at, updated_at
+		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, tips
 		FROM fields WHERE registry_type_id = ?
 		ORDER BY sort_order, id`, typeID)
 	if err != nil {
@@ -88,6 +90,7 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Key         string          `json:"key"`
 		Name        string          `json:"name"`
+		Tips        string          `json:"tips"`
 		FieldType   string          `json:"field_type"`
 		Required    bool            `json:"required"`
 		Unique      bool            `json:"unique"`
@@ -101,6 +104,11 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Name) == "" {
 		Error(w, http.StatusBadRequest, "字段名称不能为空")
+		return
+	}
+	body.Tips = strings.TrimSpace(body.Tips)
+	if utf8.RuneCountInString(body.Tips) > 200 {
+		Error(w, http.StatusBadRequest, "字段说明不能超过 200 个字符")
 		return
 	}
 	if !fieldKeyRE.MatchString(body.Key) {
@@ -161,10 +169,10 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`
-		INSERT INTO fields (registry_type_id, key, name, field_type, required, unique_flag,
+		INSERT INTO fields (registry_type_id, key, name, tips, field_type, required, unique_flag,
 		                    option_set_id, config, sort_order, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		typeID, body.Key, body.Name, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		typeID, body.Key, body.Name, body.Tips, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
 		optionSetID, configJSON, sortOrder, boolToInt(enabled))
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
@@ -187,7 +195,7 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	row := h.handle.QueryRow(`
 		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
-		       option_set_id, config, sort_order, enabled, created_at, updated_at
+		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips
 		FROM fields WHERE id = ?`, id)
 	field, err := scanField(row)
 	if err != nil {
@@ -213,6 +221,7 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Key         string          `json:"key"`
 		Name        string          `json:"name"`
+		Tips        string          `json:"tips"`
 		FieldType   string          `json:"field_type"`
 		Required    bool            `json:"required"`
 		Unique      bool            `json:"unique"`
@@ -227,6 +236,11 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Name) == "" {
 		Error(w, http.StatusBadRequest, "字段名称不能为空")
+		return
+	}
+	body.Tips = strings.TrimSpace(body.Tips)
+	if utf8.RuneCountInString(body.Tips) > 200 {
+		Error(w, http.StatusBadRequest, "字段说明不能超过 200 个字符")
 		return
 	}
 	if !fieldKeyRE.MatchString(body.Key) {
@@ -330,11 +344,11 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`
-		UPDATE fields SET key = ?, name = ?, field_type = ?, required = ?, unique_flag = ?,
+		UPDATE fields SET key = ?, name = ?, tips = ?, field_type = ?, required = ?, unique_flag = ?,
 		                  option_set_id = ?, config = ?, sort_order = ?, enabled = ?,
 		                  updated_at = datetime('now')
 		WHERE id = ?`,
-		body.Key, body.Name, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
+		body.Key, body.Name, body.Tips, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
 		optionSetID, configJSON, body.SortOrder, boolToInt(body.Enabled), id)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
@@ -479,7 +493,8 @@ func scanField(rs rowScanner) (Field, error) {
 	var optionSetID sql.NullInt64
 	var config string
 	err := rs.Scan(&f.ID, &f.RegistryTypeID, &f.Key, &f.Name, &f.FieldType,
-		&required, &uniqueFlag, &optionSetID, &config, &f.SortOrder, &enabled, &f.CreatedAt, &f.UpdatedAt)
+		&required, &uniqueFlag, &optionSetID, &config, &f.SortOrder, &enabled, &f.CreatedAt, &f.UpdatedAt,
+		&f.Tips)
 	if err != nil {
 		return f, err
 	}

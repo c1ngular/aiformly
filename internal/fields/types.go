@@ -25,6 +25,7 @@ type ConfigParam struct {
 	Label   string   `json:"label"`             // 前端表单标签
 	Control string   `json:"control,omitempty"` // 控件提示：switch / date（缺省按 Type 推导）
 	Kind    string   `json:"kind,omitempty"`    // string 附加格式约束：regex / date（保存时校验）
+	Enum    []string `json:"enum,omitempty"`    // string：可选值枚举（保存时校验，前端渲染下拉）
 	Min     *float64 `json:"min,omitempty"`     // number：取值下限；string：无意义
 	Max     *float64 `json:"max,omitempty"`     // number：取值上限；string：最大长度
 	Default any      `json:"default,omitempty"`
@@ -115,6 +116,8 @@ func buildCatalog() []*FieldTypeDef {
 				{Key: "min", Type: "number", Label: "最小值"},
 				{Key: "max", Type: "number", Label: "最大值"},
 				{Key: "decimal_places", Type: "number", Label: "小数位数（0 为整数）", Min: fl(0), Max: fl(6), Default: float64(2)},
+				{Key: "step", Type: "number", Label: "步长（点按增减幅度）", Min: fl(0.01), Max: fl(100000)},
+				{Key: "suffix", Type: "string", Label: "单位后缀（如 万元）", Max: fl(20)},
 			},
 			validate: validateNumber,
 		},
@@ -139,10 +142,17 @@ func buildCatalog() []*FieldTypeDef {
 		{
 			Code: "select", Name: "单选", Storage: "text", NeedsOptionSet: true,
 			SupportsUnique: true,
+			ConfigSchema: []ConfigParam{
+				{Key: "layout", Type: "string", Label: "控件布局", Enum: []string{"dropdown", "radio"}, Default: "dropdown"},
+			},
 		},
 		{
 			Code: "multiselect", Name: "多选", Storage: "text", NeedsOptionSet: true,
-			validate: validateValueParts,
+			ConfigSchema: []ConfigParam{
+				{Key: "layout", Type: "string", Label: "控件布局", Enum: []string{"dropdown", "checkbox"}, Default: "dropdown"},
+				{Key: "max_selected", Type: "number", Label: "最多可选数（0 为不限）", Min: fl(0), Max: fl(20), Default: float64(0)},
+			},
+			validate: validateMultiselect,
 		},
 		{
 			Code: "user", Name: "人员", Storage: "user",
@@ -331,6 +341,18 @@ func (d *FieldTypeDef) NormalizeConfig(raw json.RawMessage) (string, error) {
 					}
 				}
 			}
+			if len(p.Enum) > 0 && s != "" {
+				found := false
+				for _, e := range p.Enum {
+					if s == e {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return "", fmt.Errorf("配置项 %q 取值须为：%s", k, strings.Join(p.Enum, " / "))
+				}
+			}
 			out[k] = s
 		default:
 			return "", fmt.Errorf("配置项 %q 的类型 %q 非法", k, p.Type)
@@ -460,10 +482,16 @@ func validateEmail(v string, cfg map[string]any) error {
 	return nil
 }
 
-// validateValueParts 多值类型通用校验：逗号分隔、无空段、无重复。
-func validateValueParts(v string, cfg map[string]any) error {
-	_, err := valueParts(v)
-	return err
+// validateMultiselect 多选：通用多值规则 + max_selected 上限（0 = 不限）。
+func validateMultiselect(v string, cfg map[string]any) error {
+	parts, err := valueParts(v)
+	if err != nil {
+		return err
+	}
+	if maxSel, _ := cfg["max_selected"].(float64); maxSel > 0 && float64(len(parts)) > maxSel {
+		return fmt.Errorf("最多选择 %d 项", int(maxSel))
+	}
+	return nil
 }
 
 // ---------- 新增类型校验 ----------

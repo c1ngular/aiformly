@@ -283,6 +283,63 @@ func TestValidatePatternConfig(t *testing.T) {
 	}
 }
 
+// TestValidateMultiselectMaxSelected 多选上限：max_selected>0 时强制，0 不限。
+func TestValidateMultiselectMaxSelected(t *testing.T) {
+	d := def(t, "multiselect")
+	// 默认不限
+	parsed0, _ := ParseConfig(d, `{"layout":"dropdown"}`)
+	if err := d.validate("a,b,c,d,e", parsed0); err != nil {
+		t.Fatalf("未配置上限应不限: %v", err)
+	}
+	// 上限 3：3 项放行，4 项拒绝
+	parsed3, _ := ParseConfig(d, `{"layout":"dropdown","max_selected":3}`)
+	if err := d.validate("a,b,c", parsed3); err != nil {
+		t.Fatalf("恰好 3 项应放行: %v", err)
+	}
+	if err := d.validate("a,b,c,d", parsed3); err == nil || !strings.Contains(err.Error(), "最多选择 3 项") {
+		t.Fatalf("4 项应拒绝, got %v", err)
+	}
+}
+
+// TestLayoutEnumConfig layout 枚举配置：非法值在字段保存时被 NormalizeConfig 拒绝。
+func TestLayoutEnumConfig(t *testing.T) {
+	if _, err := def(t, "select").NormalizeConfig(json.RawMessage(`{"layout":"grid"}`)); err == nil {
+		t.Fatal("select.layout 非法枚举应被拒绝")
+	}
+	if _, err := def(t, "multiselect").NormalizeConfig(json.RawMessage(`{"layout":"radio"}`)); err == nil {
+		t.Fatal("multiselect.layout 不含 radio 应被拒绝")
+	}
+	out, err := def(t, "select").NormalizeConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["layout"] != "dropdown" {
+		t.Fatalf("layout 默认值 = %v, want dropdown", m["layout"])
+	}
+}
+
+// TestNumberStepSuffixConfig 数字步长/单位：step 范围校验、suffix 长度校验。
+func TestNumberStepSuffixConfig(t *testing.T) {
+	if _, err := def(t, "number").NormalizeConfig(json.RawMessage(`{"step":0}`)); err == nil {
+		t.Fatal("step=0 应被拒绝（min 0.01）")
+	}
+	out, err := def(t, "number").NormalizeConfig(json.RawMessage(`{"step":0.5,"suffix":"万元"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["step"].(float64) != 0.5 || m["suffix"] != "万元" {
+		t.Fatalf("step/suffix 规范化错误: %v", m)
+	}
+}
+
 // TestValidateDateBounds date/datetime 最早/最晚日期约束。
 func TestValidateDateBounds(t *testing.T) {
 	d := def(t, "date")

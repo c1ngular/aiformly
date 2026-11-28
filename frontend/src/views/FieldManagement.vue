@@ -190,6 +190,7 @@ const formRef = ref(null)
 
 const form = reactive({
   name: '',
+  tips: '',
   key: '',
   field_type: 'text',
   required: false,
@@ -275,6 +276,7 @@ function openCreate() {
   editingSortOrder.value = 0
   Object.assign(form, {
     name: '',
+    tips: '',
     key: '',
     field_type: 'text',
     required: false,
@@ -292,6 +294,7 @@ function openEdit(row) {
   editingSortOrder.value = row.sort_order
   Object.assign(form, {
     name: row.name,
+    tips: row.tips || '',
     key: row.key,
     field_type: row.field_type,
     required: row.required,
@@ -324,6 +327,7 @@ async function onSave() {
   if (validateResult !== true) return
   const body = {
     name: form.name,
+    tips: form.tips,
     key: form.key,
     field_type: form.field_type,
     required: form.required,
@@ -478,6 +482,9 @@ onMounted(async () => {
         <t-form-item label="字段名称" name="name" required-mark>
           <t-input v-model="form.name" clearable placeholder="如 填报人 / 负责人" />
         </t-form-item>
+        <t-form-item label="字段说明" name="tips">
+          <t-input v-model="form.tips" clearable :maxlength="200" placeholder="显示在填报控件下方的说明文字（选填）" />
+        </t-form-item>
         <t-form-item label="字段标识" name="key" required-mark>
           <t-input v-model="form.key" clearable placeholder="字母开头，如 contact_person" />
         </t-form-item>
@@ -514,6 +521,12 @@ onMounted(async () => {
           </t-form-item>
           <t-form-item v-else-if="p.control === 'date'" :label="p.label" name="config">
             <t-date-picker v-model="form.config[p.key]" clearable style="width: 100%" />
+          </t-form-item>
+          <t-form-item v-else-if="p.enum" :label="p.label" name="config">
+            <t-select
+              v-model="form.config[p.key]"
+              :options="p.enum.map((v) => ({ value: v, label: { dropdown: '下拉选择', radio: '平铺单选按钮', checkbox: '平铺多选框' }[v] || v }))"
+            />
           </t-form-item>
           <t-form-item v-else-if="p.type === 'number'" :label="p.label" name="config">
             <t-input-number
