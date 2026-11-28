@@ -123,6 +123,9 @@ async function loadOptionSets() {
 
 async function loadFieldTypes() {
   fieldTypes.value = await api.get('/api/field-types')
+  // 抽屉内容随页面挂载，schema 到位后须立即补齐 form.config 的开关默认值：
+  // 否则 t-switch custom-value [1,0] 收到 undefined，setup 抛错并连锁打断整页渲染
+  resetConfig(form.field_type)
 }
 
 // 切换信息类型
