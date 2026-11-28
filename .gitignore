@@ -16,3 +16,5 @@ cmd/ca-windows-client-uninstaller/ca.crt
 
 # macOS
 .DS_Store
+
+.trae/
