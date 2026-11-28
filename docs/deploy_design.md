@@ -1,4 +1,4 @@
-# DutyMgr 部署流水线设计
+# Aiformly 部署流水线设计
 
 > 状态：设计定稿（2026-11-25，与项目约定同步）。实现按文末路线图分步进行。
 
@@ -13,7 +13,7 @@
   - 其余发行版：可用 Bundle + 手工 systemd 单元部署（运行时无碍），
     供给脚本不承诺；新增发行版支持 = 扩展供给脚本，属显式决策。
 - **幂等**：所有供给步骤写成"ensure"声明式操作（ensure 用户存在、ensure 目录+权限），任何命令可安全重跑。
-- **数据红线**：`/var/lib/dutymgr`（SQLite）在安装/回滚中绝不触碰，唯一例外是升级前快照到 `/var/backups/dutymgr/app`。
+- **数据红线**：`/var/lib/aiformly`（SQLite）在安装/回滚中绝不触碰，唯一例外是升级前快照到 `/var/backups/aiformly/app`。
 - **显式优于魔法**：在未初始化的服务器上运行 `app`/`certs` 必须在 preflight 快速失败并提示 `deploy_ssh.sh all`，而不是自动补跑 system 阶段。回滚只逆转当前命令造成的变更。
 - **私钥不入分发包**：嵌入规则见 §3。
 
@@ -23,14 +23,14 @@
 workstation                                server (RHEL 系 Linux, amd64/arm64)
 ───────────                                ──────────────────────────────
 build_release.sh ──► release/<version>/ ──► deploy_ssh.sh (SSH, dutyadmin)
-  │                   ├─ dutymgr 二进制        ├─ preflight（deployment.check_*）
+  │                   ├─ aiformly 二进制        ├─ preflight（deployment.check_*）
   │                   ├─ server.crt/key        ├─ system 供给（幂等）
   │                   ├─ app.yaml              ├─ certs 推送（0600/0750）
   │                   ├─ themes/*.css          ├─ app 原子切换 + DB 快照
   │                   └─ SHA256SUMS            ├─ verify（脚本内只读校验：health/证书/私钥/sshd/防火墙）
   └─ windows 安装包（独立分发，不入 Bundle）      └─ rollback（失败自动/手动）
 
-docker compose（本机测试）: 消费同一 Bundle（Dockerfile.release + DUTYMGR_IMAGE）或源码构建；
+docker compose（本机测试）: 消费同一 Bundle（Dockerfile.release + AIFORMLY_IMAGE）或源码构建；
                             验证用 curl 对 https://localhost/api/health。
 ```
 
@@ -43,8 +43,8 @@ docker compose（本机测试）: 消费同一 Bundle（Dockerfile.release + DUT
 |---|---|---|
 | frontend/dist | ✅ go:embed 进二进制 | 公开静态资源；配合 systemd `protect_system: strict` |
 | ca.crt → Windows 安装包 | ✅（现状保留） | 公开证书，客户端信任所需 |
-| server.crt / server.key | ❌ 保持文件 `/opt/dutymgr/certs/` | 私钥可轮换、按主机签发；二进制 0755 与 private_key 0600 冲突；防止分发包泄漏私钥 |
-| app.yaml | ❌ 保持文件 `/etc/dutymgr/` | 配置变更不应触发重建 |
+| server.crt / server.key | ❌ 保持文件 `/opt/aiformly/certs/` | 私钥可轮换、按主机签发；二进制 0755 与 private_key 0600 冲突；防止分发包泄漏私钥 |
+| app.yaml | ❌ 保持文件 `/etc/aiformly/` | 配置变更不应触发重建 |
 
 推论：cert-tool 的 sign/verify/archive 流程不变；证书轮换 = 重新 sign → `deploy_ssh.sh certs`，无需重建二进制。
 可选（远期）：`tls.cert_file` 缺失时按配置开关自动生成临时自签证书（仅测试用，不含私钥分发）。
@@ -55,7 +55,7 @@ docker compose（本机测试）: 消费同一 Bundle（Dockerfile.release + DUT
 cert-tool(ca 存在性检查) ─┬─► Windows 安装包（内嵌 ca.crt，独立分发）
                           └─► server.crt/key
 frontend: vite build ──► dist ──┐
-backend:  go build (CGO=0) ◄────┘─ go:embed ──► dutymgr-linux-{amd64,arm64}
+backend:  go build (CGO=0) ◄────┘─ go:embed ──► aiformly-linux-{amd64,arm64}
 全部产物 ──► release/<version>/ + SHA256SUMS
 ```
 
@@ -93,40 +93,40 @@ backend:  go build (CGO=0) ◄────┘─ go:embed ──► dutymgr-linu
 ### 5.2 阶段要点
 
 - **preflight**：`server.yaml deployment.check_*`（OS/openEuler、架构、systemd、firewalld、SSH key）；`app`/`certs` 在新机器上快速失败。
-- **system**：dutyadmin/dutymgr 用户、目录树（server.yaml `directories`）、权限（`permissions`）、firewalld 规则、SSH 加固、SELinux（enforcing）。全部 ensure 语义。
+- **system**：dutyadmin/aiformly 用户、目录树（server.yaml `directories`）、权限（`permissions`）、firewalld 规则、SSH 加固、SELinux（enforcing）。全部 ensure 语义。
 - **certs**：上传 server.crt/key → 服务器端归档旧文件（同 cert-tool 的 `archive/<时间戳>/` 模式）→ 权限 0600/0750 → restart → verify。
-- **app**：上传 Bundle → SHA256 校验 → DB 快照 → 解包至 `/opt/dutymgr/releases/<version>/` → **`current` 符号链接原子切换** → restart → verify → 失败自动回滚。
+- **app**：上传 Bundle → SHA256 校验 → DB 快照 → 解包至 `/opt/aiformly/releases/<version>/` → **`current` 符号链接原子切换** → restart → verify → 失败自动回滚。
 - **rollback**：切回上一版本符号链接（或 `--version`）→ restart → verify。仅逆转当前变更，不回滚数据库（SQLite 由升级前快照兜底，人工恢复）。
 
 ### 5.3 服务器目录布局（与 server.yaml directories 对齐）
 
 ```
-/opt/dutymgr/
-├── releases/<version>/dutymgr      # 只读二进制
+/opt/aiformly/
+├── releases/<version>/aiformly      # 只读二进制
 ├── releases/<version>/VERSION
-├── current -> releases/<version>/  # systemd ExecStart 指向 current/dutymgr
+├── current -> releases/<version>/  # systemd ExecStart 指向 current/aiformly
 └── certs/{server.crt,server.key,archive/<时间戳>/}
-/etc/dutymgr/{app.yaml,keys/}       # 0750
-/var/lib/dutymgr/dutymgr.db         # 0700，唯一数据
-/var/backups/dutymgr/app/           # 0700（加密备份；日志走 journald，无文件日志）
+/etc/aiformly/{app.yaml,keys/}       # 0750
+/var/lib/aiformly/aiformly.db         # 0700，唯一数据
+/var/backups/aiformly/app/           # 0700（加密备份；日志走 journald，无文件日志）
 ```
 
-systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/dutymgr/current/dutymgr -config /etc/dutymgr/app.yaml`，`NoNewPrivileges` 等按既有配置生成。
+systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/aiformly/current/aiformly -config /etc/aiformly/app.yaml`，`NoNewPrivileges` 等按既有配置生成。
 
 ## 6. Docker 测试环境复用（已有 docker/ 目录）
 
 | deploy_ssh.sh 阶段 | Docker 对应 |
 |---|---|
 | system 供给 | 镜像构建（docker/Dockerfile） |
-| certs | bind-mount `docker/test-certs/https` → `/opt/dutymgr/certs` |
+| certs | bind-mount `docker/test-certs/https` → `/opt/aiformly/certs` |
 | app 切换 | 重建镜像 / 重挂新二进制 |
 | rollback | 上一镜像 tag |
 | verify | 同一 curl health 检查，目标 https://localhost |
 
-实现：`docker/Dockerfile.release` 直接 COPY Bundle 内二进制（`TARGETARCH` 自动选架构）；compose 经 `DUTYMGR_IMAGE=dutymgr:bundle` 切换运行 Bundle 镜像（缺省仍为源码构建）。
+实现：`docker/Dockerfile.release` 直接 COPY Bundle 内二进制（`TARGETARCH` 自动选架构）；compose 经 `AIFORMLY_IMAGE=aiformly:bundle` 切换运行 Bundle 镜像（缺省仍为源码构建）。
 
 版本注入：容器内无 `.git`，Go 的 VCS 烙印不可用。源码镜像经 compose `APP_VERSION` 构建参数接收
-`DUTYMGR_VERSION`（`task docker:up -- --build` 已自动传 `git describe`）；Bundle 镜像无需注入——
+`AIFORMLY_VERSION`（`task docker:up -- --build` 已自动传 `git describe`）；Bundle 镜像无需注入——
 二进制由 build_release.sh 构建时已烙印（详见 [versioning.md](versioning.md)）。
 
 证书：`docker/cert.docker.yaml`（SAN localhost/127.0.0.1）独立于生产 cert.yaml；`docker/setup-certs.sh` 生成。
@@ -134,7 +134,7 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
 ## 7. 实施路线图（已完成，2026-11-25）
 
 1. ✅ **前端内嵌**：`go:embed frontend/dist` + routes 静态服务（SPA fallback + 分级缓存）＋ HTTP 重定向 Location 修复（请求 Host + TLS 端口）。
-2. ✅ **DB 备份实现**：`internal/db/backup.go`（VACUUM INTO + AES-GCM + 保留期 + 单测）；`dutymgr -backup` CLI 一次性入口。
+2. ✅ **DB 备份实现**：`internal/db/backup.go`（VACUUM INTO + AES-GCM + 保留期 + 单测）；`aiformly -backup` CLI 一次性入口。
 3. ✅ **build_release.sh**：DAG、amd64/arm64 矩阵、SHA256SUMS、证书只读门禁 + CA 新鲜度门禁。
 4. ✅ **deploy_ssh.sh**：全部子命令（system/certs/app/rollback/status/verify/all + --dry-run/--release/--version）。
 5. 🔶 验证阶梯：✅ Docker Bundle 模式复验同一产物（2026-11-25 本机完成：`task docker:release` 全链路 + `docker/verify.sh` 4 项检查全 PASS，含清卷重置后全新引导复验）；⏳ 全新 VM 跑 `all` → 第二次跑 `system`/`certs`/`app`（兼作幂等测试）→ `verify` 全 pass（待真实服务器）。
@@ -147,6 +147,6 @@ systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/du
   才注入 `--build-arg http(s)_proxy`（小写变量），离线时直连构建。容器运行时不需要外网。
 - Windows 安装包与 CA 的一致性依赖构建顺序，由 §4 门禁兜底。
 - SQLite 无主从：单实例假设；备份/快照是唯一恢复手段，app 阶段强制先快照。
-- **卷名前缀**：compose 按项目目录给卷加前缀，实际卷名为 `docker_dutymgr-data` /
-  `docker_dutymgr-backups` / `docker_dutymgr-keys`。手工检查/修数据时若挂错裸名卷
-  （`dutymgr-data`），会得到一个空库——SQLite 驱动对不存在的文件静默建空库，极易误判。
+- **卷名前缀**：compose 按项目目录给卷加前缀，实际卷名为 `docker_aiformly-data` /
+  `docker_aiformly-backups` / `docker_aiformly-keys`。手工检查/修数据时若挂错裸名卷
+  （`aiformly-data`），会得到一个空库——SQLite 驱动对不存在的文件静默建空库，极易误判。

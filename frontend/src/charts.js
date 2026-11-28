@@ -1,6 +1,6 @@
 // ECharts 按需引入：仅注册折线/柱状/饼图与必要组件，控制打包体积。
 // 颜色取自 TDesign CSS 变量，深浅色模式自动适配；主题切换时通过
-// dutymgr:theme-change 事件由页面触发重渲染。
+// aiformly:theme-change 事件由页面触发重渲染。
 import { use } from 'echarts/core'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'

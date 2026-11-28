@@ -3,7 +3,7 @@ package middleware
 import (
 	"net/http"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 // RequireAdmin 校验当前用户为管理员及以上（superadmin / admin，普通用户 403）。

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
 // JSON 输出 JSON 响应。

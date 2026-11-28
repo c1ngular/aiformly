@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/c1ngular/dutymgr/migrations"
+	"github.com/c1ngular/aiformly/migrations"
 	_ "modernc.org/sqlite"
 )
 

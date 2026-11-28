@@ -1,6 +1,6 @@
 //go:build windows
 
-// ca-windows-client-installer 将 dutymgr 公司根 CA 安装到 Windows 受信任的根证书存储区。
+// ca-windows-client-installer 将 aiformly 公司根 CA 安装到 Windows 受信任的根证书存储区。
 //
 // CA 证书在编译时内嵌（go:embed ca.crt），因此 EXE 自包含、无需携带证书文件。
 // 流程: 校验内嵌 CA -> 打印指纹 -> 检测管理员权限（缺失时触发 UAC 重启自身）
@@ -15,9 +15,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/c1ngular/dutymgr/internal/certificate"
-	"github.com/c1ngular/dutymgr/internal/version"
-	"github.com/c1ngular/dutymgr/internal/windowsca"
+	"github.com/c1ngular/aiformly/internal/certificate"
+	"github.com/c1ngular/aiformly/internal/version"
+	"github.com/c1ngular/aiformly/internal/windowsca"
 )
 
 //go:embed ca.crt

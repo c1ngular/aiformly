@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 func testHashCfg() config.PasswordHashConfig {

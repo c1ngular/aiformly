@@ -6,8 +6,8 @@ import (
 
 	"database/sql"
 
-	"github.com/c1ngular/dutymgr/internal/auth"
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/auth"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 type ctxKey int

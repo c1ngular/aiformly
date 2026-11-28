@@ -1,4 +1,4 @@
-# DutyMgr 选项管理设计（Phase 2.5）
+# Aiformly 选项管理设计（Phase 2.5）
 
 > 状态：已实现（2026-11-25）。
 > Phase 2（字段类型体系）见 [field_design.md](./field_design.md)，本文档在其上扩展选项集/选项的完整 CRUD。

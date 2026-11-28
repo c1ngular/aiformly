@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 // newThemeFixture 建临时主题目录并写入样例主题，返回配置好的 handler。

@@ -1,5 +1,5 @@
 # ==========================================
-# DutyMgr - Certificate Tool Configuration
+# Aiformly - Certificate Tool Configuration
 # ==========================================
 # cert-tool 与构建/部署脚本的配置。
 
@@ -8,12 +8,12 @@ deploy:
   host: "192.168.1.100"
   port: 22
   user: "dutyadmin"
-  ssh_key: "~/.ssh/dutymgr_server"
+  ssh_key: "~/.ssh/aiformly_server"
 
 # 证书配置
 certificate:
-  organization: "DutyMgr"
-  common_name: "dutymgr-server"
+  organization: "Aiformly"
+  common_name: "aiformly-server"
   ip_san:
     - "192.168.1.100"
 

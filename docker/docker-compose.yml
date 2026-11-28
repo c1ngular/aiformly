@@ -1,34 +1,34 @@
-# DutyMgr Docker 测试环境
+# Aiformly Docker 测试环境
 # 用法:
 #   docker/setup-certs.sh        # 先生成本地测试证书（localhost SAN）
 #   docker compose -f docker/docker-compose.yml up -d --build
-#   DUTYMGR_IMAGE=dutymgr:bundle docker compose -f docker/docker-compose.yml up -d
+#   AIFORMLY_IMAGE=aiformly:bundle docker compose -f docker/docker-compose.yml up -d
 #                                # ↑ 直接运行 Release Bundle 镜像（docker/Dockerfile.release）
 # 访问: https://localhost/api/health（自签证书，浏览器需信任 docker/test-certs/ca/ca.crt）
 
 services:
-  dutymgr:
+  aiformly:
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
         # 版本注入二进制（页脚/-version/启动日志展示）：
-        # DUTYMGR_VERSION=$(git describe --tags --always --dirty) docker compose ... up -d --build
-        APP_VERSION: ${DUTYMGR_VERSION:-dev}
-    image: ${DUTYMGR_IMAGE:-dutymgr:local}
-    container_name: dutymgr-test
+        # AIFORMLY_VERSION=$(git describe --tags --always --dirty) docker compose ... up -d --build
+        APP_VERSION: ${AIFORMLY_VERSION:-dev}
+    image: ${AIFORMLY_IMAGE:-aiformly:local}
+    container_name: aiformly-test
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ../config/app.yaml:/etc/dutymgr/app.yaml:ro
-      - ./test-certs/https:/opt/dutymgr/certs:ro
-      - dutymgr-data:/var/lib/dutymgr
-      - dutymgr-backups:/var/backups/dutymgr/app
-      - dutymgr-keys:/etc/dutymgr/keys
+      - ../config/app.yaml:/etc/aiformly/app.yaml:ro
+      - ./test-certs/https:/opt/aiformly/certs:ro
+      - aiformly-data:/var/lib/aiformly
+      - aiformly-backups:/var/backups/aiformly/app
+      - aiformly-keys:/etc/aiformly/keys
     restart: unless-stopped
 
 volumes:
-  dutymgr-data:
-  dutymgr-backups:
-  dutymgr-keys:
+  aiformly-data:
+  aiformly-backups:
+  aiformly-keys:

@@ -3,7 +3,7 @@ package middleware
 import (
 	"net/http"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 // BodyLimit 全局请求体硬上限：所有接口（含未认证的登录）统一封顶，

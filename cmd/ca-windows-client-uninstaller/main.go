@@ -1,6 +1,6 @@
 //go:build windows
 
-// ca-windows-client-uninstaller 从 Windows 受信任的根证书存储区移除 dutymgr 公司根 CA。
+// ca-windows-client-uninstaller 从 Windows 受信任的根证书存储区移除 aiformly 公司根 CA。
 //
 // CA 证书在编译时内嵌（go:embed ca.crt）；卸载时读取内嵌证书的 SHA1 指纹，
 // 在根存储中精确查找，只删除与公司 CA 完全匹配的证书，不影响其他根证书。
@@ -14,9 +14,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/c1ngular/dutymgr/internal/certificate"
-	"github.com/c1ngular/dutymgr/internal/version"
-	"github.com/c1ngular/dutymgr/internal/windowsca"
+	"github.com/c1ngular/aiformly/internal/certificate"
+	"github.com/c1ngular/aiformly/internal/version"
+	"github.com/c1ngular/aiformly/internal/windowsca"
 )
 
 //go:embed ca.crt

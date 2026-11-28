@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 // Health 深度健康检查（公开无认证）：真实探测数据库可达性。

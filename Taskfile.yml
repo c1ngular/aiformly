@@ -1,6 +1,6 @@
 version: '3'
 
-# DutyMgr 统一任务入口：薄封装现有脚本与 cert-tool，逻辑零迁移。
+# Aiformly 统一任务入口：薄封装现有脚本与 cert-tool，逻辑零迁移。
 # 依赖：brew install go-task
 vars:
   CERT_CONFIG: config/cert.yaml
@@ -115,39 +115,39 @@ tasks:
 
   # ---------- 数据库 ----------
   db:inspect:
-    desc: 用 sqlite3 打开开发库 /tmp/dutymgr_dev.db
-    cmd: sqlite3 /tmp/dutymgr_dev.db
+    desc: 用 sqlite3 打开开发库 /tmp/aiformly_dev.db
+    cmd: sqlite3 /tmp/aiformly_dev.db
 
   # ---------- Docker 测试环境（生产部署前验证，详见 docs/deploy_design.md §6） ----------
   docker:certs:
     desc: 生成/重建 Docker 测试证书（docker/test-certs，localhost SAN）
     cmd: sh docker/setup-certs.sh
   docker:up:
-    desc: 启动测试容器（缺省源码镜像；DUTYMGR_IMAGE=dutymgr:bundle 用发布镜像；--build 重建时自动注入 git 版本）
-    cmd: DUTYMGR_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
+    desc: 启动测试容器（缺省源码镜像；AIFORMLY_IMAGE=aiformly:bundle 用发布镜像；--build 重建时自动注入 git 版本）
+    cmd: AIFORMLY_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
   docker:build:bundle:
-    desc: 用最新 Release Bundle 构建 dutymgr:bundle 镜像（代理 10808 在线则走代理，否则直连）
+    desc: 用最新 Release Bundle 构建 aiformly:bundle 镜像（代理 10808 在线则走代理，否则直连）
     cmd: |
       RELEASE=$(ls -td release/*/ | head -1 | sed 's:/$::')
       if nc -z -w 2 localhost 10808 2>/dev/null; then
-        docker build -f docker/Dockerfile.release --build-arg RELEASE=$RELEASE --build-arg http_proxy=http://host.docker.internal:10808 --build-arg https_proxy=http://host.docker.internal:10808 -t dutymgr:bundle .
+        docker build -f docker/Dockerfile.release --build-arg RELEASE=$RELEASE --build-arg http_proxy=http://host.docker.internal:10808 --build-arg https_proxy=http://host.docker.internal:10808 -t aiformly:bundle .
       else
-        docker build -f docker/Dockerfile.release --build-arg RELEASE=$RELEASE -t dutymgr:bundle .
+        docker build -f docker/Dockerfile.release --build-arg RELEASE=$RELEASE -t aiformly:bundle .
       fi
   docker:up:bundle:
     desc: 用发布包镜像启动测试容器（需先 docker:build:bundle）
     env:
-      DUTYMGR_IMAGE: dutymgr:bundle
+      AIFORMLY_IMAGE: aiformly:bundle
     cmd: docker compose -f docker/docker-compose.yml up -d
   docker:verify:
     desc: 部署后验证（80 重定向/health/前端/登录链路，任一失败 exit 1）
     cmd: sh docker/verify.sh
   docker:logs:
     desc: 跟踪测试容器日志（含首次引导的初始管理员密码）
-    cmd: docker logs -f dutymgr-test
+    cmd: docker logs -f aiformly-test
   docker:ssh:
     desc: 进入测试容器排查（alpine sh）
-    cmd: docker exec -it dutymgr-test sh
+    cmd: docker exec -it aiformly-test sh
   docker:down:
     desc: 停止测试容器（保留数据卷）
     cmd: docker compose -f docker/docker-compose.yml down

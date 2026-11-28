@@ -26,7 +26,7 @@ const ROLE_RANK = { superadmin: 3, admin: 2, normal: 1 }
 // 从 localStorage 读当前用户角色（登录时写入，登出/401 时清除）
 function currentRoleRank() {
   try {
-    const u = JSON.parse(localStorage.getItem('dutymgr_user') || 'null')
+    const u = JSON.parse(localStorage.getItem('aiformly_user') || 'null')
     return ROLE_RANK[u?.role] || 0
   } catch {
     return 0

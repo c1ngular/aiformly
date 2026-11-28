@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/c1ngular/dutymgr/internal/auth"
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/auth"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
 const timeFormat = "2006-01-02T15:04:05Z07:00"

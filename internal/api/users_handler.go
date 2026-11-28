@@ -7,9 +7,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/c1ngular/dutymgr/internal/auth"
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/auth"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
 // 手机号：1 开头的 11 位数字

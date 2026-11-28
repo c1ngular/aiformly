@@ -1,5 +1,5 @@
 // 一次性运维工具：重置 docker 测试卷中 admin 账号的密码。
-// 用法: go run ./cmd/reset-admin -db /var/lib/dutymgr/dutymgr.db -password '新密码'
+// 用法: go run ./cmd/reset-admin -db /var/lib/aiformly/aiformly.db -password '新密码'
 // 仅本地排障使用，不入库到发布流程。
 package main
 
@@ -12,12 +12,12 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/c1ngular/dutymgr/internal/auth"
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/auth"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 func main() {
-	dbPath := flag.String("db", "/var/lib/dutymgr/dutymgr.db", "SQLite 库文件路径")
+	dbPath := flag.String("db", "/var/lib/aiformly/aiformly.db", "SQLite 库文件路径")
 	password := flag.String("password", "", "新密码（留空则随机生成并打印）")
 	flag.Parse()
 

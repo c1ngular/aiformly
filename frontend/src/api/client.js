@@ -1,10 +1,10 @@
 // API 客户端：统一封装 fetch 请求、CSRF 头与用户会话标记
-const USER_KEY = 'dutymgr_user'
+const USER_KEY = 'aiformly_user'
 
 // 系统名称（app.yaml app.name）：登录后从 /api/app-config 拉取并缓存，
 // 未拉取到时回退缺省值；setAppName 供拉取后同步更新
 const DEFAULT_NAME = '舆情值班登记管理系统'
-let appName = localStorage.getItem('dutymgr_app_name') || DEFAULT_NAME
+let appName = localStorage.getItem('aiformly_app_name') || DEFAULT_NAME
 
 export function getAppName() {
   return appName
@@ -13,14 +13,14 @@ export function getAppName() {
 export function setAppName(name) {
   if (name && typeof name === 'string') {
     appName = name
-    localStorage.setItem('dutymgr_app_name', name)
+    localStorage.setItem('aiformly_app_name', name)
   }
 }
 
 // 公司名称（app.yaml app.company）：页脚版权信息展示，留空回退通用文案；
 // 与系统名称同策略：登录后拉取缓存，启动时刷新
 const DEFAULT_COMPANY = ''
-let appCompany = localStorage.getItem('dutymgr_app_company') || DEFAULT_COMPANY
+let appCompany = localStorage.getItem('aiformly_app_company') || DEFAULT_COMPANY
 
 export function getAppCompany() {
   return appCompany
@@ -29,7 +29,7 @@ export function getAppCompany() {
 export function setAppCompany(company) {
   if (company && typeof company === 'string') {
     appCompany = company
-    localStorage.setItem('dutymgr_app_company', company)
+    localStorage.setItem('aiformly_app_company', company)
   }
 }
 
@@ -62,7 +62,7 @@ export function setPasswordMinLength(n) {
   }
 }
 
-// 从 cookie 中读取指定名称的值（登录后服务端下发 dutymgr_session_csrf）
+// 从 cookie 中读取指定名称的值（登录后服务端下发 aiformly_session_csrf）
 // 供组件内的原生 fetch（如文件下载）自行携带 CSRF 头
 export function getCookie(name) {
   const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`))
@@ -87,7 +87,7 @@ async function request(method, path, body) {
   }
   // 写操作需携带 CSRF Token
   if (['POST', 'PUT', 'DELETE'].includes(method.toUpperCase())) {
-    headers['X-CSRF-Token'] = getCookie('dutymgr_session_csrf')
+    headers['X-CSRF-Token'] = getCookie('aiformly_session_csrf')
   }
 
   const res = await fetch(path, {
@@ -117,7 +117,7 @@ export const api = {
   async upload(path, formData) {
     const res = await fetch(path, {
       method: 'POST',
-      headers: { 'X-CSRF-Token': getCookie('dutymgr_session_csrf') },
+      headers: { 'X-CSRF-Token': getCookie('aiformly_session_csrf') },
       body: formData,
       credentials: 'same-origin',
     })

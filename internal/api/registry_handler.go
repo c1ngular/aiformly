@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 // Registry 登记类型接口。

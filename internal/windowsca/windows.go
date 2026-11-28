@@ -12,7 +12,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/c1ngular/dutymgr/internal/certificate"
+	"github.com/c1ngular/aiformly/internal/certificate"
 )
 
 var (
@@ -136,7 +136,7 @@ func RemoveFromRootStore(thumbprint string) error {
 
 // WriteTempCert 将证书 DER 数据写入临时 PEM 文件，返回路径；调用方负责清理。
 func WriteTempCert(pemData []byte) (string, error) {
-	f, err := os.CreateTemp("", "dutymgr-ca-*.crt")
+	f, err := os.CreateTemp("", "aiformly-ca-*.crt")
 	if err != nil {
 		return "", fmt.Errorf("创建临时文件失败: %w", err)
 	}

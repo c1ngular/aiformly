@@ -3,8 +3,8 @@ package middleware
 import (
 	"net/http"
 
-	"github.com/c1ngular/dutymgr/internal/auth"
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/auth"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 // CSRF 防护：对写操作校验 X-CSRF-Token 头与 Cookie 中的 token 一致（double-submit）。

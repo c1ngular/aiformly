@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/fields"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/fields"
 )
 
 // Uploads 上传文件接口：上传落盘 + 内容下载/预览。

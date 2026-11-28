@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/c1ngular/dutymgr/internal/fields"
+	"github.com/c1ngular/aiformly/internal/fields"
 )
 
 // FieldTypesList GET /api/field-types —— 字段类型目录（含配置 schema）。

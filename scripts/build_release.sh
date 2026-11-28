@@ -2,7 +2,7 @@
 # build_release.sh —— 构建版本化 Release Bundle（部署流水线的唯一产物源）。
 #
 # 产物 release/<version>/:
-#   dutymgr-linux-amd64 / dutymgr-linux-arm64   服务端二进制（内嵌前端，CGO=0 静态）
+#   aiformly-linux-amd64 / aiformly-linux-arm64   服务端二进制（内嵌前端，CGO=0 静态）
 #   certs/server.crt / certs/server.key         服务端 TLS 证书
 #   themes/*.css                                界面主题预设（docs/theme_design.md）
 #   app.yaml                                    运行期配置基线
@@ -83,13 +83,13 @@ mkdir -p "$OUT/certs" "$OUT/themes"
 
 echo "构建服务端二进制 ($VERSION):"
 # 版本注入：二进制内可查（-version / 启动日志 / API 页脚展示）
-LDFLAGS="-s -w -X github.com/c1ngular/dutymgr/internal/version.Version=$VERSION"
+LDFLAGS="-s -w -X github.com/c1ngular/aiformly/internal/version.Version=$VERSION"
 for arch in amd64 arm64; do
     GOOS=linux GOARCH=$arch CGO_ENABLED=0 \
         go build -trimpath -ldflags "$LDFLAGS" \
-        -o "$OUT/dutymgr-linux-$arch" ./cmd/dutymgr
-    chmod 755 "$OUT/dutymgr-linux-$arch"
-    echo "  $OUT/dutymgr-linux-$arch"
+        -o "$OUT/aiformly-linux-$arch" ./cmd/aiformly
+    chmod 755 "$OUT/aiformly-linux-$arch"
+    echo "  $OUT/aiformly-linux-$arch"
 done
 
 # ---------- 组装 Bundle ----------
@@ -109,7 +109,7 @@ echo "生成校验和..."
 # 导致 themes/*.css 静默缺失校验和——2026-11-27 修复）
 (
     cd "$OUT" &&
-    $SHA256 dutymgr-linux-amd64 dutymgr-linux-arm64 \
+    $SHA256 aiformly-linux-amd64 aiformly-linux-arm64 \
         certs/server.crt certs/server.key app.yaml VERSION \
         $(ls themes/*.css 2>/dev/null || true) > SHA256SUMS
 )

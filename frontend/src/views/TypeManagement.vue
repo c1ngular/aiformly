@@ -35,7 +35,7 @@ const filtered = computed(() => {
 
 // 类型增删/启停后广播，侧边栏动态菜单监听刷新
 function notifyTypesChanged() {
-  window.dispatchEvent(new CustomEvent('dutymgr:types-change'))
+  window.dispatchEvent(new CustomEvent('aiformly:types-change'))
 }
 
 // 启用/停用 = 右侧菜单显示开关

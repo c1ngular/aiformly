@@ -46,8 +46,8 @@ func TestAppThemeDir(t *testing.T) {
 	if got := cfg.AppThemeDir(); got != "themes" {
 		t.Errorf("缺省主题目录 = %q, want %q", got, "themes")
 	}
-	cfg.App.ThemeDir = " /opt/dutymgr/themes "
-	if got := cfg.AppThemeDir(); got != "/opt/dutymgr/themes" {
-		t.Errorf("显式目录应清洗空白 = %q, want %q", got, "/opt/dutymgr/themes")
+	cfg.App.ThemeDir = " /opt/aiformly/themes "
+	if got := cfg.AppThemeDir(); got != "/opt/aiformly/themes" {
+		t.Errorf("显式目录应清洗空白 = %q, want %q", got, "/opt/aiformly/themes")
 	}
 }

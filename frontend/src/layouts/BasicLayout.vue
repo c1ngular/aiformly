@@ -36,7 +36,7 @@ const collapsed = ref(false)
 // 从 localStorage 读取当前登录用户信息（登录接口返回，含角色）
 const currentUser = (() => {
   try {
-    return JSON.parse(localStorage.getItem('dutymgr_user') || 'null') || {}
+    return JSON.parse(localStorage.getItem('aiformly_user') || 'null') || {}
   } catch {
     return {}
   }
@@ -71,7 +71,7 @@ async function loadRegistryTypes() {
     registryTypes.value = []
   }
 }
-window.addEventListener('dutymgr:types-change', loadRegistryTypes)
+window.addEventListener('aiformly:types-change', loadRegistryTypes)
 
 // ========== 深色/浅色模式 ==========
 const isDark = ref(getTheme() === 'dark')
@@ -99,7 +99,7 @@ onMounted(async () => {
     const me = await api.get('/api/auth/me')
     Object.assign(currentUser, me)
     userName.value = me.display_name || me.username || '未登录'
-    localStorage.setItem('dutymgr_user', JSON.stringify(currentUser))
+    localStorage.setItem('aiformly_user', JSON.stringify(currentUser))
   } catch {
     // 会话失效时由接口层与路由守卫处理
   }
@@ -222,7 +222,7 @@ async function saveProfile() {
     // 同步本地缓存的姓名
     currentUser.display_name = profileForm.display_name
     userName.value = profileForm.display_name || currentUser.username
-    localStorage.setItem('dutymgr_user', JSON.stringify(currentUser))
+    localStorage.setItem('aiformly_user', JSON.stringify(currentUser))
     MessagePlugin.success('个人信息已保存')
   } catch (err) {
     MessagePlugin.error(err.message)

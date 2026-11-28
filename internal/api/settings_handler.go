@@ -4,9 +4,9 @@ import (
 	"database/sql"
 	"net/http"
 
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/middleware"
-	"github.com/c1ngular/dutymgr/internal/settings"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/settings"
 )
 
 // Settings 运行时设置接口（superadmin）：在线可调的行为开关。

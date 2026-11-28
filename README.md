@@ -1,4 +1,4 @@
-# DutyMgr 舆情值班登记管理系统
+# Aiformly 舆情值班登记管理系统
 
 内部值班信息登记与管理系统：管理员定义登记类型与字段，值班人员按表单登记，支持统计概览、导出、审计与备份。单二进制部署，内置 HTTPS、静态资源与 SQLite，无外部依赖。
 
@@ -13,7 +13,7 @@
 
 ```
 ├── cmd/
-│   ├── dutymgr/            # 生产入口（-version 打印版本号）
+│   ├── aiformly/            # 生产入口（-version 打印版本号）
 │   ├── dev/                # 本地开发入口（127.0.0.1:8443，TLS 关闭，/tmp 隔离目录）
 │   ├── cert-tool/          # CA/HTTPS 证书生成、签发、校验 CLI
 │   ├── reset-admin/        # 运维工具：重置 admin 密码（引导密码丢失时应急）
@@ -90,7 +90,7 @@ task build:release           # 版本化 Release Bundle（release/<git描述>/�
 task build:win-clients       # Windows CA 客户端（内嵌当前 ca.crt，CA 变更后必须重建）
 ```
 
-版本号在构建时烙进产物，不可配置：`dutymgr -version`、启动日志、页脚版权、
+版本号在构建时烙进产物，不可配置：`aiformly -version`、启动日志、页脚版权、
 `/api/app-config`、系统管理 → 系统状态 → 运行配置「应用」分组（含数据库结构版本）均展示同一来源。
 详见 [docs/versioning.md](docs/versioning.md)。
 
@@ -123,11 +123,11 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 ## 注意事项
 
 1. **初始密码**：首次启动引导的管理员初始密码只打印一次，登录后立即改密；`docker:reset` 会清空数据卷并重新引导。引导密码彻底丢失时可用 `go run ./cmd/reset-admin -db <库文件路径>` 重置（随机新密码打印到 stdout，密码哈希与应用同算法）。
-2. **备份与恢复**：启动即自动备份 + 周期备份；生产备份加密密钥在 `/etc/dutymgr/keys/backup.key`，丢失即无法解密历史备份；**恢复备份后需重启服务生效**，且恢复会将数据库回滚到快照时点（会话/密码一并回退）。
+2. **备份与恢复**：启动即自动备份 + 周期备份；生产备份加密密钥在 `/etc/aiformly/keys/backup.key`，丢失即无法解密历史备份；**恢复备份后需重启服务生效**，且恢复会将数据库回滚到快照时点（会话/密码一并回退）。
 3. **CA 轮换联动**：`cert:ca:recreate` 后必须重建 Windows CA 客户端（`build:win-clients`）并重新分发，否则客户端无法建立信任。
 4. **sudoers 白名单**：部署账号的 sudo 白名单由 `deploy:system` 安装（含 systemctl/journalctl 等），脚本升级后重跑 `deploy:system` 即可幂等更新。
 5. **Docker 构建网络**：本机构建镜像需代理（Taskfile 已内置 `host.docker.internal:10808`，apk 只认小写环境变量）；容器运行时不需要外网。
-6. **Docker 卷名前缀**：compose 会给卷加项目目录前缀，本仓库实际卷名为 `docker_dutymgr-data` / `docker_dutymgr-backups` / `docker_dutymgr-keys`；手工检查或修数据时勿挂错裸名卷。
+6. **Docker 卷名前缀**：compose 会给卷加项目目录前缀，本仓库实际卷名为 `docker_aiformly-data` / `docker_aiformly-backups` / `docker_aiformly-keys`；手工检查或修数据时勿挂错裸名卷。
 7. **展示配置**：`app.yaml` 的 `app.name`（系统名称）、`app.company`（页脚版权公司名，留空只显示通用文案）与 `app.theme`（界面主题预设：`themes/` 目录下的 CSS 文件名，留空用内置默认）均为部署期配置，修改后需重启服务生效；官方 15 个预设与自定义主题指引见 [docs/theme_design.md](docs/theme_design.md)。
 8. **数据可见性**：普通用户的登记列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
 9. **登录限流**：默认 5 次/分钟/IP，连续失败会触发限流（429），稍候重试。

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/c1ngular/dutymgr/frontend"
-	"github.com/c1ngular/dutymgr/internal/api"
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/aiformly/frontend"
+	"github.com/c1ngular/aiformly/internal/api"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
 // newRouter 组装路由与中间件链。

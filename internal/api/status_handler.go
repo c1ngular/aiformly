@@ -7,11 +7,11 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/db"
-	"github.com/c1ngular/dutymgr/internal/middleware"
-	"github.com/c1ngular/dutymgr/internal/sysstats"
-	"github.com/c1ngular/dutymgr/internal/version"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/db"
+	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/sysstats"
+	"github.com/c1ngular/aiformly/internal/version"
 )
 
 // Status 状态查看接口（superadmin）：应用 + 系统两级只读快照。

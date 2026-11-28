@@ -11,9 +11,9 @@ import (
 
 	"github.com/microcosm-cc/bluemonday"
 
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/fields"
-	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
 // Entries 登记记录接口：动态字段的增删改查 + 按字段筛选。

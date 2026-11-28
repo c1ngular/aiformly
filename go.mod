@@ -1,4 +1,4 @@
-module github.com/c1ngular/dutymgr
+module github.com/c1ngular/aiformly
 
 go 1.27.4
 

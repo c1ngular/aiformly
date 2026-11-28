@@ -39,7 +39,7 @@ onMounted(loadUsers)
 // 当前登录用户（不能删除自己；角色决定可分配的角色范围）
 const me = (() => {
   try {
-    return JSON.parse(localStorage.getItem('dutymgr_user') || 'null') || {}
+    return JSON.parse(localStorage.getItem('aiformly_user') || 'null') || {}
   } catch {
     return {}
   }

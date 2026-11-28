@@ -1,10 +1,10 @@
 // 本地开发调试入口：8443 端口 + 关闭 TLS/重定向，配合 frontend 的 Vite proxy 使用。
-// 数据库固定用 /tmp/dutymgr_dev.db，与生产 app.yaml 的路径隔离。
+// 数据库固定用 /tmp/aiformly_dev.db，与生产 app.yaml 的路径隔离。
 package main
 
 import (
-	"github.com/c1ngular/dutymgr/internal/app"
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/app"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 func main() {
@@ -16,11 +16,11 @@ func main() {
 	cfg.Server.Host = "127.0.0.1"
 	cfg.TLS.Enabled = false
 	cfg.HTTPRedirect.Enabled = false
-	cfg.Database.Path = "/tmp/dutymgr_dev.db"
+	cfg.Database.Path = "/tmp/aiformly_dev.db"
 	// 开发环境可写目录，避免生产路径（/var/backups、/var/lib）权限问题
-	cfg.Backup.Directory = "/tmp/dutymgr_dev_backups"
-	cfg.Backup.Encrypt = false // 加密密钥文件在生产 /etc/dutymgr/keys，开发环境不加密
-	cfg.Security.Upload.Dir = "/tmp/dutymgr_dev_uploads"
+	cfg.Backup.Directory = "/tmp/aiformly_dev_backups"
+	cfg.Backup.Encrypt = false // 加密密钥文件在生产 /etc/aiformly/keys，开发环境不加密
+	cfg.Security.Upload.Dir = "/tmp/aiformly_dev_uploads"
 
 	if err := app.Run(cfg); err != nil {
 		panic(err)

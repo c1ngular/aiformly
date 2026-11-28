@@ -1,5 +1,5 @@
 # ==========================================
-# DutyMgr - Server System Configuration
+# Aiformly - Server System Configuration
 # ==========================================
 # 自动供给目标：systemd + RHEL 系发行版（firewalld/SELinux 语义），
 # 架构 amd64/arm64 —— 项目级支持矩阵见 docs/deploy_design.md §1。
@@ -68,21 +68,21 @@ users:
     sudo_scope: "deployment_commands"
 
   application:
-    name: "dutymgr"
-    group: "dutymgr"
+    name: "aiformly"
+    group: "aiformly"
     create: true
     system_user: true
     shell: "/sbin/nologin"
-    home: "/var/lib/dutymgr"
+    home: "/var/lib/aiformly"
 
 # 服务器目录
 directories:
-  application: "/opt/dutymgr"
-  configuration: "/etc/dutymgr"
-  data: "/var/lib/dutymgr"
-  backups: "/var/backups/dutymgr"
-  certificates: "/opt/dutymgr/certs"
-  keys: "/etc/dutymgr/keys"
+  application: "/opt/aiformly"
+  configuration: "/etc/aiformly"
+  data: "/var/lib/aiformly"
+  backups: "/var/backups/aiformly"
+  certificates: "/opt/aiformly/certs"
+  keys: "/etc/aiformly/keys"
 
 # 文件权限
 permissions:
@@ -95,9 +95,9 @@ permissions:
 
 # systemd 服务
 service:
-  name: "dutymgr"
-  user: "dutymgr"
-  group: "dutymgr"
+  name: "aiformly"
+  user: "aiformly"
+  group: "aiformly"
   restart: "on-failure"
   restart_sec: 5
   start_limit_burst: 5
@@ -116,8 +116,8 @@ service:
     restrict_realtime: true
 
     read_write_paths:
-      - "/var/lib/dutymgr"
-      - "/var/backups/dutymgr"
+      - "/var/lib/aiformly"
+      - "/var/backups/aiformly"
 
   capabilities:
     bind_service_port: true

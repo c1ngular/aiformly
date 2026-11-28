@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/c1ngular/dutymgr/internal/fields"
+	"github.com/c1ngular/aiformly/internal/fields"
 )
 
 // TestClampInt 维护动作参数钳制：未提供回默认、越界回边界、合法直通。

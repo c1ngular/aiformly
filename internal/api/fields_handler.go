@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/fields"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/fields"
 )
 
 // 字段标识：字母开头，仅字母/数字/_，最长 64

@@ -16,12 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/c1ngular/dutymgr/internal/auth"
-	"github.com/c1ngular/dutymgr/internal/bootstrap"
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/db"
-	"github.com/c1ngular/dutymgr/internal/version"
-	"github.com/c1ngular/dutymgr/migrations"
+	"github.com/c1ngular/aiformly/internal/auth"
+	"github.com/c1ngular/aiformly/internal/bootstrap"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/db"
+	"github.com/c1ngular/aiformly/internal/version"
+	"github.com/c1ngular/aiformly/migrations"
 )
 
 // Run 启动服务并阻塞，收到 SIGINT/SIGTERM 后优雅退出。
@@ -87,7 +87,7 @@ func Run(cfg *config.Config) error {
 			serveErr <- err
 			return
 		}
-		log.Printf("DutyMgr %s 监听 %s（TLS=%v）", version.Current(), srv.Addr, cfg.TLS.Enabled)
+		log.Printf("Aiformly %s 监听 %s（TLS=%v）", version.Current(), srv.Addr, cfg.TLS.Enabled)
 		if cfg.TLS.Enabled {
 			serveErr <- srv.ServeTLS(ln, cfg.TLS.CertFile, cfg.TLS.KeyFile)
 		} else {

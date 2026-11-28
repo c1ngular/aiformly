@@ -1,4 +1,4 @@
-# DutyMgr 字段管理设计（Phase 2：字段类型体系）
+# Aiformly 字段管理设计（Phase 2：字段类型体系）
 
 > 状态：已实现（2026-11-25）。迁移 SQL 已用 sqlite3 验证；服务端 + 字段管理页已落地并完成端到端冒烟。
 > Phase 1（字段/登记类型 CRUD + 字段管理页）已在 ac88298 落地，本文档在其上扩展。
@@ -134,7 +134,7 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 security:
   upload:
     enabled: true
-    dir: "/var/lib/dutymgr/uploads"   # 默认 data/uploads；生产随 SQLite 数据目录同寿命
+    dir: "/var/lib/aiformly/uploads"   # 默认 data/uploads；生产随 SQLite 数据目录同寿命
     max_file_size: 268435456          # 单次上传请求硬上限（字节）
     max_size_mb: {image: 5, video: 200, audio: 20, file: 50}
 ```

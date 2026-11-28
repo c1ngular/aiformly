@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 // Maintenance 系统维护动作（superadmin）：应用数据层的检查与修复。

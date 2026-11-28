@@ -5,20 +5,20 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/c1ngular/dutymgr/internal/config"
+	"github.com/c1ngular/aiformly/internal/config"
 )
 
 func csrfCfg(enabled bool) *config.Config {
 	c := &config.Config{}
 	c.Security.CSRF.Enabled = enabled
-	c.Security.Session.CookieName = "dutymgr_session"
+	c.Security.Session.CookieName = "aiformly_session"
 	return c
 }
 
 func csrfRequest(method, cookie, header string) *http.Request {
 	r := httptest.NewRequest(method, "/api/x", nil)
 	if cookie != "" {
-		r.Header.Set("Cookie", "dutymgr_session_csrf="+cookie)
+		r.Header.Set("Cookie", "aiformly_session_csrf="+cookie)
 	}
 	if header != "" {
 		r.Header.Set("X-CSRF-Token", header)

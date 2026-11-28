@@ -1,5 +1,5 @@
 #!/bin/sh
-# deploy_ssh.sh —— DutyMgr 生产部署（SSH 推送，幂等，全程无 root 登录）。
+# deploy_ssh.sh —— Aiformly 生产部署（SSH 推送，幂等，全程无 root 登录）。
 #
 # 连接: config/cert.yaml  deploy 段（host/port/user/ssh_key，用户为 dutyadmin）
 # 供给: config/server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
@@ -25,7 +25,7 @@
 #   1. 目标服务器上已存在 cert.yaml deploy.user 指定的账号（dutyadmin），
 #      且具备 sudo 权限（wheel 组即可）；root SSH 登录保持关闭。
 #   2. ~/.ssh/ 下已配置 deploy.ssh_key 对应的公钥（authorized_keys）。
-#   system 首次运行时会安装 /etc/sudoers.d/dutymgr-deploy 命令白名单
+#   system 首次运行时会安装 /etc/sudoers.d/aiformly-deploy 命令白名单
 #   （NOPASSWD，仅限部署所需命令），此后部署不再需要交互输入密码。
 #
 # 未知命令 exit 2；阶段失败 exit 非 0。
@@ -198,15 +198,15 @@ PERM_KEY=$(sv_get permissions.private_key)
 
 # sudoers 命令白名单：仅限部署所需命令（deployment_commands 范围）
 SUDOERS_CONTENT=$(cat <<'EOF'
-# 由 DutyMgr deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。
+# 由 Aiformly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。
 # 限定 dutyadmin 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。
-Cmnd_Alias DUTYMGR_DEPLOY_CMNDS = \
+Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = \
     /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
     /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \
     /usr/bin/mv, /usr/bin/firewall-cmd, /usr/bin/systemctl, \
     /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser, \
     /usr/bin/journalctl
-ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: DUTYMGR_DEPLOY_CMNDS
+ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: AIFORMLY_DEPLOY_CMNDS
 EOF
 )
 SUDOERS_CONTENT=$(printf '%s\n' "$SUDOERS_CONTENT" | sed "s/ADMIN_PLACEHOLDER/$ADMIN_USER/")
@@ -216,7 +216,7 @@ RW_PATHS=$(sv_list service.security.read_write_paths)
 RW_PATHS=${RW_PATHS% }
 UNIT_CONTENT=$(cat <<EOF
 [Unit]
-Description=DutyMgr 舆情值班登记管理系统
+Description=Aiformly 舆情值班登记管理系统
 After=network-online.target
 Wants=network-online.target
 
@@ -226,7 +226,7 @@ User=$SVC_USER
 Group=$SVC_GROUP
 # 主题预设等随版本发布的静态资源按工作目录下 themes/ 解析
 WorkingDirectory=$APP_DIR/current
-ExecStart=$APP_DIR/current/dutymgr -config $CONF_DIR/app.yaml
+ExecStart=$APP_DIR/current/aiformly -config $CONF_DIR/app.yaml
 Restart=$SVC_RESTART
 RestartSec=$SVC_RESTART_SEC
 NoNewPrivileges=$(sv_get service.security no_new_privileges)
@@ -258,7 +258,7 @@ SSH_PWD=${SSH_PWD/false/no}; SSH_PWD=${SSH_PWD/true/yes}
 ALLOW_USERS=$(sv_list ssh.allow_users)
 ALLOW_USERS=${ALLOW_USERS% }
 SSHD_CONTENT=$(cat <<EOF
-# 由 DutyMgr deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+# 由 Aiformly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
 # 仅在确认密钥登录可用后安装（server.yaml: apply_hardening_after_key_test）
 PermitRootLogin $SSH_ROOT
 PasswordAuthentication $SSH_PWD
@@ -268,7 +268,7 @@ EOF
 
 # 禁用 core dump（server.yaml hardening.disable_core_dumps）
 LIMITS_CONTENT=$(cat <<'EOF'
-# 由 DutyMgr deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+# 由 Aiformly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
 * hard core 0
 EOF
 )
@@ -334,8 +334,8 @@ build_system_script() {
         printf 'PORT_SSH=%q\n' "$PORT_SSH"
         printf 'PORT_HTTP=%q\n' "$PORT_HTTP"
         printf 'PORT_HTTPS=%q\n' "$PORT_HTTPS"
-        printf 'DUTYMGR_SHELL=%q\n' "$(sv_get users.application.shell)"
-        printf 'DUTYMGR_CREATE=%q\n' "$(sv_get users.application.create)"
+        printf 'AIFORMLY_SHELL=%q\n' "$(sv_get users.application.shell)"
+        printf 'AIFORMLY_CREATE=%q\n' "$(sv_get users.application.create)"
         printf 'SELINUX_AUTO=%q\n' "$(sv_get selinux change_mode_automatically)"
         printf 'CORE_DUMPS_DISABLE=%q\n' "$(sv_get hardening disable_core_dumps)"
         printf 'SSHD_MODIFY=%q\n' "$(sv_get hardening modify_ssh_config)"
@@ -350,10 +350,10 @@ ensure_group_user() {
         sudo groupadd "$SVC_GROUP"; echo "  [set] 组 $SVC_GROUP"
     else echo "  [ok] 组 $SVC_GROUP"; fi
     if ! id -u "$SVC_USER" >/dev/null 2>&1; then
-        sudo useradd -r -g "$SVC_GROUP" -s "$DUTYMGR_SHELL" -d "$DATA_DIR" "$SVC_USER"
+        sudo useradd -r -g "$SVC_GROUP" -s "$AIFORMLY_SHELL" -d "$DATA_DIR" "$SVC_USER"
         echo "  [set] 系统用户 $SVC_USER"
     else
-        sudo usermod -s "$DUTYMGR_SHELL" -d "$DATA_DIR" "$SVC_USER"
+        sudo usermod -s "$AIFORMLY_SHELL" -d "$DATA_DIR" "$SVC_USER"
         echo "  [ok] 系统用户 $SVC_USER"
     fi
 }
@@ -403,7 +403,7 @@ ensure_dir "$BACKUP_DIR" "$SVC_USER" "$SVC_GROUP" "$PERM_BACKUPS"
 ensure_dir "$CERTS_DIR"  "$SVC_USER" "$SVC_GROUP" "$PERM_CERTS"
 
 echo "-- sudoers 白名单 --"
-ensure_file "$SUDOERS_B64" "/etc/sudoers.d/dutymgr-deploy" root root 0440 \
+ensure_file "$SUDOERS_B64" "/etc/sudoers.d/aiformly-deploy" root root 0440 \
     "sudo visudo -cf"
 echo "  （此后部署命令免密，仅限白名单范围）"
 
@@ -416,14 +416,14 @@ fi
 
 echo "-- SSH 加固 --"
 if [ "$SSHD_MODIFY" = "true" ]; then
-    ensure_file "$SSHD_B64" "/etc/ssh/sshd_config.d/dutymgr-hardening.conf" root root 0600 \
+    ensure_file "$SSHD_B64" "/etc/ssh/sshd_config.d/aiformly-hardening.conf" root root 0600 \
         "sudo sshd -t -f"
     sudo systemctl reload sshd || sudo systemctl reload sshd.service
 fi
 
 echo "-- core dump 禁用 --"
 if [ "$CORE_DUMPS_DISABLE" = "true" ]; then
-    ensure_file "$LIMITS_B64" "/etc/security/limits.d/dutymgr.conf" root root 0644 ""
+    ensure_file "$LIMITS_B64" "/etc/security/limits.d/aiformly.conf" root root 0644 ""
 fi
 
 echo "-- 防火墙 --"
@@ -500,10 +500,10 @@ echo "-- 安装新证书 --"
 sudo mv "$td/server.crt" "$td/server.key" "$CERTS_DIR/"
 sudo chown "$SVC_USER:$SVC_GROUP" "$CERTS_DIR/server.crt" "$CERTS_DIR/server.key"
 sudo chmod 600 "$CERTS_DIR/server.crt" "$CERTS_DIR/server.key"
-echo "  [set] $CERTS_DIR/server.crt / server.key (dutymgr 0600)"
+echo "  [set] $CERTS_DIR/server.crt / server.key (aiformly 0600)"
 
 echo "-- 服务生效检查 --"
-if [ -x "$APP_DIR/current/dutymgr" ]; then
+if [ -x "$APP_DIR/current/aiformly" ]; then
     sudo systemctl restart "$SVC_NAME"
     sleep 2
     sudo systemctl is-active --quiet "$SVC_NAME" \
@@ -590,7 +590,7 @@ check_sha() { # $1=文件 $2=期望值 $3=名称
     fi
     echo "  [ok] $3"
 }
-check_sha "$td/dutymgr" "$APP_SHA" "dutymgr"
+check_sha "$td/aiformly" "$APP_SHA" "aiformly"
 check_sha "$td/app.yaml" "$APPYAML_SHA" "app.yaml"
 check_sha "$td/server.crt" "$CRT_SHA" "server.crt"
 check_sha "$td/server.key" "$KEY_SHA" "server.key"
@@ -619,8 +619,8 @@ rollback() {
 }
 
 echo "-- DB 升级前快照 --"
-if [ -x "$APP_DIR/current/dutymgr" ]; then
-    if sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/dutymgr" -config "$CONF_DIR/app.yaml" -backup; then
+if [ -x "$APP_DIR/current/aiformly" ]; then
+    if sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/app.yaml" -backup; then
         echo "  [ok] 快照完成（见 app.yaml backup.directory）"
     else
         echo "错误: 升级前快照失败，中止部署" >&2
@@ -632,7 +632,7 @@ fi
 
 echo "-- 安装版本文件 --"
 sudo mkdir -p "$rel_dir"
-sudo install -m "$PERM_APP" -o root -g "$SVC_GROUP" "$td/dutymgr" "$rel_dir/dutymgr"
+sudo install -m "$PERM_APP" -o root -g "$SVC_GROUP" "$td/aiformly" "$rel_dir/aiformly"
 sudo install -m 0644 -o root -g "$SVC_GROUP" "$td/VERSION" "$rel_dir/VERSION"
 # 主题预设随版本发布（sudoers 白名单无 cp，用 install 逐个就位；
 # 文件名白名单在服务端另有校验，此处不做过滤）
@@ -764,11 +764,11 @@ run_app() {
             aarch64) garch=arm64 ;;
             *) echo "错误: 不支持的远端架构: $rarch" >&2; exit 1 ;;
         esac
-        if [ ! -f "$bundle/dutymgr-linux-$garch" ]; then
+        if [ ! -f "$bundle/aiformly-linux-$garch" ]; then
             echo "错误: Bundle 缺少 $garch 架构二进制（$bundle）" >&2
             exit 1
         fi
-        APP_SHA=$("$SHA256" "$bundle/dutymgr-linux-$garch" | cut -d' ' -f1)
+        APP_SHA=$("$SHA256" "$bundle/aiformly-linux-$garch" | cut -d' ' -f1)
         APPYAML_SHA=$("$SHA256" "$bundle/app.yaml" | cut -d' ' -f1)
         CRT_SHA=$("$SHA256" "$bundle/certs/server.crt" | cut -d' ' -f1)
         KEY_SHA=$("$SHA256" "$bundle/certs/server.key" | cut -d' ' -f1)
@@ -784,7 +784,7 @@ run_app() {
         APP_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
         rm -f "$script"
         script=$(build_app_script)
-        scp $SCP_OPTS "$bundle/dutymgr-linux-$garch" "$REMOTE:$APP_UPLOAD_DIR/dutymgr"
+        scp $SCP_OPTS "$bundle/aiformly-linux-$garch" "$REMOTE:$APP_UPLOAD_DIR/aiformly"
         scp $SCP_OPTS "$bundle/app.yaml" "$bundle/VERSION" \
             "$bundle/certs/server.crt" "$bundle/certs/server.key" "$REMOTE:$APP_UPLOAD_DIR/"
         # 主题预设目录（Bundle themes/*.css；服务端缺目录时 fail-open）
@@ -865,7 +865,7 @@ check() { # $1=名称 $2=期望 $3=实际
 
 svc=$(systemctl is-active "$SVC_NAME" 2>/dev/null || echo inactive)
 check "服务运行状态" active "$svc"
-check "sudoers 白名单" present "$([ -f /etc/sudoers.d/dutymgr-deploy ] && echo present || echo missing)"
+check "sudoers 白名单" present "$([ -f /etc/sudoers.d/aiformly-deploy ] && echo present || echo missing)"
 
 health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
 if echo "$health" | grep -q '"status":"ok"'; then
@@ -890,7 +890,7 @@ esac
 
 cert_stat=$(sudo runuser -u "$SVC_USER" -- stat -c '%a %U' "$CERTS_DIR/server.key" 2>/dev/null || echo missing)
 check "私钥权限（0600 $SVC_USER）" "600 $SVC_USER" "$cert_stat"
-db_stat=$(sudo runuser -u "$SVC_USER" -- sh -c "[ -f '$DATA_DIR/dutymgr.db' ] && echo present || echo missing" 2>/dev/null || echo unknown)
+db_stat=$(sudo runuser -u "$SVC_USER" -- sh -c "[ -f '$DATA_DIR/aiformly.db' ] && echo present || echo missing" 2>/dev/null || echo unknown)
 check "数据库文件" present "$db_stat"
 
 sshd_root=$(sudo sshd -T 2>/dev/null | awk '/^permitrootlogin/{print $2}')
@@ -945,7 +945,7 @@ if [ -n "$TARGET_VERSION" ]; then
 else
     target=$(ls -1d "$APP_DIR/releases"/*/ 2>/dev/null | grep -v "^$cur/\$" | sort | tail -1 | sed 's:/$::')
 fi
-if [ -z "${target:-}" ] || [ ! -x "$target/dutymgr" ]; then
+if [ -z "${target:-}" ] || [ ! -x "$target/aiformly" ]; then
     echo "错误: 回滚目标不存在或不可执行: ${target:-未找到}" >&2
     echo "可用版本:"; ls -1 "$APP_DIR/releases" 2>/dev/null | sed 's/^/  /'
     exit 1
@@ -955,7 +955,7 @@ tgtver=$(tr -d ' \t\n' < "$target/VERSION" 2>/dev/null || echo 未知)
 echo "回滚: $curver -> $tgtver"
 
 echo "-- DB 回滚前快照 --"
-sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/dutymgr" -config "$CONF_DIR/app.yaml" -backup \
+sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/app.yaml" -backup \
     && echo "  [ok] 快照完成" || { echo "错误: 快照失败，中止回滚" >&2; exit 1; }
 
 ln -sfn "$target" "$APP_DIR/.rollback.new"

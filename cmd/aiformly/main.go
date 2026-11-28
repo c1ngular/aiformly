@@ -1,4 +1,4 @@
-// DutyMgr 服务端入口。
+// Aiformly 服务端入口。
 package main
 
 import (
@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/c1ngular/dutymgr/internal/app"
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/db"
-	"github.com/c1ngular/dutymgr/internal/version"
+	"github.com/c1ngular/aiformly/internal/app"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/db"
+	"github.com/c1ngular/aiformly/internal/version"
 )
 
 func main() {

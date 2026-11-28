@@ -329,14 +329,14 @@ const UPLOAD_ACCEPT = {
 // 当前登录用户（登录时写入 localStorage）
 const myRole = (() => {
   try {
-    return JSON.parse(localStorage.getItem('dutymgr_user') || '{}').role || 'normal'
+    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').role || 'normal'
   } catch {
     return 'normal'
   }
 })()
 const myId = (() => {
   try {
-    return JSON.parse(localStorage.getItem('dutymgr_user') || '{}').id
+    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').id
   } catch {
     return null
   }
@@ -885,7 +885,7 @@ async function doExport() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-CSRF-Token': getCookie('dutymgr_session_csrf'),
+          'X-CSRF-Token': getCookie('aiformly_session_csrf'),
         },
         credentials: 'same-origin',
         body: JSON.stringify({

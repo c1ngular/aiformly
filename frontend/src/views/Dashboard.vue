@@ -9,7 +9,7 @@ const router = useRouter()
 // 当前登录用户（登录时写入 localStorage）
 const currentUser = (() => {
   try {
-    return JSON.parse(localStorage.getItem('dutymgr_user') || 'null') || {}
+    return JSON.parse(localStorage.getItem('aiformly_user') || 'null') || {}
   } catch {
     return {}
   }
@@ -347,7 +347,7 @@ const distFieldOptions = computed(() =>
 
 onMounted(async () => {
   window.addEventListener('resize', onResize)
-  window.addEventListener('dutymgr:theme-change', onThemeChange)
+  window.addEventListener('aiformly:theme-change', onThemeChange)
   try {
     const tasks = [loadTrend(), loadRecent()]
     if (isAdmin.value) tasks.push(loadRanks())
@@ -366,7 +366,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
-  window.removeEventListener('dutymgr:theme-change', onThemeChange)
+  window.removeEventListener('aiformly:theme-change', onThemeChange)
   trendChart?.dispose()
   distChart?.dispose()
   rankChart?.dispose()

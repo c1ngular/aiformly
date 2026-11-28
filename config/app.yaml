@@ -1,5 +1,5 @@
 # ==========================================
-# DutyMgr - Application Configuration
+# Aiformly - Application Configuration
 # ==========================================
 # Application process config: HTTP listener, TLS,
 # database, security, audit, logging, backup, limits.
@@ -37,8 +37,8 @@ server:
 
 tls:
   enabled: true
-  cert_file: "/opt/dutymgr/certs/server.crt"
-  key_file: "/opt/dutymgr/certs/server.key"
+  cert_file: "/opt/aiformly/certs/server.crt"
+  key_file: "/opt/aiformly/certs/server.key"
   min_version: "TLS1.2"
 
 http_redirect:
@@ -48,7 +48,7 @@ http_redirect:
 
 database:
   driver: "sqlite"
-  path: "/var/lib/dutymgr/dutymgr.db"
+  path: "/var/lib/aiformly/aiformly.db"
   busy_timeout: 5s
   journal_mode: "WAL"
   foreign_keys: true
@@ -78,7 +78,7 @@ security:
   session:
     timeout: 30m
     absolute_timeout: 8h
-    cookie_name: "dutymgr_session"
+    cookie_name: "aiformly_session"
     cookie_secure: true
     cookie_http_only: true
     cookie_same_site: "Strict"
@@ -95,7 +95,7 @@ security:
 
   upload:
     enabled: true
-    dir: "/var/lib/dutymgr/uploads"
+    dir: "/var/lib/aiformly/uploads"
     max_file_size: 268435456
     max_size_mb:
       image: 5
@@ -119,10 +119,10 @@ audit:
 
 backup:
   enabled: true
-  directory: "/var/backups/dutymgr/app"
+  directory: "/var/backups/aiformly/app"
   retention_days: 30
   encrypt: true
-  encryption_key_file: "/etc/dutymgr/keys/backup.key"
+  encryption_key_file: "/etc/aiformly/keys/backup.key"
 
 limits:
   # 全局请求体硬上限（字节，含 multipart 开销）：登录/登记等所有接口统一封顶，

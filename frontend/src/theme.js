@@ -2,7 +2,7 @@
 // 用户选择持久化到 localStorage，启动时先应用以避免闪烁。
 import { ref } from 'vue'
 
-const THEME_KEY = 'dutymgr_theme'
+const THEME_KEY = 'aiformly_theme'
 
 export function getTheme() {
   return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'
@@ -29,5 +29,5 @@ export function setTheme(mode) {
   applyTheme(mode)
   themeMode.value = mode
   // 通知图表等组件按新主题重新渲染
-  window.dispatchEvent(new CustomEvent('dutymgr:theme-change', { detail: mode }))
+  window.dispatchEvent(new CustomEvent('aiformly:theme-change', { detail: mode }))
 }

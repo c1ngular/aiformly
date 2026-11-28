@@ -1,4 +1,4 @@
-// cert-tool 是 dutymgr 的证书管理工具，支持本地 CA 创建与服务端 HTTPS 证书签发。
+// cert-tool 是 aiformly 的证书管理工具，支持本地 CA 创建与服务端 HTTPS 证书签发。
 package main
 
 import (
@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/c1ngular/dutymgr/internal/certificate"
+	"github.com/c1ngular/aiformly/internal/certificate"
 )
 
 const defaultConfigPath = "config/cert.yaml"

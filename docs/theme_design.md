@@ -1,4 +1,4 @@
-# DutyMgr 主题预设体系
+# Aiformly 主题预设体系
 
 品牌主题预设是**部署级配置**：由 app.yaml 单点决定，全站统一，重启生效。
 最终用户不感知主题的存在——没有选择 UI、没有协议暴露、没有本地持久化；
@@ -16,7 +16,7 @@ GET /theme.css（公开端点，ETag 校验缓存）
 
 | 设计点 | 决策 | 理由 |
 |---|---|---|
-| 主题目录 | 缺省 = 进程工作目录下的 `themes/`；`app.theme_dir` 可覆盖 | systemd 单元设 `WorkingDirectory=<应用目录>/current`，`current/themes` 随发布包自动生效；Docker 镜像 `WORKDIR /opt/dutymgr` + 内置 `themes/`；本地 `go run` 命中仓库 `themes/`——三种运行时零额外配置 |
+| 主题目录 | 缺省 = 进程工作目录下的 `themes/`；`app.theme_dir` 可覆盖 | systemd 单元设 `WorkingDirectory=<应用目录>/current`，`current/themes` 随发布包自动生效；Docker 镜像 `WORKDIR /opt/aiformly` + 内置 `themes/`；本地 `go run` 命中仓库 `themes/`——三种运行时零额外配置 |
 | 主题选择 | `app.theme: ""` 空 = 内置默认（不读文件）；非空 = `themes/<值>.css` | 与 `app.name`/`app.company` 同模式，重启生效 |
 | 公开性 | `GET /theme.css` 注册在 mux 顶层（不在 `/api/` 会话链内） | 登录页也要主题；CSS 无敏感信息 |
 | 缓存 | ETag（sha256）+ `Cache-Control: no-cache` | 每次页面加载轻量校验，换预设后普通刷新即生效，无旧缓存陷阱 |
@@ -138,5 +138,5 @@ TDesign 通用 Design Token 全部以 CSS Variables 声明（官方推荐的自�
 - `frontend/index.html`：head 加 `<link rel="stylesheet" href="/theme.css">`；`frontend/vite.config.js`：dev 代理 `/theme.css`
 - `scripts/build_release.sh`：Bundle 打包 `themes/` 并纳入 SHA256SUMS
 - `scripts/deploy_ssh.sh`：systemd 单元增 `WorkingDirectory=<应用目录>/current`；app 部署 scp -r 推送 `themes/` 并按 sudoers 白名单内 `install` 逐文件安装到 `releases/<v>/themes`
-- `docker/Dockerfile` / `docker/Dockerfile.release`：`WORKDIR /opt/dutymgr` + 内置 `themes/`
+- `docker/Dockerfile` / `docker/Dockerfile.release`：`WORKDIR /opt/aiformly` + 内置 `themes/`
 - 测试：`internal/api/theme_handler_test.go`（空配置/有效内容/304 命中/陈旧 ETag/非法名矩阵/大小写清洗/缺文件/级联升档断言）、`internal/config/theme_test.go`（AppTheme 18 例矩阵 + AppThemeDir）

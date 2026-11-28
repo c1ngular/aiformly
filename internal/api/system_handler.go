@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/c1ngular/dutymgr/internal/auth"
-	"github.com/c1ngular/dutymgr/internal/config"
-	"github.com/c1ngular/dutymgr/internal/db"
-	"github.com/c1ngular/dutymgr/internal/settings"
-	"github.com/c1ngular/dutymgr/internal/version"
+	"github.com/c1ngular/aiformly/internal/auth"
+	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/db"
+	"github.com/c1ngular/aiformly/internal/settings"
+	"github.com/c1ngular/aiformly/internal/version"
 )
 
 // System 系统管理接口（超级管理员专用）：会话、备份、运行配置。

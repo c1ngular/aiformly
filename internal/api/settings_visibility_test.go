@@ -4,8 +4,8 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/c1ngular/dutymgr/internal/middleware"
-	"github.com/c1ngular/dutymgr/internal/settings"
+	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/settings"
 
 	_ "modernc.org/sqlite"
 )

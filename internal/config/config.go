@@ -223,7 +223,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("database.path 不能为空")
 	}
 	if c.Security.Session.CookieName == "" {
-		c.Security.Session.CookieName = "dutymgr_session"
+		c.Security.Session.CookieName = "aiformly_session"
 	}
 	if c.Security.Password.MinLength <= 0 {
 		// 未配置时按 NIST SP 800-63B 建议取 8；app.yaml 显式配置优先

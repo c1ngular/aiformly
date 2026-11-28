@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/c1ngular/dutymgr/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
 // TestValidUsername 用户名规则：字母开头不强制，但仅限字母/数字/_-.，≤64 字符。
