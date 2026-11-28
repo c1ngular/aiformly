@@ -2,6 +2,7 @@ package fields
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -107,6 +108,46 @@ func TestPrintVisibleConfigAllTypes(t *testing.T) {
 	}
 	if cfg["print_visible"].(float64) != 1 {
 		t.Fatalf("ParseConfig print_visible 兜底 = %v, want 1", cfg["print_visible"])
+	}
+}
+
+func TestFullWidthConfigDefaultsByType(t *testing.T) {
+	// 公共配置项 full_width：全部类型注册，默认值按类型适配
+	// （richtext/textarea/上传类默认独占整行，其余默认共享半行）
+	want := map[string]float64{
+		"richtext": 1, "textarea": 1, "image": 1, "video": 1, "audio": 1, "document": 1, "archive": 1,
+		"text": 0, "number": 0, "select": 0,
+	}
+	for code, exp := range want {
+		d := def(t, code)
+		var got *float64
+		for _, p := range d.ConfigSchema {
+			if p.Key == "full_width" {
+				v := p.Default.(float64)
+				got = &v
+			}
+		}
+		if got == nil {
+			t.Fatalf("类型 %s 缺少公共配置项 full_width", code)
+		}
+		if *got != exp {
+			t.Fatalf("类型 %s full_width 默认 = %v, want %v", code, *got, exp)
+		}
+	}
+	// 显式覆盖：文本字段设 1（独占整行）、图片字段设 0（共享半行）
+	for _, tc := range []struct {
+		code string
+		val  float64
+	}{{"text", 1}, {"image", 0}} {
+		out, err := def(t, tc.code).NormalizeConfig(json.RawMessage(fmt.Sprintf(`{"full_width": %v}`, tc.val)))
+		if err != nil {
+			t.Fatalf("类型 %s full_width=%v 应合法: %v", tc.code, tc.val, err)
+		}
+		var m map[string]any
+		_ = json.Unmarshal([]byte(out), &m)
+		if m["full_width"].(float64) != tc.val {
+			t.Fatalf("类型 %s full_width 显式值被改写: %v", tc.code, m["full_width"])
+		}
 	}
 }
 

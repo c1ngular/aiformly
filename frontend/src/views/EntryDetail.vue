@@ -279,10 +279,16 @@ watch(showMeta, (v) => localStorage.setItem('aiformly_detail_show_meta', v ? '1'
 const twoColumns = ref(pref('aiformly_detail_columns', false) ? 2 : 1)
 watch(twoColumns, (v) => localStorage.setItem('aiformly_detail_columns', v === 2 ? '1' : '0'))
 
-// 双列时空字段独占整行，避免行内空洞；单列/打印一律 1
-const WIDE_TYPES = ['richtext', 'textarea', 'image', 'video', 'audio', 'document', 'archive']
-const detailSpan = (f) =>
-  printing.value || twoColumns.value === 1 ? 1 : WIDE_TYPES.includes(f.field_type) ? 2 : 1
+// 双列整行宽度：字段配置 full_width 优先（存量字段缺省时按类型默认适配，
+// 与后端 wideByDefault 一致）；单列/打印一律 1
+const TYPE_FULL_WIDTH = ['richtext', 'textarea', 'image', 'video', 'audio', 'document', 'archive']
+const detailSpan = (f) => {
+  if (printing.value || twoColumns.value === 1) return 1
+  const cfg = configOf(f)
+  const fw =
+    cfg.full_width !== undefined ? cfg.full_width === 1 : TYPE_FULL_WIDTH.includes(f.field_type)
+  return fw ? 2 : 1
+}
 
 // 选项颜色点（服务端 #RRGGBB 校验，此处二次防御后才可入 style）
 function optionColor(f, value) {

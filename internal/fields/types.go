@@ -83,6 +83,30 @@ var printVisibleParam = ConfigParam{
 	Default: float64(1),
 }
 
+// fullWidthParam 公共配置项：详情页双列网格中独占整行（0 共享半行 / 1 独占整行）。
+// 默认值按类型适配（wideByDefault），字段可按需覆盖。
+var fullWidthParam = ConfigParam{
+	Key:     "full_width",
+	Type:    "number",
+	Control: "switch",
+	Label:   "独占整行",
+	Min:     fl(0),
+	Max:     fl(1),
+	Default: float64(0),
+}
+
+// wideByDefault 默认独占整行的类型：内容宽（长文本/富文本）或媒体/文件展示
+// 在半行宽度下体验差；其余类型默认共享半行。
+var wideByDefault = map[string]bool{
+	"richtext": true,
+	"textarea": true,
+	"image":    true,
+	"video":    true,
+	"audio":    true,
+	"document": true,
+	"archive":  true,
+}
+
 // buildCatalog 声明全部内置字段类型。
 // 值校验只做纯格式检查；选项集/用户/上传 id 的引用有效性由 ValidateValueFull 查库校验。
 func buildCatalog() []*FieldTypeDef {
@@ -308,9 +332,15 @@ func buildCatalog() []*FieldTypeDef {
 			validate:     uploadValidate,
 		},
 	}
-	// 公共配置项统一注册：每类型每字段独立打印可见开关
+	// 公共配置项统一注册：每类型每字段独立的打印可见开关与整行宽度开关
+	// （full_width 默认值按类型适配，ConfigParam 为值类型，可安全改 Default 后再追加）
 	for _, def := range defs {
 		def.ConfigSchema = append(def.ConfigSchema, printVisibleParam)
+		p := fullWidthParam
+		if wideByDefault[def.Code] {
+			p.Default = float64(1)
+		}
+		def.ConfigSchema = append(def.ConfigSchema, p)
 	}
 	return defs
 }

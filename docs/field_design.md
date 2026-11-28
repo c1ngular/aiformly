@@ -95,6 +95,10 @@ type FieldTypeDef struct {
   0 隐藏 / 1 显示（默认 1），buildCatalog 统一注册进全部类型 schema；打印时隐藏的字段
   在 Web 视图不受影响。打印渲染随类型自然退化：rate → 文本 `值 / 满分`、switch → 纯文本
   是/否、video/audio → 文件名链接（播放器纸面无意义），其余类型与 Web 一致（图片保留缩略图）。
+- 公共配置项 `full_width`（所有类型，2026-11-29）：详情页双列网格独占整行开关，
+  0 共享半行 / 1 独占整行；默认值按类型适配（richtext/textarea/image/video/audio/
+  document/archive 默认 1，其余默认 0），字段编辑抽屉可按字段覆盖；存量字段缺省该键时
+  前端按同规则兜底。
 - 字段级 `tips` 说明（迁移 0012）：控件下方说明文字，对所有类型生效，与 required 同层
   （字段属性而非类型 config），≤ 200 字符，前端经 t-form-item help 渲染。
 - 字段级 `default_value` 默认值（迁移 0013）：新建填报时预填（编辑不受影响）；仅单值类型
