@@ -34,6 +34,32 @@ type siteClaims struct {
 	Expires  string `yaml:"expires"` // 2006-01-02 或 RFC3339
 }
 
+// checkUniqueLicenseID 签发门禁：license ID 全局唯一（每站点一个 ID，
+// 续期保持同 ID 只改 expires）。ops 仓库是唯一事实源，签发时扫描同级站点
+// 的 license.yaml 拒绝重复，杜绝"两个站点同一个授权编号"的台账歧义。
+func checkUniqueLicenseID(siteDir, id string) error {
+	sitesRoot := filepath.Dir(filepath.Clean(siteDir))
+	others, err := filepath.Glob(filepath.Join(sitesRoot, "*", "license.yaml"))
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if filepath.Dir(filepath.Clean(other)) == filepath.Clean(siteDir) {
+			continue
+		}
+		raw, err := os.ReadFile(other)
+		if err != nil {
+			continue
+		}
+		var sc siteClaims
+		if yaml.Unmarshal(raw, &sc) == nil && sc.ID == id {
+			return fmt.Errorf("license ID %s 已被站点 %s 占用（ID 全局唯一，续期应保持原 ID 只改 expires）",
+				id, filepath.Base(filepath.Dir(other)))
+		}
+	}
+	return nil
+}
+
 const defaultKeyPath = "ops/vendor-key/license.ed25519.key"
 
 func main() {
@@ -107,6 +133,9 @@ func cmdIssue(args []string) {
 	}
 	if sc.ID == "" || sc.Licensee == "" {
 		fail("license.yaml 缺少 id 或 licensee")
+	}
+	if err := checkUniqueLicenseID(*site, sc.ID); err != nil {
+		fail("%v", err)
 	}
 	expires, err := parseExpires(sc.Expires)
 	if err != nil {

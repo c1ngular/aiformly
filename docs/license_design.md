@@ -18,13 +18,18 @@
 ```go
 // 签名覆盖的 claims（canonical JSON：键排序、无空白）
 type Claims struct {
-    ID       string    `json:"id"`        // LIC-2026-004，对账/续期追踪
+    ID       string    `json:"id"`        // LIC-2026-004，全局唯一 = 站点标识（见下）
     Licensee string    `json:"licensee"`  // 被授权方（客户组织名，非 app.name）
     Tier     string    `json:"tier"`      // 档位；档位→功能映射在代码里，不在配置里
     Seats    int       `json:"seats"`     // 活跃用户数上限；0 = 不限
     Expires  time.Time `json:"expires"`   // 到期时间
 }
 ```
+
+**标识模型**：`ID` 全局唯一且**每站点一个、续期保持不变**（续期只改 expires，签发时
+`licensegen` 扫描同级站点 license.yaml 拒绝重复 ID）——license ID 即站点标识，
+支持工单经设置页卡片对账；`Licensee` 是组织名，同一客户多站点 = 多个 license
+同 licensee 不同 ID，刻意不唯一。
 
 license 文件（`license.json`）= claims + Ed25519 签名：
 
