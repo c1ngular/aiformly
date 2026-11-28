@@ -153,7 +153,11 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 		body.Role = middleware.RoleNormal
 	}
 	if !validRole(body.Role, actor) {
-		Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
+		if body.Role == middleware.RoleAdmin || body.Role == middleware.RoleSuperAdmin {
+			Error(w, http.StatusBadRequest, "仅超级管理员可分配管理员角色")
+		} else {
+			Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
+		}
 		return
 	}
 	// 内置管理员用户名保留（来自 bootstrap.admin.username 配置），防止绕过保护逻辑
@@ -244,7 +248,11 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validRole(body.Role, actor) {
-		Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
+		if body.Role == middleware.RoleAdmin || body.Role == middleware.RoleSuperAdmin {
+			Error(w, http.StatusBadRequest, "仅超级管理员可分配管理员角色")
+		} else {
+			Error(w, http.StatusBadRequest, "角色只能是 superadmin / admin / normal")
+		}
 		return
 	}
 	// 内置管理员不可停用/降级

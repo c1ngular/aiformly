@@ -98,7 +98,7 @@
         max-height="600"
       >
         <template #op="{ row }">
-          <t-space size="small">
+          <t-space v-if="rowEditable(row)" size="small">
             <t-tooltip
               :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
               :disabled="!licenseReadonly"
@@ -123,6 +123,7 @@
               <t-link theme="danger" hover="color" disabled>删除</t-link>
             </t-tooltip>
           </t-space>
+          <span v-else>—</span>
         </template>
         <template #empty>
           <span>{{ activeTypeId ? '暂无信息记录' : '请先在"信息类型"中创建类型' }}</span>
