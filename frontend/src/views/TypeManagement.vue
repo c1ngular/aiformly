@@ -180,7 +180,7 @@ const columns = [
           <template #icon>
             <AddIcon />
           </template>
-          新增表单
+          新增类型
         </t-button>
       </t-space>
     </template>
@@ -214,14 +214,14 @@ const columns = [
         </t-space>
       </template>
       <template #empty>
-        <span>暂无表单，点击右上角「新增表单」创建</span>
+        <span>暂无类型，点击右上角「新增类型」创建</span>
       </template>
     </t-table>
 
     <!-- 新增类型 -->
     <t-dialog
       v-model:visible="createVisible"
-      header="新增表单"
+      header="新增类型"
       mode="modal"
       width="520px"
       :confirm-btn="{ content: '创建', theme: 'primary', loading: creating }"
@@ -255,7 +255,7 @@ const columns = [
     <!-- 编辑类型 -->
     <t-dialog
       v-model:visible="editVisible"
-      :header="`编辑表单：${editForm.name}`"
+      :header="`编辑类型：${editForm.name}`"
       mode="modal"
       width="520px"
       :confirm-btn="{ content: '保存', theme: 'primary', loading: editing }"

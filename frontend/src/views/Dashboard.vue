@@ -17,7 +17,7 @@ const currentUser = (() => {
 // 管理员（admin 及以上）可见用户排行（后端同步校验）
 const isAdmin = computed(() => currentUser.role === 'admin' || currentUser.role === 'superadmin')
 
-// ========== 数据类型筛选（全部 + 各启用类型，联动全部统计） ==========
+// ========== 信息类型筛选（全部 + 各启用类型，联动全部统计） ==========
 const typeOptions = ref([]) // [{label, value}]
 const typeId = ref(null) // null = 全部类型
 function typeQuery() {
@@ -271,7 +271,7 @@ function fmtTime(s) {
 function onNewEntry() {
   const id = typeId.value || typeOptions.value[0]?.value
   if (!id) {
-    MessagePlugin.warning('暂无启用的数据类型，请先在表单管理中创建')
+    MessagePlugin.warning('暂无启用的信息类型，请先在类型管理中创建')
     return
   }
   router.push(`/registry/${id}`)

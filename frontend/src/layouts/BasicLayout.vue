@@ -62,7 +62,7 @@ const userRole = computed(() =>
 const profileVisible = ref(false)
 const activeMenu = computed(() => route.path)
 
-// ========== 数据类型动态菜单：每个启用中的类型一个一级菜单项 ==========
+// ========== 信息类型动态菜单：每个启用中的类型一个一级菜单项 ==========
 const registryTypes = ref([])
 async function loadRegistryTypes() {
   try {
@@ -106,16 +106,16 @@ onMounted(async () => {
 })
 
 // 菜单按角色分段：
-//   数据类（全员）：数据概览 + 每个启用中的数据类型一个独立菜单项
+//   数据类（全员）：数据概览 + 每个启用中的信息类型一个独立菜单项
 //   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）
-//   超级管理员：数据类型管理 / 系统管理
+//   超级管理员：类型管理 / 系统管理
 const adminMenus = [
   { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
   { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
 ]
 const superMenus = [
-  { path: '/types', title: '表单管理', icon: () => RootListIcon },
+  { path: '/types', title: '类型管理', icon: () => RootListIcon },
   { path: '/system', title: '系统管理', icon: () => SettingIcon },
 ]
 const menus = computed(() => {
