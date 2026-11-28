@@ -34,10 +34,10 @@ const trendLoading = ref(false)
 const statCards = computed(() => {
   const g = summary.value?.global || {}
   return [
-    { label: '登记总数', value: g.total ?? 0 },
-    { label: '今日登记', value: g.today ?? 0 },
-    { label: '本周登记', value: g.week ?? 0 },
-    { label: '本月登记', value: g.month ?? 0, ratio: summary.value?.month_ratio ?? null },
+    { label: '填报总数', value: g.total ?? 0 },
+    { label: '今日填报', value: g.today ?? 0 },
+    { label: '本周填报', value: g.week ?? 0 },
+    { label: '本月填报', value: g.month ?? 0, ratio: summary.value?.month_ratio ?? null },
     { label: '本月活跃人数', value: summary.value?.active_users ?? 0 },
   ]
 })
@@ -100,7 +100,7 @@ function renderTrend() {
     yAxis: { type: 'value', minInterval: 1, ...axisStyle() },
     series: [
       {
-        name: '全部登记',
+        name: '全部填报',
         type: 'line',
         smooth: true,
         data: trendData.value.global,
@@ -108,7 +108,7 @@ function renderTrend() {
         symbolSize: 6,
       },
       {
-        name: '我的登记',
+        name: '我的填报',
         type: 'line',
         smooth: true,
         data: trendData.value.mine,
@@ -267,7 +267,7 @@ function fmtTime(s) {
 }
 
 // ========== 通用 ==========
-// 新增登记：选中类型优先；未选时单类型直达、多类型跳第一个（可在登记页切换）
+// 新增填报：选中类型优先；未选时单类型直达、多类型跳第一个（可在填报页切换）
 function onNewEntry() {
   const id = typeId.value || typeOptions.value[0]?.value
   if (!id) {
@@ -388,7 +388,7 @@ watch(distFieldId, () => loadDistribution())
             :disabled="typeOptions.length <= 1"
             style="width: 150px"
           />
-          <t-button theme="primary" @click="onNewEntry">新增登记</t-button>
+          <t-button theme="primary" @click="onNewEntry">新增填报</t-button>
         </t-space>
       </template>
 
@@ -421,7 +421,7 @@ watch(distFieldId, () => loadDistribution())
       <!-- 趋势 + 分布 -->
       <t-row :gutter="[16, 16]" class="chart-row">
         <t-col :span="8">
-          <t-card title="登记趋势" hover-shadow :loading="trendLoading">
+          <t-card title="填报趋势" hover-shadow :loading="trendLoading">
             <template #actions>
               <t-space size="small">
                 <t-radio-group
@@ -461,7 +461,7 @@ watch(distFieldId, () => loadDistribution())
               暂无选项类字段
             </div>
             <div v-else-if="distItems.length === 0" class="chart-empty">
-              该字段暂无登记数据
+              该字段暂无信息数据
             </div>
             <div v-else ref="distRef" class="chart dist-chart"></div>
           </t-card>
@@ -472,12 +472,12 @@ watch(distFieldId, () => loadDistribution())
       <t-row :gutter="[16, 16]" class="chart-row">
         <t-col v-if="isAdmin" :span="4">
           <t-card title="用户排行（Top 10）" hover-shadow>
-            <div v-if="rankItems.length === 0" class="chart-empty">暂无登记数据</div>
+            <div v-if="rankItems.length === 0" class="chart-empty">暂无信息数据</div>
             <div v-else ref="rankRef" class="chart rank-chart"></div>
           </t-card>
         </t-col>
         <t-col :span="isAdmin ? 8 : 12">
-          <t-card title="最近登记" hover-shadow>
+          <t-card title="最近填报" hover-shadow>
             <t-list v-if="recentItems.length" :split="true">
               <t-list-item v-for="item in recentItems" :key="item.id">
                 <div class="recent-row" @click="router.push(`/registry/${item.type_id}`)">
@@ -491,7 +491,7 @@ watch(distFieldId, () => loadDistribution())
                 </div>
               </t-list-item>
             </t-list>
-            <t-empty v-else description="暂无登记记录" />
+            <t-empty v-else description="暂无信息记录" />
           </t-card>
         </t-col>
       </t-row>

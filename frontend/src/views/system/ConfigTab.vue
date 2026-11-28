@@ -25,7 +25,7 @@ const groups = [
       },
       { label: '数据库结构', value: c.database.schema_version || '-' },
       {
-        label: '登记数据可见性',
+        label: '信息数据可见性',
         value: c.entries_visibility === 'own' ? '仅本人记录' : '全部可见',
       },
     ],

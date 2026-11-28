@@ -71,7 +71,7 @@
           <t-space direction="vertical" size="4">
             <t-switch v-model="setForm.leafOnly" :label="['仅叶子', '任意层级']" />
             <span class="set-kind-tip">
-              {{ setForm.leafOnly ? '登记时只能选择末级节点（推荐：保证统计分组粒度一致）' : '登记时可选任意层级节点，父节点本身可作为合法值' }}
+              {{ setForm.leafOnly ? '填报时只能选择末级节点（推荐：保证统计分组粒度一致）' : '填报时可选任意层级节点，父节点本身可作为合法值' }}
             </span>
           </t-space>
         </t-form-item>
@@ -141,7 +141,7 @@
               <t-link theme="primary" hover="color" size="small" @click="openOptionEdit(item)">编辑</t-link>
               <t-popconfirm
                 theme="danger"
-                :content="`确定删除「${item.label}」吗？删除后引用它的登记数据将失效，建议改用停用。`"
+                :content="`确定删除「${item.label}」吗？删除后引用它的信息数据将失效，建议改用停用。`"
                 :confirm-btn="{ content: '删除', theme: 'danger' }"
                 @confirm="deleteOption(item)"
               >

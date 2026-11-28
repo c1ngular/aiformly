@@ -41,7 +41,7 @@ type AppConfig struct {
 }
 
 // AppDefaultName 系统名称缺省值（app.yaml 未配置 app.name 时回退项目中文名）。
-const AppDefaultName = "内部信息登记与管理系统"
+const AppDefaultName = "内部信息管理系统"
 
 // AppName 返回系统名称（空值回退缺省）。
 func (c *Config) AppName() string {

@@ -1,6 +1,6 @@
 <script setup>
 // 运行配置（在线可调）：运行时设置，超级管理员在线调整，无需重启。
-// 当前仅含登记数据可见性：all = 登录用户可查看全部登记记录；own = 普通用户仅限本人记录。
+// 当前仅含信息数据可见性：all = 登录用户可查看全部信息记录；own = 普通用户仅限本人记录。
 // 仅影响查看/导出范围；编辑/删除始终仅限本人或管理员。
 import { onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
@@ -14,7 +14,7 @@ const options = [
   {
     value: 'all',
     label: '全部可见（缺省）',
-    desc: '所有登录用户可查看全部登记记录，并按可见范围导出 Excel。',
+    desc: '所有登录用户可查看全部信息记录，并按可见范围导出 Excel。',
   },
   {
     value: 'own',
@@ -54,11 +54,11 @@ onMounted(load)
 <template>
   <div v-loading="loading" class="tab-body">
     <t-alert theme="info" :close="false">
-      控制普通用户的登记数据查看与导出范围，保存后即时生效（无需重启）。
+      控制普通用户的信息数据查看与导出范围，保存后即时生效（无需重启）。
       编辑/删除权限不受此设置影响：始终仅限本人记录或管理员。
     </t-alert>
 
-    <t-card :bordered="false" hover-shadow title="登记数据可见性">
+    <t-card :bordered="false" hover-shadow title="信息数据可见性">
       <t-radio-group v-model="visibility" :disabled="loading || saving" class="radio-list">
         <t-radio v-for="opt in options" :key="opt.value" :value="opt.value" block>
           <div class="opt">

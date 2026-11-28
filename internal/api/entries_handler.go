@@ -16,7 +16,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
-// Entries 登记记录接口：动态字段的增删改查 + 按字段筛选。
+// Entries 信息记录接口：动态字段的增删改查 + 按字段筛选。
 // 权限模型：编辑/删除仅限本人创建的记录或管理员（不受可见性开关影响）；
 // 查看范围（List/Get/最近动态/导出）由运行时设置 entries_visibility 决定：
 // all（缺省）= 登录即可查看全部记录；own = 普通用户仅限本人记录。
@@ -63,7 +63,7 @@ func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any
 		where = append(where, "e.created_at <= ?")
 		args = append(args, to+" 23:59:59")
 	}
-	// 数据可见性：普通用户仅能看到本人创建的登记（强制按本人过滤，
+	// 数据可见性：普通用户仅能看到本人创建的记录（强制按本人过滤，
 	// 忽略请求里的 created_by 参数），范围由 entries_visibility 设置决定；
 	// 管理员可按任意创建者筛选。
 	u := currentUser(r)
@@ -99,7 +99,7 @@ func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any
 func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	page := queryInt(r, "page", 1)
@@ -120,7 +120,7 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	var total int
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM entries e `+whereSQL, args...).Scan(&total); err != nil {
-		Error(w, http.StatusInternalServerError, "统计登记记录失败")
+		Error(w, http.StatusInternalServerError, "统计信息记录失败")
 		return
 	}
 
@@ -128,7 +128,7 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.handle.Query(entrySelect+` `+whereSQL+`
 		ORDER BY e.created_at DESC, e.id DESC LIMIT ? OFFSET ?`, listArgs...)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "查询登记记录失败")
+		Error(w, http.StatusInternalServerError, "查询信息记录失败")
 		return
 	}
 	defer rows.Close()
@@ -139,14 +139,14 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 		var e entryRow
 		if err := rows.Scan(&e.ID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
 			&e.CreatedByName, &e.UpdatedByName); err != nil {
-			Error(w, http.StatusInternalServerError, "读取登记记录失败")
+			Error(w, http.StatusInternalServerError, "读取信息记录失败")
 			return
 		}
 		ids = append(ids, e.ID)
 		items = append(items, e)
 	}
 	if err := rows.Err(); err != nil {
-		Error(w, http.StatusInternalServerError, "读取登记记录失败")
+		Error(w, http.StatusInternalServerError, "读取信息记录失败")
 		return
 	}
 
@@ -172,7 +172,7 @@ func (h *Entries) Get(w http.ResponseWriter, r *http.Request) {
 	// own 模式下普通用户只能查看本人创建的记录（与 List/导出同口径）
 	u := currentUser(r)
 	if !canViewAllEntries(h.handle, u) && e.CreatedBy != u.ID {
-		Error(w, http.StatusForbidden, "只能查看本人创建的登记记录")
+		Error(w, http.StatusForbidden, "只能查看本人创建的信息记录")
 		return
 	}
 	valueMaps, err := h.loadValues([]int64{e.ID})
@@ -188,7 +188,7 @@ func (h *Entries) Get(w http.ResponseWriter, r *http.Request) {
 func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	var body struct {
@@ -198,7 +198,7 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// 登记类型的启用字段 + 校验
+	// 信息类型的启用字段 + 校验
 	enabled, err := h.loadEnabledFields(typeID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "读取字段定义失败")
@@ -221,7 +221,7 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO entries (registry_type_id, created_by, updated_by)
 		VALUES (?, ?, ?)`, typeID, u.ID, u.ID)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "创建登记记录失败")
+		Error(w, http.StatusInternalServerError, "创建信息记录失败")
 		return
 	}
 	entryID, _ := res.LastInsertId()
@@ -234,7 +234,7 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		Error(w, http.StatusInternalServerError, "提交登记记录失败")
+		Error(w, http.StatusInternalServerError, "提交信息记录失败")
 		return
 	}
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
@@ -314,7 +314,7 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec(`
 		UPDATE entries SET updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
 		u.ID, e.ID); err != nil {
-		Error(w, http.StatusInternalServerError, "更新登记记录失败")
+		Error(w, http.StatusInternalServerError, "更新信息记录失败")
 		return
 	}
 	// 只清启用字段的值；停用字段的存量行原样保留（定义已不在提交范围内）
@@ -356,11 +356,11 @@ func (h *Entries) Delete(w http.ResponseWriter, r *http.Request) {
 	// 删除前收集本记录引用的附件 id，删除后清理不再被引用的孤儿上传
 	uploadIDs, err := entryUploadIDs(h.handle, []int64{e.ID})
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "读取登记附件失败")
+		Error(w, http.StatusInternalServerError, "读取信息附件失败")
 		return
 	}
 	if _, err := h.handle.Exec(`DELETE FROM entries WHERE id = ?`, e.ID); err != nil {
-		Error(w, http.StatusInternalServerError, "删除登记记录失败")
+		Error(w, http.StatusInternalServerError, "删除信息记录失败")
 		return
 	}
 	purgeUploads(h.handle, h.cfg.Security.Upload.Dir, uploadIDs)
@@ -400,7 +400,7 @@ func (h *Entries) UserOptions(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 内部辅助 ----------
 
-// entryWithMeta 带登记类型的条目（内部用）。
+// entryWithMeta 带信息类型的条目（内部用）。
 type entryWithMeta struct {
 	entryRow
 	RegistryTypeID int64
@@ -415,7 +415,7 @@ func (h *Entries) canManageAll(u *middleware.User) bool {
 func (h *Entries) entryByID(w http.ResponseWriter, r *http.Request) (*entryWithMeta, bool) {
 	id, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记记录 ID")
+		Error(w, http.StatusBadRequest, "无效的信息记录 ID")
 		return nil, false
 	}
 	var e entryWithMeta
@@ -429,10 +429,10 @@ func (h *Entries) entryByID(w http.ResponseWriter, r *http.Request) (*entryWithM
 		Scan(&e.ID, &e.RegistryTypeID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
 			&e.CreatedByName, &e.UpdatedByName)
 	if err == sql.ErrNoRows {
-		Error(w, http.StatusNotFound, "登记记录不存在")
+		Error(w, http.StatusNotFound, "信息记录不存在")
 		return nil, false
 	} else if err != nil {
-		Error(w, http.StatusInternalServerError, "读取登记记录失败")
+		Error(w, http.StatusInternalServerError, "读取信息记录失败")
 		return nil, false
 	}
 	return &e, true
@@ -446,13 +446,13 @@ func (h *Entries) entryOr403(w http.ResponseWriter, r *http.Request) (*entryWith
 	}
 	u := currentUser(r)
 	if !h.canManageAll(u) && e.CreatedBy != u.ID {
-		Error(w, http.StatusForbidden, "只能操作本人创建的登记记录")
+		Error(w, http.StatusForbidden, "只能操作本人创建的信息记录")
 		return nil, false
 	}
 	return e, true
 }
 
-// loadEnabledFields 加载登记类型启用的字段（按排序）。
+// loadEnabledFields 加载信息类型启用的字段（按排序）。
 func (h *Entries) loadEnabledFields(typeID int64) ([]Field, error) {
 	rows, err := h.handle.Query(`
 		SELECT id, registry_type_id, key, name, field_type, required,

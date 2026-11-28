@@ -19,7 +19,7 @@ import (
 // 导出记录数上限：防止无限制的全量导出拖垮内存。
 const exportMaxRows = 10000
 
-// Export 登记记录 Excel 导出 + 批量删除。
+// Export 信息记录 Excel 导出 + 批量删除。
 // 导出：POST /api/registry-types/{id}/entries/export（登录即可，与查看同权限）
 //
 //	body: {"mode":"selected"|"filtered","ids":[...],"fields":[...],
@@ -48,16 +48,16 @@ type exportRequest struct {
 func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	var typeName string
 	if err := h.entries.handle.QueryRow(
 		`SELECT name FROM registry_types WHERE id = ?`, typeID).Scan(&typeName); err == sql.ErrNoRows {
-		Error(w, http.StatusNotFound, "登记类型不存在")
+		Error(w, http.StatusNotFound, "信息类型不存在")
 		return
 	} else if err != nil {
-		Error(w, http.StatusInternalServerError, "读取登记类型失败")
+		Error(w, http.StatusInternalServerError, "读取信息类型失败")
 		return
 	}
 
@@ -237,7 +237,7 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	var body struct {
@@ -284,7 +284,7 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 	// 删除前收集各记录引用的附件 id，删除后清理不再被引用的孤儿上传
 	uploadIDs, err := entryUploadIDs(h.entries.handle, valid)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "读取登记附件失败")
+		Error(w, http.StatusInternalServerError, "读取信息附件失败")
 		return
 	}
 

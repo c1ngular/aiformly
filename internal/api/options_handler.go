@@ -12,7 +12,7 @@ import (
 
 // Options 选项集/选项管理接口。
 // 核心约束：value 全集合内唯一、禁止逗号（多选逗号分隔存储）、创建后不可变；
-// 删除引用阻断：集合被字段引用、选项被登记数据引用或有子节点时返回 409。
+// 删除引用阻断：集合被字段引用、选项被信息数据引用或有子节点时返回 409。
 type Options struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -398,7 +398,7 @@ func (h *Options) UpdateOption(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// DeleteOption DELETE /api/options/{id}（有子节点或被登记数据引用时阻断）
+// DeleteOption DELETE /api/options/{id}（有子节点或被信息数据引用时阻断）
 func (h *Options) DeleteOption(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -428,11 +428,11 @@ func (h *Options) DeleteOption(w http.ResponseWriter, r *http.Request) {
 	}
 	inUse, err := h.optionValueInUse(setID, value)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "检查登记数据引用失败")
+		Error(w, http.StatusInternalServerError, "检查信息数据引用失败")
 		return
 	}
 	if inUse {
-		Error(w, http.StatusConflict, "该选项已被登记数据引用，不能删除；建议改用停用")
+		Error(w, http.StatusConflict, "该选项已被信息数据引用，不能删除；建议改用停用")
 		return
 	}
 	if _, err := h.handle.Exec(`DELETE FROM options WHERE id = ?`, id); err != nil {
@@ -558,7 +558,7 @@ func (h *Options) optionDepth(setID, optionID int64) (int, error) {
 	return depth, nil
 }
 
-// optionValueInUse 检查 value 是否被该集合字段的登记数据引用。
+// optionValueInUse 检查 value 是否被该集合字段的信息数据引用。
 // 多选值为逗号分隔，按 token 精确匹配；单选整体精确匹配。
 func (h *Options) optionValueInUse(setID int64, value string) (bool, error) {
 	rows, err := h.handle.Query(`

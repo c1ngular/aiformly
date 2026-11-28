@@ -3,7 +3,7 @@ const USER_KEY = 'aiformly_user'
 
 // 应用显示名称（app.yaml app.name 决定）：登录后从 /api/app-config 拉取并缓存，
 // 未拉取到时回退缺省值（项目中文名）；setAppName 供拉取后同步更新
-const DEFAULT_NAME = '内部信息登记与管理系统'
+const DEFAULT_NAME = '内部信息管理系统'
 let appName = localStorage.getItem('aiformly_app_name') || DEFAULT_NAME
 
 export function getAppName() {

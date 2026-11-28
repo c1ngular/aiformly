@@ -76,7 +76,7 @@ CREATE TABLE role_permissions (
     PRIMARY KEY (role_id, permission_id)
 );
 
--- ---------- 登记配置 ----------
+-- ---------- 信息记录配置 ----------
 CREATE TABLE registry_types (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     code        TEXT    NOT NULL,
@@ -110,7 +110,7 @@ CREATE TABLE options (
 );
 CREATE INDEX idx_options_option_set_id ON options (option_set_id);
 
--- 字段按登记类型分组；key 类型内唯一
+-- 字段按信息类型分组；key 类型内唯一
 CREATE TABLE fields (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     registry_type_id INTEGER NOT NULL REFERENCES registry_types (id) ON DELETE CASCADE,
@@ -129,7 +129,7 @@ CREATE TABLE fields (
 CREATE UNIQUE INDEX idx_fields_type_key ON fields (registry_type_id, key);
 CREATE INDEX idx_fields_type_sort ON fields (registry_type_id, sort_order);
 
--- ---------- 登记数据 ----------
+-- ---------- 信息数据 ----------
 -- 不内置业务列：值班人、值班日期等都是普通字段（修改权限由 RBAC 控制）
 CREATE TABLE entries (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,

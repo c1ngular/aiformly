@@ -47,15 +47,15 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("PUT /api/users/{id}/password", adminOnly(cfg, usersH.ResetPassword))
 	authed.Handle("DELETE /api/users/{id}", adminOnly(cfg, usersH.Delete))
 
-	// 登记类型（配置类功能仅超级管理员可操作）
-	// List 为登录即可：动态菜单与登记页需要类型列表
+	// 信息类型（配置类功能仅超级管理员可操作）
+	// List 为登录即可：动态菜单与填报页需要类型列表
 	regH := api.NewRegistry(cfg, handle)
 	authed.HandleFunc("GET /api/registry-types", regH.List)
 	authed.Handle("POST /api/registry-types", superAdminOnly(cfg, regH.Create))
 	authed.Handle("PUT /api/registry-types/{id}", superAdminOnly(cfg, regH.Update))
 	authed.Handle("DELETE /api/registry-types/{id}", superAdminOnly(cfg, regH.Delete))
 
-	// 字段管理（写操作仅管理员；List 为登录即可：登记表单/列表渲染需要）
+	// 字段管理（写操作仅管理员；List 为登录即可：填报表单/列表渲染需要）
 	fieldsH := api.NewFields(cfg, handle)
 	authed.HandleFunc("GET /api/registry-types/{id}/fields", fieldsH.ListByType)
 	authed.Handle("POST /api/registry-types/{id}/fields", adminOnly(cfg, fieldsH.Create))
@@ -63,7 +63,7 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("PUT /api/fields/{id}", adminOnly(cfg, fieldsH.Update))
 	authed.Handle("DELETE /api/fields/{id}", adminOnly(cfg, fieldsH.Delete))
 
-	// 选项集/选项管理（写操作仅管理员；选项读取为登录即可：登记表单渲染需要）
+	// 选项集/选项管理（写操作仅管理员；选项读取为登录即可：填报表单渲染需要）
 	optsH := api.NewOptions(cfg, handle)
 	authed.Handle("GET /api/option-sets", adminOnly(cfg, optsH.ListSets))
 	authed.HandleFunc("GET /api/option-sets/{id}", optsH.GetSet)
@@ -76,16 +76,16 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("PUT /api/options/{id}", adminOnly(cfg, optsH.UpdateOption))
 	authed.Handle("DELETE /api/options/{id}", adminOnly(cfg, optsH.DeleteOption))
 
-	// 字段类型目录（登录即可：字段管理页与登记表单复用）
+	// 字段类型目录（登录即可：字段管理页与填报表单复用）
 	authed.HandleFunc("GET /api/field-types", api.FieldTypesList)
 
-	// 上传文件（登录即可：普通用户登记时也需要上传）
+	// 上传文件（登录即可：普通用户填报时也需要上传）
 	uploadsH := api.NewUploads(cfg, handle)
 	authed.HandleFunc("POST /api/uploads", uploadsH.Create)
 	authed.HandleFunc("GET /api/uploads/{id}/content", uploadsH.Content)
 	authed.HandleFunc("GET /api/uploads/batch-meta", uploadsH.BatchMeta)
 
-	// 登记记录（登录即可：所有人可查看；编辑/删除仅限本人或管理员）
+	// 信息记录（登录即可：所有人可查看；编辑/删除仅限本人或管理员）
 	entriesH := api.NewEntries(cfg, handle)
 	authed.Handle("GET /api/registry-types/{id}/entries", http.HandlerFunc(entriesH.List))
 	authed.Handle("POST /api/registry-types/{id}/entries", http.HandlerFunc(entriesH.Create))
@@ -119,7 +119,7 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed.Handle("POST /api/backups/{name}/restore", superAdminOnly(cfg, sysH.RestoreBackup))
 	authed.Handle("GET /api/system/config", superAdminOnly(cfg, sysH.Config))
 
-	// 运行时设置（仅超级管理员）：在线可调的行为开关（登记数据可见性等）
+	// 运行时设置（仅超级管理员）：在线可调的行为开关（信息数据可见性等）
 	setH := api.NewSettings(cfg, handle)
 	authed.Handle("GET /api/settings", superAdminOnly(cfg, setH.Get))
 	authed.Handle("PUT /api/settings", superAdminOnly(cfg, setH.Update))

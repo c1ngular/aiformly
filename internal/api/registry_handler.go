@@ -9,7 +9,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 )
 
-// Registry 登记类型接口。
+// Registry 信息类型接口。
 type Registry struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -41,7 +41,7 @@ func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 		GROUP BY rt.id
 		ORDER BY rt.sort_order, rt.id`)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "查询登记类型失败")
+		Error(w, http.StatusInternalServerError, "查询信息类型失败")
 		return
 	}
 	defer rows.Close()
@@ -52,14 +52,14 @@ func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 		var enabled int
 		if err := rows.Scan(&t.ID, &t.Code, &t.Name, &t.Description,
 			&t.SortOrder, &enabled, &t.CreatedAt, &t.UpdatedAt, &t.FieldsCount); err != nil {
-			Error(w, http.StatusInternalServerError, "读取登记类型失败")
+			Error(w, http.StatusInternalServerError, "读取信息类型失败")
 			return
 		}
 		t.Enabled = enabled == 1
 		list = append(list, t)
 	}
 	if err := rows.Err(); err != nil {
-		Error(w, http.StatusInternalServerError, "读取登记类型失败")
+		Error(w, http.StatusInternalServerError, "读取信息类型失败")
 		return
 	}
 	JSON(w, http.StatusOK, list)
@@ -102,11 +102,11 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 		VALUES (?, ?, ?, ?, ?)`,
 		body.Code, body.Name, body.Description, sortOrder, boolToInt(enabled))
 	if isUniqueViolation(err) {
-		Error(w, http.StatusConflict, "登记类型编码已存在")
+		Error(w, http.StatusConflict, "信息类型编码已存在")
 		return
 	}
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "创建登记类型失败")
+		Error(w, http.StatusInternalServerError, "创建信息类型失败")
 		return
 	}
 	id, _ := res.LastInsertId()
@@ -127,7 +127,7 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	var body struct {
@@ -151,11 +151,11 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		WHERE id = ?`,
 		strings.TrimSpace(body.Name), body.Description, body.SortOrder, boolToInt(body.Enabled), id)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "更新登记类型失败")
+		Error(w, http.StatusInternalServerError, "更新信息类型失败")
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		Error(w, http.StatusNotFound, "登记类型不存在")
+		Error(w, http.StatusNotFound, "信息类型不存在")
 		return
 	}
 
@@ -167,27 +167,27 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 func (h *Registry) Delete(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	var n int
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM entries WHERE registry_type_id = ?`, id).Scan(&n); err != nil {
-		Error(w, http.StatusInternalServerError, "检查登记记录失败")
+		Error(w, http.StatusInternalServerError, "检查信息记录失败")
 		return
 	}
 	if n > 0 {
-		Error(w, http.StatusConflict, "该登记类型下已有登记记录，无法删除")
+		Error(w, http.StatusConflict, "该信息类型下已有信息记录，无法删除")
 		return
 	}
 
 	res, err := h.handle.Exec(`DELETE FROM registry_types WHERE id = ?`, id)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "删除登记类型失败")
+		Error(w, http.StatusInternalServerError, "删除信息类型失败")
 		return
 	}
 	if cnt, _ := res.RowsAffected(); cnt == 0 {
-		Error(w, http.StatusNotFound, "登记类型不存在")
+		Error(w, http.StatusNotFound, "信息类型不存在")
 		return
 	}
 

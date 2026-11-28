@@ -1,4 +1,4 @@
-# AIFormly 登记管理设计（Phase 3）
+# AIFormly 填报模块设计（Phase 3）
 
 > 状态：设计定稿（2026-11-25），实现进行中。
 > 依赖：Phase 2 字段类型体系（internal/fields 值校验）、Phase 2.5 选项管理（list/tree）。
@@ -18,9 +18,9 @@ RBAC 四表已删除（迁移 0004）。用户分三级角色（`users.role`，�
 
 | 操作 | 普通用户 | 管理员 | 超级管理员 |
 |---|---|---|---|
-| 登记列表/详情 | 全部记录（只读他人） | 全部记录 | 全部记录 |
-| 新增登记 / 附件 | ✓ | ✓ | ✓ |
-| 编辑/删除/批量删除登记 | 仅本人创建的 | 任何记录 | 任何记录 |
+| 信息记录列表/详情 | 全部记录（只读他人） | 全部记录 | 全部记录 |
+| 新增填报 / 附件 | ✓ | ✓ | ✓ |
+| 编辑/删除/批量删除记录 | 仅本人创建的 | 任何记录 | 任何记录 |
 | 导出 Excel | 仅本人记录 | 全部 | 全部 |
 | 表单管理（类型 CRUD/启停） | ✗ | ✗ | ✓ |
 | 字段/选项管理 | ✗ | ✓ | ✓ |
@@ -46,7 +46,7 @@ RBAC 四表已删除（迁移 0004）。用户分三级角色（`users.role`，�
 
 用户管理（管理员及以上，层级受限）：`GET/POST /api/users`、`PUT /api/users/{id}`（资料/角色/状态）、
 `PUT /api/users/{id}/password`（重置并强制下线）、`DELETE /api/users/{id}`（内置管理员
-与本人不可删；名下有登记记录时拒绝；最后超管不可删）。登记类型 CRUD（仅超管）：
+与本人不可删；名下有信息记录时拒绝；最后超管不可删）。信息类型 CRUD（仅超管）：
 `POST/PUT/DELETE /api/registry-types`（List 登录可读）。本人端点：`PUT /api/me`
 （姓名/邮箱/手机）、`PUT /api/me/password`（需旧密码）。登录与 `/api/auth/me` 返回 `role` 字段。
 
@@ -54,14 +54,14 @@ RBAC 四表已删除（迁移 0004）。用户分三级角色（`users.role`，�
 
 ## 3. 写入校验（复用 internal/fields）
 
-1. 加载该登记类型 enabled 字段；body 中未知 field_id → 400
+1. 加载该信息类型 enabled 字段；body 中未知 field_id → 400
 2. required 空值 → 400；非必填空 → **不写 entry_values 行**（缺失即空）
 3. **编辑时与存量值相同的字段原样放行**（grandfathered：定义层演进如停用选项不追溯
    历史事实；多选按逗号 token 集合比较忽略顺序）；**变更的值**走 `fields.ValidateValueFull`
    （select/multiselect ∈ 启用选项，改用已停用选项 → 400）
 4. richtext：bluemonday（`UGCPolicy` 基础）净化后入库（本阶段引入依赖）
 5. 更新只清启用字段的 `entry_values` 行（`field_id IN (enabled=1)`），停用字段的
-   存量行永不触碰——停用字段不因编辑历史登记而被静默清值
+   存量行永不触碰——停用字段不因编辑历史记录而被静默清值
 6. 审计 entry:create/update/delete，detail 含字段数
 
 ## 4. 查询 SQL 模式
@@ -78,7 +78,7 @@ AND EXISTS (SELECT 1 FROM entry_values v
 
 ## 5. 前端 EntryManagement.vue
 
-- 顶部 t-select 切换登记类型；动态列 t-table（固定：提交人/更新时间/操作 + 按字段顺序生成的动态列）
+- 顶部 t-select 切换信息类型；动态列 t-table（固定：提交人/更新时间/操作 + 按字段顺序生成的动态列）
 - 值渲染：upload → 文件卡片（名称+下载链 `/api/uploads/{id}/content`）；richtext → 净化后 HTML（t-popup 简表显示摘要）；user → 姓名（需用户列表反查）；select/multiselect → 反查选项 label 显示（tree 集合显示路径）；date/datetime/number/text 直接显示
 - 新增/编辑抽屉：按 field_type 映射控件——
   text/url/email → t-input（url/email 带校验规则）；textarea → t-textarea；
@@ -87,11 +87,11 @@ AND EXISTS (SELECT 1 FROM entry_values v
   user → t-select（数据源 `GET /api/users` 拉姓名，multiple 按 config）；upload → t-upload 自定义 request 调 `POST /api/uploads`（kind=字段类型，成功回填 upload id 列表）；
   richtext → wangEditor（新增前端依赖 @wangeditor/editor-for-vue@next）
 - 提交体 `{values: {field_id: value}}`；upload 值 = 逗号分隔 upload id
-- 附件生命周期：登记值与 uploads 表无外键（只存 id 串），删除/编辑登记不会级联到 uploads。
-  服务端在单删/批删登记、编辑移除附件后做孤儿清理——候选 upload id 重新扫描全库
+- 附件生命周期：填报值与 uploads 表无外键（只存 id 串），删除/编辑记录不会级联到 uploads。
+  服务端在单删/批删记录、编辑移除附件后做孤儿清理——候选 upload id 重新扫描全库
   上传类字段值（仅 image/video/audio/file 类型，避免误认 user 等同为数字串的字段），
   仍被引用的剔除，其余删行并尽力删盘文件；引用扫描或删行失败整体跳过（宁留孤儿不误删）。
-  注意：表单里已上传但未随登记保存的文件不在此清理范围（草稿孤儿），如需治理可加周期清扫
+  注意：表单里已上传但未随记录保存的文件不在此清理范围（草稿孤儿），如需治理可加周期清扫
 
 ## 6. 需要新增的东西
 

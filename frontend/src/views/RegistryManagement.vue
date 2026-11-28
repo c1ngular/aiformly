@@ -18,7 +18,7 @@
           </t-button>
           <t-button theme="primary" :disabled="!activeTypeId" @click="openCreate">
             <template #icon><t-icon name="add" /></template>
-            新增登记
+            新增填报
           </t-button>
         </t-space>
       </template>
@@ -38,7 +38,7 @@
           style="width: 150px"
         />
         <template v-for="f in filterableFields" :key="f.id">
-          <!-- 平铺集合 → 普通下拉；树形集合 → 级联/树选择（仅叶子可选，与登记输入语义一致） -->
+          <!-- 平铺集合 → 普通下拉；树形集合 → 级联/树选择（仅叶子可选，与填报输入语义一致） -->
           <t-select
             v-if="f.field_type === 'select' && !isTreeSet(f)"
             v-model="filters.fields[f.id]"
@@ -106,7 +106,7 @@
           </t-space>
         </template>
         <template #empty>
-          <span>{{ activeTypeId ? '暂无登记记录' : '请先在"登记类型"中创建类型' }}</span>
+          <span>{{ activeTypeId ? '暂无信息记录' : '请先在"信息类型"中创建类型' }}</span>
         </template>
       </t-table>
     </t-card>
@@ -158,7 +158,7 @@
       @confirm="doBatchDelete"
     >
       <span>
-        将删除勾选的 {{ selectedRowKeys.length }} 条登记记录，删除后不可恢复，确定继续吗？
+        将删除勾选的 {{ selectedRowKeys.length }} 条信息记录，删除后不可恢复，确定继续吗？
       </span>
     </t-dialog>
 
@@ -166,7 +166,7 @@
     <t-drawer
       v-model:visible="drawerVisible"
       attach="body"
-      :header="editingId ? '编辑登记' : '新增登记'"
+      :header="editingId ? '编辑记录' : '新增填报'"
       size="680px"
       size-draggable
       destroy-on-close
@@ -266,7 +266,7 @@
               :accept="acceptOf(f)"
               :request-method="uploadRequest(f)"
               :max="Number(configOf(f).max_count) || 5"
-              tips="上传成功后自动登记，可多次添加"
+              tips="上传成功后自动入库，可多次添加"
               :trigger-button-props="{ content: (formModel[f.id] || []).length ? '添加' : '选择文件' }"
             />
             <div v-if="(formModel[f.id] || []).length" class="upload-files">
@@ -292,7 +292,7 @@
             />
           </div>
         </t-form-item>
-        <t-empty v-if="fields.length === 0" description="该登记类型暂无启用字段，请先在字段管理中配置" />
+        <t-empty v-if="fields.length === 0" description="该信息类型暂无启用字段，请先在字段管理中配置" />
       </t-form>
       <template #footer>
         <t-space>
@@ -842,7 +842,7 @@ const batchDeleteVisible = ref(false)
 const batchDeleting = ref(false)
 
 const activeTypeName = computed(
-  () => registryTypes.value.find((t) => t.id === activeTypeId.value)?.name || '登记',
+  () => registryTypes.value.find((t) => t.id === activeTypeId.value)?.name || "填报",
 )
 
 function openExport() {

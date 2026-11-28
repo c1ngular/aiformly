@@ -171,7 +171,7 @@ func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 		storedName, originalName, sniffed, size, kind, currentUser(r).ID)
 	if err != nil {
 		_ = os.Remove(filepath.Join(dir, storedName))
-		Error(w, http.StatusInternalServerError, "登记上传记录失败")
+		Error(w, http.StatusInternalServerError, "写入上传记录失败")
 		return
 	}
 	id, _ := res.LastInsertId()
@@ -195,7 +195,7 @@ func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 // BatchMeta GET /api/uploads/batch-meta?ids=1,2,3 —— 批量取文件元数据
-// （登记表格/详情展示原始文件名用，登录即可）。
+// （记录表格/详情展示原始文件名用，登录即可）。
 func (h *Uploads) BatchMeta(w http.ResponseWriter, r *http.Request) {
 	idsRaw := strings.Split(r.URL.Query().Get("ids"), ",")
 	if len(idsRaw) > 100 {
@@ -302,7 +302,7 @@ func (h *Uploads) Content(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 孤儿上传清理 ----------
 
-// 登记值里只存 upload id（逗号分隔，无外键），删除登记或更新附件不会
+// 填报值里只存 upload id（逗号分隔，无外键），删除记录或更新附件不会
 // 级联到 uploads；此处提供引用判定 + 清理。策略：宁留孤儿，不误删在用文件。
 
 // uploadTypeFilter 上传类字段类型的 SQL IN 子句与参数（与字段注册表一致，
@@ -333,8 +333,8 @@ func uploadIDsInValue(v string) map[int64]bool {
 	return ids
 }
 
-// entryUploadIDs 取若干登记记录在上传类字段值中引用的 upload id 集合
-// （删除登记前调用，用于删除后判定孤儿上传）。
+// entryUploadIDs 取若干信息记录在上传类字段值中引用的 upload id 集合
+// （删除记录前调用，用于删除后判定孤儿上传）。
 func entryUploadIDs(db *sql.DB, entryIDs []int64) (map[int64]bool, error) {
 	out := map[int64]bool{}
 	if len(entryIDs) == 0 {
@@ -367,7 +367,7 @@ func entryUploadIDs(db *sql.DB, entryIDs []int64) (map[int64]bool, error) {
 	return out, rows.Err()
 }
 
-// purgeUploads 清理不再被任何登记引用的上传：候选集中仍被引用的 id 剔除，
+// purgeUploads 清理不再被任何记录引用的上传：候选集中仍被引用的 id 剔除，
 // 其余删行并尽力删除磁盘文件。引用扫描或删行失败时整体跳过。
 // 调用前应先完成 entries/entry_values 的删除或更新。
 // 返回实际清理的行数与回收的磁盘字节（跳过时为 0）。

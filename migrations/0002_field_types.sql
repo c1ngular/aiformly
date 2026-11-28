@@ -30,7 +30,7 @@ CREATE UNIQUE INDEX idx_fields_type_key ON fields (registry_type_id, key);
 CREATE INDEX idx_fields_type_sort ON fields (registry_type_id, sort_order);
 
 -- ---------- 上传文件 ----------
--- 上传先落盘 + 登记，字段值里只存 upload id（多文件逗号分隔，同 multiselect 约定）
+-- 上传先落盘 + 入库，字段值里只存 upload id（多文件逗号分隔，同 multiselect 约定）
 CREATE TABLE uploads (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     stored_name   TEXT    NOT NULL,      -- 磁盘文件名（随机名 + 白名单扩展名）

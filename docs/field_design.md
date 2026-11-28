@@ -1,12 +1,12 @@
 # AIFormly 字段管理设计（Phase 2：字段类型体系）
 
 > 状态：已实现（2026-11-25）。迁移 SQL 已用 sqlite3 验证；服务端 + 字段管理页已落地并完成端到端冒烟。
-> Phase 1（字段/登记类型 CRUD + 字段管理页）已在 ac88298 落地，本文档在其上扩展。
+> Phase 1（字段/信息类型 CRUD + 字段管理页）已在 ac88298 落地，本文档在其上扩展。
 
 ## 1. 目标与原则
 
 - **类型注册表是唯一事实来源**：字段类型的合法清单、显示名、存储语义、特有配置、值校验规则全部收敛到 Go 代码一处；DB 不再用 CHECK 约束锁类型清单。
-- **元数据驱动前端**：服务端通过 `GET /api/field-types` 输出类型目录（含配置项 schema），前端字段管理页的类型下拉、配置表单、登记表单控件全部由目录驱动，加类型不改前端结构。
+- **元数据驱动前端**：服务端通过 `GET /api/field-types` 输出类型目录（含配置项 schema），前端字段管理页的类型下拉、配置表单、填报表单控件全部由目录驱动，加类型不改前端结构。
 - **新增类型零迁移**：加类型 = 注册一个 `FieldTypeDef`（+前端控件映射），不写 SQL 迁移。
 - **值统一 TEXT 存储**：`entry_values.value` 约定不变；多选与多文件均用逗号分隔 id/value。
 - **上传安全红线**：扩展名+MIME 白名单、大小上限、随机落盘文件名、HTML/JS/SVG 等可执行内容一律拒绝或强制下载。
@@ -18,8 +18,8 @@
 | 类型清单三处重复 | `fields.field_type` CHECK 约束、[fields_handler.go](../internal/api/fields_handler.go) `validFieldTypes` map、前端硬编码下拉 |
 | 新增类型要改迁移 | CHECK 约束导致每加一种类型都要重建表 |
 | 类型无特有配置 | 数字没法限 min/max，文本没法限长度 |
-| 值校验缺失 | 登记值不按类型校验格式与范围 |
-| 上传类字段不存在 | 图片/文件登记无承载 |
+| 值校验缺失 | 填报值不按类型校验格式与范围 |
+| 上传类字段不存在 | 图片/文件填报无承载 |
 
 ## 3. 类型注册表（Go）
 
@@ -61,7 +61,7 @@ var registry = map[string]*FieldTypeDef{ ... }  // 注册即生效
 | **datetime** | 日期时间 | date | — | `2006-01-02T15:04:05`（前端选择器带时间） |
 | select | 单选 | text | — | 值 ∈ 选项集启用项 |
 | multiselect | 多选 | text | — | 逗号分隔，逐项 ∈ 启用项，去重 |
-| **user** | 人员 | user | `multiple`(默认 false) | user_id（多选逗号分隔），须为存在用户；展示反查姓名。如"登记人"、"添加人" |
+| **user** | 人员 | user | `multiple`(默认 false) | user_id（多选逗号分隔），须为存在用户；展示反查姓名。如"填报人"、"添加人" |
 | **url** | 链接 | text | — | http/https 且可解析 |
 | **email** | 邮箱 | text | — | net/mail 可解析 |
 | **richtext** | 富文本 | html | `max_length`(默认20000) | 入库前白名单净化（§7） |
@@ -122,7 +122,7 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 | file | pdf doc docx xls xlsx ppt pptx txt zip csv | 按 magic 探测 | 50 MB |
 
 - **拒绝清单优先**：html/htm/svg/js/exe/bat/sh 等无论挂哪个 kind 都拒绝（svg 含 XSS 向量）。
-- `kind=file` 的下载一律 `Content-Disposition: attachment`；image/video/audio 按 inline 返回且 `Content-Type` 用登记的 mime。
+- `kind=file` 的下载一律 `Content-Disposition: attachment`；image/video/audio 按 inline 返回且 `Content-Type` 用入库时的 mime。
 - `fields.config.max_size_mb` 只能 ≤ 全局上限（服务端校验），字段级 `max_count` 1-20。
 - 存量上传不可删除（本轮无删除端点）：entry_values 以逗号分隔 id 引用，无法可靠反查引用关系；孤儿清理留待后续按引用表或定期任务处理。
 
@@ -144,10 +144,10 @@ security:
 ## 7. 富文本（richtext）安全
 
 - 值为 HTML 文本，直接 TEXT 存 `entry_values.value`。
-- **入库前服务端净化**（白名单：段落/标题/加粗/斜体/列表/链接/表格等结构性标签，剥 script/style/事件属性），引入 `github.com/microcosm-CC/bluemonday`（本仓库首个第三方安全依赖，仅一处用途）。净化在登记 API（Phase 3）落库时接入，本轮类型注册表只做长度校验。
+- **入库前服务端净化**（白名单：段落/标题/加粗/斜体/列表/链接/表格等结构性标签，剥 script/style/事件属性），引入 `github.com/microcosm-CC/bluemonday`（本仓库首个第三方安全依赖，仅一处用途）。净化在填报 API（Phase 3）落库时接入，本轮类型注册表只做长度校验。
 - 前端编辑器用 wangEditor（TDesign 无自带富文本，官方示例即此集成）；展示时 `v-html` 已净化的内容。
 
-## 8. 值校验分层（登记提交时）
+## 8. 值校验分层（填报提交时）
 
 ```
 1 必填     required=1 且值为空 → 400
@@ -163,15 +163,15 @@ security:
 
 ## 9. 字段类型变更规则
 
-- 字段**已有登记值**（`entry_values` 存在该 field_id 记录）时：允许改 key/name/config/enabled/sort_order，**拒绝改 field_type、拒绝换绑选项集**（409，提示先清空该字段存量数据）——避免旧值违反新定义成为脏数据或孤儿值。
-- 字段已有登记值时**拒绝删除**（409，建议改用停用）——删除会经外键 CASCADE 静默清掉全部历史登记值；零数据字段可正常删除。
+- 字段**已有填报值**（`entry_values` 存在该 field_id 记录）时：允许改 key/name/config/enabled/sort_order，**拒绝改 field_type、拒绝换绑选项集**（409，提示先清空该字段存量数据）——避免旧值违反新定义成为脏数据或孤儿值。
+- 字段已有填报值时**拒绝删除**（409，建议改用停用）——删除会经外键 CASCADE 静默清掉全部历史填报值；零数据字段可正常删除。
 - 无值时可自由改类型；改类型时按新类型重置 `option_set_id`（需挂则必填，否则清空）。
 
 ## 10. API 变更清单
 
 | 端点 | 变更 | 权限 |
 |---|---|---|
-| `GET /api/field-types` | 新增：类型目录（含 ConfigSchema） | 登录即可（登记表单也要用） |
+| `GET /api/field-types` | 新增：类型目录（含 ConfigSchema） | 登录即可（填报表单也要用） |
 | `POST /api/registry-types/{id}/fields` / `PUT /api/fields/{id}` | body 增加 `config`；服务端按 schema 校验并规范化 | field:create / field:update |
 | `PUT /api/fields/{id}` | 有存量值时拒绝改 field_type（409） | field:update |
 | `POST /api/uploads` | 新增：multipart 上传 | upload:create（权限初始化新增） |
@@ -185,7 +185,7 @@ security:
 | 页面/组件 | 变更 |
 |---|---|
 | 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段配置"区，按 ConfigSchema 动态渲染（number 输入 / 文本输入，无配置的类型隐藏该区） |
-| 登记表单（后续 Phase） | 按 field_type 映射控件：t-input / t-textarea / t-input-number / t-date-picker（datetime 开 enableTimePicker）/ t-select / t-tree-select(多选) / user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ url+email 用 t-input 带格式校验 / wangEditor / t-upload（accept 按 kind，多文件按 max_count） |
+| 填报表单（后续 Phase） | 按 field_type 映射控件：t-input / t-textarea / t-input-number / t-date-picker（datetime 开 enableTimePicker）/ t-select / t-tree-select(多选) / user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ url+email 用 t-input 带格式校验 / wangEditor / t-upload（accept 按 kind，多文件按 max_count） |
 | 值展示 | upload 类型渲染缩略图/文件卡片（名字+大小+下载）；richtext 渲染净化后 HTML；user 类型渲染姓名（entries API 按 user_id 反查）；其余直接文本 |
 
 ## 12. 路线图
@@ -193,6 +193,6 @@ security:
 1. **迁移 0002** + Go 类型注册表 + `GET /api/field-types`
 2. fields CRUD 接入 config（schema 校验）+ 类型变更守卫
 3. 上传子系统（存储配置、上传/下载端点、白名单、审计、权限种子）
-4. 值校验分层接入（先于登记 API 实现，Phase 3 直接复用）
+4. 值校验分层接入（先于填报 API 实现，Phase 3 直接复用）
 5. 前端字段管理页（类型目录驱动 + config 表单）
 6. 每步 `go vet/build/test` + Docker 环境端到端冒烟

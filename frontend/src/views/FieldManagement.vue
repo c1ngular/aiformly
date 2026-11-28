@@ -7,7 +7,7 @@ import api from '../api/client'
 
 const route = useRoute()
 
-// ========== 登记类型 ==========
+// ========== 信息类型 ==========
 const registryTypes = ref([])
 const selectedTypeId = ref(null)
 
@@ -124,7 +124,7 @@ async function loadFieldTypes() {
   fieldTypes.value = await api.get('/api/field-types')
 }
 
-// 切换登记类型
+// 切换信息类型
 async function onTypeChange() {
   searchKeyword.value = ''
   await loadFields()
@@ -338,16 +338,16 @@ onMounted(async () => {
       </t-button>
     </template>
 
-    <!-- 无登记类型时提示先创建 -->
-    <t-empty v-if="registryTypes.length === 0" description="请先创建登记类型" />
+    <!-- 无信息类型时提示先创建 -->
+    <t-empty v-if="registryTypes.length === 0" description="请先创建信息类型" />
     <template v-else>
-      <!-- 工具栏：登记类型选择 + 搜索 -->
+      <!-- 工具栏：信息类型选择 + 搜索 -->
       <div class="toolbar">
         <t-select
           v-model="selectedTypeId"
           class="type-select"
           :options="registryTypes.map((t) => ({ value: t.id, label: t.name }))"
-          placeholder="选择登记类型"
+          placeholder="选择信息类型"
           @change="onTypeChange"
         />
         <t-input
@@ -438,7 +438,7 @@ onMounted(async () => {
     >
       <t-form ref="formRef" :data="form" :rules="formRules" label-width="90px">
         <t-form-item label="字段名称" name="name" required-mark>
-          <t-input v-model="form.name" clearable placeholder="如 登记人 / 负责人" />
+          <t-input v-model="form.name" clearable placeholder="如 填报人 / 负责人" />
         </t-form-item>
         <t-form-item label="字段标识" name="key" required-mark>
           <t-input v-model="form.key" clearable placeholder="字母开头，如 contact_person" />

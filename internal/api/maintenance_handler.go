@@ -96,7 +96,7 @@ func (h *Maintenance) WALCheckpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 // PurgeOrphanUploads POST /api/maintenance/uploads/purge-orphans —— 清扫
-// 从未被登记引用的草稿上传（行 + 磁盘文件）。
+// 从未被记录引用的草稿上传（行 + 磁盘文件）。
 // 年龄护栏：只候选 created_at 早于 N 小时（服务端钳制 [1,8760]，缺省 24）
 // 的记录，避免删掉用户正打开的表单里未保存的附件。
 func (h *Maintenance) PurgeOrphanUploads(w http.ResponseWriter, r *http.Request) {

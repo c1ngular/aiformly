@@ -113,13 +113,13 @@ func (h *Stats) Summary(w http.ResponseWriter, r *http.Request) {
 	var global, mine card
 	var err error
 	if global, err = load(typeWhere, typeArgs...); err != nil {
-		Error(w, http.StatusInternalServerError, "统计登记总量失败")
+		Error(w, http.StatusInternalServerError, "统计填报总量失败")
 		return
 	}
 	u := currentUser(r)
 	if mine, err = load("AND e.created_by = ? "+typeWhere,
 		append([]any{u.ID}, typeArgs...)...); err != nil {
-		Error(w, http.StatusInternalServerError, "统计个人登记失败")
+		Error(w, http.StatusInternalServerError, "统计个人填报失败")
 		return
 	}
 
@@ -127,7 +127,7 @@ func (h *Stats) Summary(w http.ResponseWriter, r *http.Request) {
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM entries e WHERE e.created_at >= ? AND e.created_at < ? `+typeWhere,
 		append([]any{boundaryUTC(prevMonthStart), boundaryUTC(monthStart)}, typeArgs...)...).Scan(&prevMonth); err != nil {
-		Error(w, http.StatusInternalServerError, "统计上月登记失败")
+		Error(w, http.StatusInternalServerError, "统计上月填报失败")
 		return
 	}
 	if err := h.handle.QueryRow(
@@ -259,7 +259,7 @@ func (h *Stats) Trend(w http.ResponseWriter, r *http.Request) {
 
 	global, err := fill(typeWhere, typeArgs...)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "统计登记趋势失败")
+		Error(w, http.StatusInternalServerError, "统计填报趋势失败")
 		return
 	}
 	u := currentUser(r)
@@ -422,7 +422,7 @@ func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, items)
 }
 
-// Recent GET /api/stats/recent?limit=10&type_id= —— 最近登记动态（登录即可）。
+// Recent GET /api/stats/recent?limit=10&type_id= —— 最近填报动态（登录即可）。
 // summary 取该类型排序最前的文本类字段值（截断 40 字）。
 // own 可见性模式下普通用户仅见本人记录；汇总类统计（summary/trend 等）
 // 保持全局口径，不泄漏记录内容。
@@ -450,7 +450,7 @@ func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 		ORDER BY e.created_at DESC, e.id DESC LIMIT ?`,
 		append(args, limit)...)
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "查询最近登记失败")
+		Error(w, http.StatusInternalServerError, "查询最近填报失败")
 		return
 	}
 	defer rows.Close()
@@ -470,14 +470,14 @@ func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 		var it recentRow
 		if err := rows.Scan(&it.ID, &it.CreatedAt, &it.CreatedBy, &it.CreatedByName,
 			&it.TypeID, &it.TypeName); err != nil {
-			Error(w, http.StatusInternalServerError, "读取最近登记失败")
+			Error(w, http.StatusInternalServerError, "读取最近填报失败")
 			return
 		}
 		items = append(items, it)
 		ids = append(ids, it.ID)
 	}
 	if err := rows.Err(); err != nil {
-		Error(w, http.StatusInternalServerError, "读取最近登记失败")
+		Error(w, http.StatusInternalServerError, "读取最近填报失败")
 		return
 	}
 

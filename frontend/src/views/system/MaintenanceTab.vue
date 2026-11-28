@@ -75,7 +75,7 @@ function askConfirm(action) {
   const texts = {
     purgeOrphans: {
       header: '确认清扫孤儿上传？',
-      body: `将删除 ${Number(orphanHours.value) || 24} 小时前上传、且未被任何登记引用的文件（行 + 磁盘文件）。此操作不可恢复。`,
+      body: `将删除 ${Number(orphanHours.value) || 24} 小时前上传、且未被任何记录引用的文件（行 + 磁盘文件）。此操作不可恢复。`,
     },
     purgeAudit: {
       header: '确认清理审计日志？',
@@ -152,7 +152,7 @@ function askConfirm(action) {
       <t-card class="card" hover-shadow :bordered="true">
         <template #header>孤儿上传清扫</template>
         <p class="desc">
-          删除上传后从未随登记保存的草稿文件（行 + 磁盘文件）。仅处理指定小时数之前的记录，保护进行中的表单。
+          删除上传后从未随记录保存的草稿文件（行 + 磁盘文件）。仅处理指定小时数之前的记录，保护进行中的表单。
         </p>
         <div class="param">
           清理

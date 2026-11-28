@@ -356,15 +356,15 @@ func (h *Users) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 登记记录的外键引用创建人，直接删除会破坏数据归属
+	// 信息记录的外键引用创建人，直接删除会破坏数据归属
 	var entryCount int
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM entries WHERE created_by = ?`, id).Scan(&entryCount); err != nil {
-		Error(w, http.StatusInternalServerError, "统计登记记录失败")
+		Error(w, http.StatusInternalServerError, "统计信息记录失败")
 		return
 	}
 	if entryCount > 0 {
-		Error(w, http.StatusConflict, "该用户名下有登记记录，不能删除")
+		Error(w, http.StatusConflict, "该用户名下有信息记录，不能删除")
 		return
 	}
 	if _, err := h.handle.Exec(`DELETE FROM users WHERE id = ?`, id); err != nil {

@@ -145,7 +145,7 @@ async function deleteRow(row) {
     loadTypes()
     notifyTypesChanged()
   } catch (err) {
-    // 有登记数据时服务端 409：引导用停用代替删除
+    // 有信息数据时服务端 409：引导用停用代替删除
     MessagePlugin.warning(err.message + '；可改用「停用」隐藏该类型的菜单入口')
   }
 }
@@ -205,7 +205,7 @@ const columns = [
           <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
           <t-popconfirm
             theme="danger"
-            :content="`确定删除「${row.name}」吗？已有登记数据的类型无法删除（可停用）。`"
+            :content="`确定删除「${row.name}」吗？已有信息数据的类型无法删除（可停用）。`"
             :confirm-btn="{ content: '删除', theme: 'danger' }"
             @confirm="deleteRow(row)"
           >
@@ -235,7 +235,7 @@ const columns = [
         @submit.prevent
       >
         <t-form-item label="名称" name="name" required-mark>
-          <t-input v-model="createForm.name" placeholder="如：值班登记 / 发布登记" />
+          <t-input v-model="createForm.name" placeholder="如：设备巡检 / 信息报送" />
         </t-form-item>
         <t-form-item label="编码" name="code" required-mark>
           <t-input v-model="createForm.code" placeholder="小写字母开头，创建后不可修改" />

@@ -11,8 +11,8 @@ import (
 
 // 已知设置键与取值。
 const (
-	// KeyEntriesVisibility 登记数据可见性：
-	// all（缺省）= 登录用户可查看全部登记记录；
+	// KeyEntriesVisibility 信息数据可见性：
+	// all（缺省）= 登录用户可查看全部信息记录；
 	// own = 普通用户仅可查看/导出本人创建的记录（管理员不受限）。
 	// 编辑/删除权限不受此开关影响（始终仅本人或管理员）。
 	KeyEntriesVisibility = "entries_visibility"
@@ -47,7 +47,7 @@ func Set(handle *sql.DB, key, value string) error {
 	return nil
 }
 
-// EntriesVisibility 返回当前登记数据可见性（缺省 all；
+// EntriesVisibility 返回当前信息数据可见性（缺省 all；
 // 值非法或读取失败时同样回退 all，保证行为可预期）。
 func EntriesVisibility(handle *sql.DB) string {
 	v, err := Get(handle, KeyEntriesVisibility, VisibilityAll)

@@ -19,7 +19,7 @@ const (
 
 // Role 用户角色：superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）。
 // superadmin 独占类型/用户/系统管理；admin 负责数据运营与字段/选项维护；
-// normal 只能登记自己的数据。
+// normal 只能填报自己的数据。
 const (
 	RoleSuperAdmin = "superadmin"
 	RoleAdmin      = "admin"

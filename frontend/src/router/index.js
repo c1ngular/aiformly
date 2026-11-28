@@ -9,9 +9,9 @@ const routes = [
   { path: '/fields', name: 'fields', meta: { title: '字段管理', minRole: 'admin' }, component: () => import('../views/FieldManagement.vue') },
   { path: '/options', name: 'options', meta: { title: '选项管理', minRole: 'admin' }, component: () => import('../views/OptionManagement.vue') },
   { path: '/types', name: 'types', meta: { title: '表单管理', minRole: 'superadmin' }, component: () => import('../views/TypeManagement.vue') },
-  // 登记数据页按类型路由：/registry/:typeId（动态菜单每类型一项）；
+  // 信息数据页按类型路由：/registry/:typeId（动态菜单每类型一项）；
   // /registry 无参数时由页面内部重定向到第一个启用类型
-  { path: '/registry/:typeId(\\d+)?', name: 'registry', meta: { title: '数据登记' }, component: () => import('../views/RegistryManagement.vue') },
+  { path: '/registry/:typeId(\\d+)?', name: 'registry', meta: { title: '数据填报' }, component: () => import('../views/RegistryManagement.vue') },
   { path: '/system', name: 'system', meta: { title: '系统管理', minRole: 'superadmin' }, component: () => import('../views/SystemManagement.vue') },
 ]
 

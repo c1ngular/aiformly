@@ -1,6 +1,6 @@
 # AIFormly
 
-项目中文名「内部信息登记与管理系统」：管理员定义登记类型与字段，登记人按表单填写提交，支持统计概览、导出、审计与备份。单二进制部署，内置 HTTPS、静态资源与 SQLite，无外部依赖。
+项目中文名「内部信息管理系统」：管理员定义信息类型与字段，填报人按表单填写提交，支持统计概览、导出、审计与备份。单二进制部署，内置 HTTPS、静态资源与 SQLite，无外部依赖。
 
 ## 技术栈
 
@@ -37,7 +37,7 @@
 ├── config/                 # app.yaml（应用）、server.yaml（部署）、cert.yaml（证书）
 ├── docker/                 # Docker 测试环境（compose/镜像/证书/verify.sh）
 ├── scripts/                # build_release.sh / build_windows_clients.sh / deploy_ssh.sh
-├── docs/                   # 设计文档（部署/主题/权限/维护/版本/登记/字段/选项）
+├── docs/                   # 设计文档（部署/主题/权限/维护/版本/填报/字段/选项）
 └── installer/              # Windows 客户端构建产物（独立分发，不入发布包）
 ```
 
@@ -46,14 +46,14 @@
 | 模块 | 管理员 | 普通用户 |
 |---|---|---|
 | 数据概览 | 全队统计（汇总/趋势/分布/最近动态） | 同左（团队全局视角） |
-| 登记管理 | 全部记录，可按创建者筛选 | 仅本人创建的记录（服务端强制，不可见不可改他人记录） |
+| 数据填报 | 全部记录，可按创建者筛选 | 仅本人创建的记录（服务端强制，不可见不可改他人记录） |
 | 选项管理 / 类型 / 字段管理 | 增删改（有记录的类型删除受 409 保护） | — |
 | 用户管理 | 增删改、重置密码（手机号必填；删用户即失效其会话） | 修改自己密码/个人信息 |
-| 系统管理 | 系统状态（应用+系统两级快照 + app.yaml 只读运行配置）、系统维护（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置（在线可调：登记数据可见性） | — |
+| 系统管理 | 系统状态（应用+系统两级快照 + app.yaml 只读运行配置）、系统维护（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置（在线可调：信息数据可见性） | — |
 | 附件 | 上传/下载（按 id，登录即可下载） | 同左 |
 | 导出 | Excel 导出 + 批量删除（≤500，归属校验） | 仅本人记录 |
 
-附件生命周期：删除登记（单个/批量）或编辑移除附件后，不再被任何登记引用的上传记录与磁盘文件会被自动清理；引用扫描失败时跳过（宁留孤儿不误删在用文件）。
+附件生命周期：删除记录（单个/批量）或编辑移除附件后，不再被任何记录引用的上传记录与磁盘文件会被自动清理；引用扫描失败时跳过（宁留孤儿不误删在用文件）。
 
 安全要点：argon2id、CSRF 全覆盖（写请求需 `X-CSRF-Token`）、路径穿越拒绝、越权 403、配置文件无密钥泄漏。
 
@@ -129,7 +129,7 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 5. **Docker 构建网络**：本机构建镜像需代理（Taskfile 已内置 `host.docker.internal:10808`，apk 只认小写环境变量）；容器运行时不需要外网。
 6. **Docker 卷名前缀**：compose 会给卷加项目目录前缀，本仓库实际卷名为 `docker_aiformly-data` / `docker_aiformly-backups` / `docker_aiformly-keys`；手工检查或修数据时勿挂错裸名卷。
 7. **展示配置**：`app.yaml` 的 `app.name`（系统名称）、`app.company`（页脚版权公司名，留空只显示通用文案）与 `app.theme`（界面主题预设：`themes/` 目录下的 CSS 文件名，留空用内置默认）均为部署期配置，修改后需重启服务生效；官方 15 个预设与自定义主题指引见 [docs/theme_design.md](docs/theme_design.md)。
-8. **数据可见性**：普通用户的登记列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
+8. **数据可见性**：普通用户的信息记录列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
 9. **登录限流**：默认 5 次/分钟/IP，连续失败会触发限流（429），稍候重试。
 10. **手机号必填**：创建用户必须提供合法 11 位手机号（`^1\d{10}$`）。
 
@@ -140,6 +140,6 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 - [docs/permission_design.md](docs/permission_design.md) — 权限与角色设计（RBAC/层级校验/数据可见性运行时开关）
 - [docs/maintenance_design.md](docs/maintenance_design.md) — 系统维护与状态设计（两级边界/维护动作/深度健康检查）
 - [docs/deploy_design.md](docs/deploy_design.md) — 部署体系设计（支持矩阵、Bundle 结构、SSH 流程、已知问题）
-- [docs/entry_design.md](docs/entry_design.md) — 登记模块设计
+- [docs/entry_design.md](docs/entry_design.md) — 填报模块设计
 - [docs/field_design.md](docs/field_design.md) — 字段类型系统设计
 - [docs/option_design.md](docs/option_design.md) — 选项集设计

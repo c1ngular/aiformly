@@ -28,7 +28,7 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 - **tree**：邻接表层级（`parent_id` 指向同集合选项）；**创建后不可变**（只能挂到已存在节点，天然无环，免去环检测）；层级上限 3。
 - `kind` 创建后不可变。
 - **`leaf_only`（迁移 0006，默认 1，仅对 tree 生效）**：树形的选取语义开关，由管理员按集合决定。
-  - `1`（默认）：登记只能选末级叶子。推荐理由：统计分组粒度一致（电商类目模式）。
+  - `1`（默认）：填报时只能选末级叶子。推荐理由：统计分组粒度一致（电商类目模式）。
   - `0`：任意层级可选，父节点本身是合法值（ICD"未特指"模式）。
   - 切换语义：放宽随时生效；收紧（1←0）不阻断，存量父节点值按"事实不可变"原则宽容展示，仅约束新提交。
 
@@ -36,7 +36,7 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 |---|---|---|
 | value 唯一/禁逗号/不可变 | ✓ | ✓（全集合内唯一） |
 | 排序 | 全列表 | 同级内 sort_order |
-| 删除阻断 | 登记数据引用 | 登记数据引用 + 有子节点 |
+| 删除阻断 | 信息数据引用 | 信息数据引用 + 有子节点 |
 | 停用 | 自身不可选 | UI 隐藏子树；校验按节点自身 enabled |
 | 选取层级 | — | `leaf_only=1` 仅叶子可选（父节点只展开不选中；多选树勾父节点=级联勾选全部叶子，存值仍为叶子）；`leaf_only=0` 任意层级（cascader/tree-select `checkStrictly`，多选逐节点独立勾选、不级联勾子树） |
 
@@ -47,14 +47,14 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 | 端点 | 说明 |
 |---|---|
 | `GET /api/option-sets` | 列表 + option_count + in_use + leaf_only（被字段引用，删除预判） |
-| `GET /api/option-sets/{id}` | 单个集合元信息（登录可读，非 admin；登记页渲染树形控件需要 kind/leaf_only） |
+| `GET /api/option-sets/{id}` | 单个集合元信息（登录可读，非 admin；填报页渲染树形控件需要 kind/leaf_only） |
 | `POST /api/option-sets` | `{code,name,description,kind=list\|tree,leaf_only?}`，code 唯一（正则 `^[a-z][a-z0-9_]*$` 前端校验） |
 | `PUT /api/option-sets/{id}` | name/description/leaf_only；code/kind 不可变 |
 | `DELETE /api/option-sets/{id}` | 被字段引用 → 409 |
 | `GET /api/option-sets/{id}/options` | 含停用项，按 sort_order |
 | `POST /api/option-sets/{id}/options` | 批量 `{items:[{label,value,parent_id?}]}`，追加到末尾 |
 | `PUT /api/options/{id}` | 仅 label/sort_order/enabled；value/parent 不可变 |
-| `DELETE /api/options/{id}` | 有子节点或被登记数据引用 → 409（建议改停用） |
+| `DELETE /api/options/{id}` | 有子节点或被信息数据引用 → 409（建议改停用） |
 | `PUT /api/option-sets/{id}/options/sort` | `{ids:[...]}` 事务内按下标重排 |
 
 ## 5. 校验规则
@@ -62,7 +62,7 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 - label/value 非空、≤ 100 字符；value 禁止半角/全角逗号
 - value 同集合唯一（409：`选项值 x 在该选项集中已存在`）
 - tree 新增：parent 存在且属于该集合；`parent 深度 + 1 ≤ 3`
-- 提交校验只认 `enabled = 1` 的选项；**编辑登记时与存量值相同的值原样放行**
+- 提交校验只认 `enabled = 1` 的选项；**编辑记录时与存量值相同的值原样放行**
   （grandfathered，停用选项不追溯历史事实），变更的值必须 ∈ 启用选项
 - value 编辑锁死（UpdateOption 只接收 label/sort_order/enabled）
 

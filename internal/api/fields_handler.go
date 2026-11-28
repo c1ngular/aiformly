@@ -44,7 +44,7 @@ type Field struct {
 func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	if !h.typeExists(w, typeID) {
@@ -77,7 +77,7 @@ func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	if !h.typeExists(w, typeID) {
@@ -145,7 +145,7 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		typeID, body.Key, body.Name, body.FieldType, boolToInt(body.Required),
 		optionSetID, configJSON, sortOrder, boolToInt(enabled))
 	if isUniqueViolation(err) {
-		Error(w, http.StatusConflict, "该登记类型下字段 key 已存在")
+		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
 		return
 	}
 	if err != nil {
@@ -231,7 +231,7 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if valueCount > 0 {
-			Error(w, http.StatusConflict, "该字段已有登记数据，不能变更类型；请先清空该字段的存量值")
+			Error(w, http.StatusConflict, "该字段已有信息数据，不能变更类型；请先清空该字段的存量值")
 			return
 		}
 	}
@@ -256,7 +256,7 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if valueCount > 0 {
-			Error(w, http.StatusConflict, "该字段已有登记数据，不能换绑选项集；请先清空该字段的存量值")
+			Error(w, http.StatusConflict, "该字段已有信息数据，不能换绑选项集；请先清空该字段的存量值")
 			return
 		}
 	}
@@ -269,7 +269,7 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		body.Key, body.Name, body.FieldType, boolToInt(body.Required),
 		optionSetID, configJSON, body.SortOrder, boolToInt(body.Enabled), id)
 	if isUniqueViolation(err) {
-		Error(w, http.StatusConflict, "该登记类型下字段 key 已存在")
+		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
 		return
 	}
 	if err != nil {
@@ -296,7 +296,7 @@ func (h *Fields) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "无效的字段 ID")
 		return
 	}
-	// 有存量登记值的字段不可删除（外键级联会静默清掉历史数据）；建议改用停用
+	// 有存量填报值的字段不可删除（外键级联会静默清掉历史数据）；建议改用停用
 	var valueCount int
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM entry_values WHERE field_id = ?`, id).Scan(&valueCount); err != nil {
@@ -304,7 +304,7 @@ func (h *Fields) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if valueCount > 0 {
-		Error(w, http.StatusConflict, "该字段已有登记数据，不能删除；建议改用停用")
+		Error(w, http.StatusConflict, "该字段已有信息数据，不能删除；建议改用停用")
 		return
 	}
 	res, err := h.handle.Exec(`DELETE FROM fields WHERE id = ?`, id)
@@ -329,7 +329,7 @@ func (h *Fields) Delete(w http.ResponseWriter, r *http.Request) {
 func (h *Fields) Sort(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
-		Error(w, http.StatusBadRequest, "无效的登记类型 ID")
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
 		return
 	}
 	if !h.typeExists(w, typeID) {
@@ -357,7 +357,7 @@ func (h *Fields) Sort(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			Error(w, http.StatusBadRequest, "字段不属于该登记类型或不存在")
+			Error(w, http.StatusBadRequest, "字段不属于该信息类型或不存在")
 			return
 		}
 	}
@@ -398,7 +398,7 @@ func (h *Fields) typeExists(w http.ResponseWriter, id int64) bool {
 	var n int
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM registry_types WHERE id = ?`, id).Scan(&n); err != nil || n == 0 {
-		Error(w, http.StatusNotFound, "登记类型不存在")
+		Error(w, http.StatusNotFound, "信息类型不存在")
 		return false
 	}
 	return true
