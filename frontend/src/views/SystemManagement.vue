@@ -8,6 +8,7 @@ import SessionsTab from './system/SessionsTab.vue'
 import BackupsTab from './system/BackupsTab.vue'
 import ConfigTab from './system/ConfigTab.vue'
 import VisibilityTab from './system/VisibilityTab.vue'
+import LicenseTab from './system/LicenseTab.vue'
 
 const activeTab = ref('audit')
 </script>
@@ -35,6 +36,10 @@ const activeTab = ref('audit')
       <t-tab-panel value="config" label="运行配置">
         <!-- 运行时设置：在线可调、即时生效（区别于系统状态页签中的只读 app.yaml 快照） -->
         <VisibilityTab />
+      </t-tab-panel>
+      <t-tab-panel value="license" label="授权管理">
+        <!-- 授权状态与续期上传：到期/只读横幅的解除入口（docs/license_design.md §5） -->
+        <LicenseTab />
       </t-tab-panel>
       <t-tab-panel value="maintenance" label="系统维护">
         <MaintenanceTab />

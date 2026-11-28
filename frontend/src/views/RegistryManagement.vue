@@ -6,7 +6,7 @@
           <t-button
             variant="outline"
             theme="danger"
-            :disabled="!selectedRowKeys.length"
+            :disabled="licenseReadonly || !selectedRowKeys.length"
             @click="batchDeleteVisible = true"
           >
             <template #icon><t-icon name="delete" /></template>
@@ -16,10 +16,15 @@
             <template #icon><t-icon name="download" /></template>
             导出 Excel
           </t-button>
-          <t-button theme="primary" :disabled="!activeTypeId" @click="openCreate">
-            <template #icon><t-icon name="add" /></template>
-            新增填报
-          </t-button>
+          <t-tooltip
+            :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
+            :disabled="!licenseReadonly"
+          >
+            <t-button theme="primary" :disabled="licenseReadonly || !activeTypeId" @click="openCreate">
+              <template #icon><t-icon name="add" /></template>
+              新增填报
+            </t-button>
+          </t-tooltip>
         </t-space>
       </template>
 
@@ -94,8 +99,19 @@
       >
         <template #op="{ row }">
           <t-space size="small">
-            <t-link theme="primary" hover="color" @click="openEdit(row)">编辑</t-link>
+            <t-tooltip
+              :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
+              :disabled="!licenseReadonly"
+            >
+              <t-link
+                theme="primary"
+                hover="color"
+                :disabled="licenseReadonly"
+                @click="openEdit(row)"
+              >编辑</t-link>
+            </t-tooltip>
             <t-popconfirm
+              v-if="!licenseReadonly"
               theme="danger"
               :content="`确定删除「${row.id}」吗？`"
               :confirm-btn="{ content: '删除', theme: 'danger' }"
@@ -103,6 +119,9 @@
             >
               <t-link theme="danger" hover="color">删除</t-link>
             </t-popconfirm>
+            <t-tooltip v-else content="授权已过期，系统为只读模式">
+              <t-link theme="danger" hover="color" disabled>删除</t-link>
+            </t-tooltip>
           </t-space>
         </template>
         <template #empty>
@@ -361,8 +380,8 @@
       <template #footer>
         <t-space>
           <t-button variant="outline" @click="drawerVisible = false">取消</t-button>
-          <!-- 新建用「创建」，编辑用「保存」 -->
-          <t-button theme="primary" :loading="saving" @click="save">
+          <!-- 新建用「创建」，编辑用「保存」；只读态禁用（API 层同样拦截） -->
+          <t-button theme="primary" :loading="saving" :disabled="licenseReadonly" @click="save">
             {{ editingId ? '保存' : '创建' }}
           </t-button>
         </t-space>
@@ -378,6 +397,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api, { getCookie, getFirstDayOfWeek } from '../api/client'
+import { licenseReadonly } from '../api/license'
 import { themeMode } from '../theme'
 
 const route = useRoute()

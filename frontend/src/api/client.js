@@ -118,7 +118,8 @@ async function request(method, path, body) {
     if (res.status === 401) {
       handleUnauthorized()
     }
-    throw new Error(data.error || '请求失败')
+    // message 优先：只读守卫等中间件返回 {error: 机器码, message: 人类文案} 双字段
+    throw new Error(data.message || data.error || '请求失败')
   }
   return data
 }
@@ -142,7 +143,7 @@ export const api = {
       if (res.status === 401) {
         handleUnauthorized()
       }
-      throw new Error(data.error || '上传失败')
+      throw new Error(data.message || data.error || '上传失败')
     }
     return data
   },

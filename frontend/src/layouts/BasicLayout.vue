@@ -27,6 +27,7 @@ import api, {
   setPasswordMinLength,
   setFirstDayOfWeek,
 } from '../api/client'
+import { licenseInfo, licenseState, loadLicense } from '../api/license'
 import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
@@ -84,6 +85,7 @@ function onToggleTheme(value) {
 // 启动时从服务端刷新用户信息（兼容旧版本 localStorage 缓存缺少 role 字段的情况）
 onMounted(async () => {
   loadRegistryTypes()
+  loadLicense()
   try {
     const cfg = await api.get('/api/app-config')
     setAppName(cfg.name)
@@ -149,6 +151,35 @@ function onDropdownClick(data) {
       .then(() => router.push('/login'))
       .catch((err) => MessagePlugin.error(err.message))
   }
+}
+
+// ========== 授权横幅（docs/license_design.md §5） ==========
+// 琥珀色到期提醒仅管理员可见（普通用户无能为力，不制造噪音）；
+// 过期只读红横幅向全体用户广播——他们需要知道为什么填报按钮不可用。
+const licState = licenseState
+const licInfo = licenseInfo
+const licAdminWarn = computed(() => {
+  if (!isAdmin.value) return null
+  if (licState.value === 'grace') {
+    // 剩余宽限期天数按 grace_until 计算（days_left 相对到期日已为负）
+    const graceMs = new Date(licInfo.value.grace_until || 0).getTime() - Date.now()
+    const days = Math.max(Math.ceil(graceMs / 86400000), 0)
+    return `系统授权已过期，宽限期至 ${fmtDate(licInfo.value.grace_until)}（剩余 ${days} 天），期满后系统将进入只读模式。请尽快在"系统管理 → 授权管理"中续期`
+  }
+  if (licState.value === 'valid' && licInfo.value.days_left <= licInfo.value.warn_days) {
+    return `系统授权将于 ${fmtDate(licInfo.value.expires)} 到期（剩余 ${licInfo.value.days_left} 天），请尽快在"系统管理 → 授权管理"中续期`
+  }
+  return null
+})
+const licReadonlyMsg = computed(() =>
+  licState.value === 'expired'
+    ? '系统授权已过期，当前为只读模式：可查看与导出数据，暂不能填报。请联系系统管理员续期授权'
+    : null,
+)
+function fmtDate(v) {
+  if (!v) return '—'
+  const d = new Date(v)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('zh-CN')
 }
 
 // ========== 个人信息弹窗 ==========
@@ -396,6 +427,18 @@ async function changePassword() {
       </t-aside>
       <t-layout class="main-column">
         <t-content class="page-content">
+          <t-alert
+            v-if="licReadonlyMsg"
+            theme="error"
+            class="license-banner"
+            :message="licReadonlyMsg"
+          />
+          <t-alert
+            v-else-if="licAdminWarn"
+            theme="warning"
+            class="license-banner"
+            :message="licAdminWarn"
+          />
           <router-view />
         </t-content>
         <t-footer class="page-footer">
@@ -488,6 +531,11 @@ async function changePassword() {
    min-width:auto 会被子内容（宽表格）撑开，必须置 0 才能让表格在内部滚动 */
 .main-column {
   min-width: 0;
+}
+
+/* 授权横幅与页面内容之间的间距 */
+.license-banner {
+  margin-bottom: var(--td-comp-margin-xxl);
 }
 
 .page-footer {
