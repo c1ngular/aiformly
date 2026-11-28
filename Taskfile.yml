@@ -70,6 +70,20 @@ tasks:
       - task: cert:https:sign
       - task: cert:https:verify
 
+  # ---------- 授权（licensegen 薄封装，操作 ops/ 站点台账，见 docs/license_design.md §7） ----------
+  license:issue:
+    desc: 给指定站点签发授权（读 ops/sites/<site>/license.yaml，写入该站点 keys/）
+    cmd: go run ./cmd/licensegen issue --site ops/sites/{{.SITE}}
+  license:info:
+    desc: 查看 license 文件 claims 与到期时间
+    cmd: go run ./cmd/licensegen info --file {{.FILE}}
+  license:verify:
+    desc: 校验 license 文件签名有效性
+    cmd: go run ./cmd/licensegen verify --file {{.FILE}}
+  license:due:
+    desc: 只读：各站点授权/证书到期台账（扫描 ops/sites/*/site.yaml）
+    cmd: sh scripts/ops_due.sh
+
   # ---------- 构建 ----------
   build:release:
     desc: 构建版本化 Release Bundle（含证书门禁）

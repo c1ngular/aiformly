@@ -1,6 +1,6 @@
 # AIFormly 授权（Licensing）设计
 
-> 状态：设计定稿（2026-11-29），未实施。实现按文末路线图分四步提交，每步独立可复审。
+> 状态：设计定稿（2026-11-29），已实施（见文末路线图）。
 
 ## 1. 目标与原则
 
@@ -196,9 +196,12 @@ ops/vendor-key/
 - **ops/ 在同一仓库**：依赖仓库持续私有（用户已确认）。这是便利性与访问控制粒度的已知取舍。
 - **豁免清单是安全面**：新增写端点时若恰需豁免（如未来加自助改密），必须显式进清单并写明理由，禁止通配豁免。
 
-## 11. 实施路线图
+## 11. 实施路线图（已完成，2026-11-29）
 
-1. ⏳ **internal/license 包**：claims/验签/Manager 状态机 + `license.file` 配置项 + 单测（无任何接线，行为零变化）。
-2. ⏳ **服务端接线**：启动加载 + 每日复查 loop + 只读中间件（豁免清单）+ `GET/POST /api/license`；`cmd/dev` 清空配置。
-3. ⏳ **前端**：设置页授权卡片 + grace/readonly 横幅 + 灰按钮原因文案。
-4. ⏳ **供应商侧**：`cmd/licensegen` + `Taskfile.yml` license 任务组（issue/info/verify/due）+ `ops/` 脚手架 + `.gitignore` 条目 + 本文档状态更新为已完成。
+1. ✅ **internal/license 包**：claims/验签/Manager 状态机 + `license.file` 配置项 + 单测（无任何接线，行为零变化）。
+2. ✅ **服务端接线**：启动加载 + 每日复查 loop + 只读中间件（豁免清单）+ `GET/POST /api/license`；`cmd/dev` 清空配置。
+3. ✅ **前端**：设置页授权卡片 + grace/readonly 横幅 + 灰按钮原因文案。
+4. ✅ **供应商侧**：`cmd/licensegen` + `Taskfile.yml` license 任务组（issue/info/verify/due）+ `ops/` 脚手架 + `.gitignore` 条目 + 本文档状态更新为已完成。
+
+vendor keypair 已生成：私钥 `ops/vendor-key/license.ed25519.key`（gitignored，0600，**需加密备份**），
+公钥 `internal/license/pubkey.pem`（入库，编译内嵌）。
