@@ -35,6 +35,7 @@ func Run(cfg *config.Config) error {
 	if err := db.Migrate(handle, migrations.FS); err != nil {
 		return fmt.Errorf("执行数据库迁移: %w", err)
 	}
+	db.PostMigrate(handle)
 
 	created, initialPassword, err := bootstrap.Run(handle, cfg)
 	if err != nil {

@@ -225,11 +225,16 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entryID, _ := res.LastInsertId()
+	fieldNames := fieldNamesOf(enabled)
 	for fieldID, value := range clean {
 		if _, err := tx.Exec(
 			`INSERT INTO entry_values (entry_id, field_id, value) VALUES (?, ?, ?)`,
 			entryID, fieldID, value); err != nil {
-			Error(w, http.StatusInternalServerError, "写入字段值失败")
+			if msg, conflict := entryValueErrMsg(err, fieldNames[fieldID]); conflict {
+				Error(w, http.StatusConflict, msg)
+			} else {
+				Error(w, http.StatusInternalServerError, msg)
+			}
 			return
 		}
 	}
@@ -325,11 +330,16 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "更新字段值失败")
 		return
 	}
+	fieldNames := fieldNamesOf(enabled)
 	for fieldID, value := range clean {
 		if _, err := tx.Exec(
 			`INSERT INTO entry_values (entry_id, field_id, value) VALUES (?, ?, ?)`,
 			e.ID, fieldID, value); err != nil {
-			Error(w, http.StatusInternalServerError, "写入字段值失败")
+			if msg, conflict := entryValueErrMsg(err, fieldNames[fieldID]); conflict {
+				Error(w, http.StatusConflict, msg)
+			} else {
+				Error(w, http.StatusInternalServerError, msg)
+			}
 			return
 		}
 	}
@@ -455,7 +465,7 @@ func (h *Entries) entryOr403(w http.ResponseWriter, r *http.Request) (*entryWith
 // loadEnabledFields 加载信息类型启用的字段（按排序）。
 func (h *Entries) loadEnabledFields(typeID int64) ([]Field, error) {
 	rows, err := h.handle.Query(`
-		SELECT id, registry_type_id, key, name, field_type, required,
+		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
 		       option_set_id, config, sort_order, enabled, created_at, updated_at
 		FROM fields WHERE registry_type_id = ? AND enabled = 1
 		ORDER BY sort_order, id`, typeID)
@@ -503,6 +513,24 @@ func valueUnchanged(fieldType, oldV, newV string) bool {
 // validateValues 校验提交的字段值：
 // 未知 field_id 拒绝；required 空值拒绝；非必填空值跳过（不写行）；
 // 与存量值相同的字段原样放行（grandfathered：定义层演进不追溯历史事实）；
+// fieldNamesOf 字段 id → 名称映射，供唯一冲突报错定位到具体字段。
+func fieldNamesOf(enabled []Field) map[int64]string {
+	m := make(map[int64]string, len(enabled))
+	for _, f := range enabled {
+		m[f.ID] = f.Name
+	}
+	return m
+}
+
+// entryValueErrMsg 值写入报错翻译：唯一约束冲突返回 (带字段名提示, true)；
+// 其余错误返回 (原始文案, false)。自更新无误报：entry Update 同事务先删后插。
+func entryValueErrMsg(err error, fieldName string) (string, bool) {
+	if isUniqueViolation(err) {
+		return fmt.Sprintf("字段 %s: 该值已存在（唯一约束），请修改后重试", fieldName), true
+	}
+	return "写入字段值失败", false
+}
+
 // 变更的值逐字段 ValidateValueFull；richtext 净化。返回 fieldID → 入库值。
 func (h *Entries) validateValues(enabled []Field, values map[string]string, old map[int64]string) (map[int64]string, error) {
 	byID := make(map[int64]Field, len(enabled))

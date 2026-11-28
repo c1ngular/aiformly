@@ -33,6 +33,7 @@ type FieldTypeDef struct {
 	Name           string        `json:"name"`    // 显示名（单行文本）
 	Storage        string        `json:"storage"` // text / number / date / html / file / user
 	NeedsOptionSet bool          `json:"needs_option_set"`
+	SupportsUnique bool          `json:"supports_unique"` // 单值类型才支持唯一开关（user 另需 multiple=0）
 	ConfigSchema   []ConfigParam `json:"config_schema"`
 	validate       func(value string, cfg map[string]any) error
 }
@@ -81,6 +82,7 @@ func buildCatalog() []*FieldTypeDef {
 	return []*FieldTypeDef{
 		{
 			Code: "text", Name: "单行文本", Storage: "text",
+			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(10000), Default: float64(200)},
 				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
@@ -89,6 +91,7 @@ func buildCatalog() []*FieldTypeDef {
 		},
 		{
 			Code: "textarea", Name: "多行文本", Storage: "text",
+			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(65535), Default: float64(2000)},
 				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
@@ -97,6 +100,7 @@ func buildCatalog() []*FieldTypeDef {
 		},
 		{
 			Code: "number", Name: "数字", Storage: "number",
+			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
 				{Key: "min", Type: "number", Label: "最小值"},
 				{Key: "max", Type: "number", Label: "最大值"},
@@ -106,14 +110,17 @@ func buildCatalog() []*FieldTypeDef {
 		},
 		{
 			Code: "date", Name: "日期", Storage: "date",
-			validate: validateDate,
+			SupportsUnique: true,
+			validate:       validateDate,
 		},
 		{
 			Code: "datetime", Name: "日期时间", Storage: "date",
-			validate: validateDatetime,
+			SupportsUnique: true,
+			validate:       validateDatetime,
 		},
 		{
 			Code: "select", Name: "单选", Storage: "text", NeedsOptionSet: true,
+			SupportsUnique: true,
 		},
 		{
 			Code: "multiselect", Name: "多选", Storage: "text", NeedsOptionSet: true,
@@ -121,6 +128,7 @@ func buildCatalog() []*FieldTypeDef {
 		},
 		{
 			Code: "user", Name: "人员", Storage: "user",
+			SupportsUnique: true, // 仅 multiple=0 时可唯一（UniqueSupported 运行时判定）
 			ConfigSchema: []ConfigParam{
 				{Key: "multiple", Type: "number", Control: "switch", Label: "允许多选", Min: fl(0), Max: fl(1), Default: float64(0)},
 			},
@@ -137,14 +145,17 @@ func buildCatalog() []*FieldTypeDef {
 		},
 		{
 			Code: "url", Name: "链接", Storage: "text",
-			validate: validateURL,
+			SupportsUnique: true,
+			validate:       validateURL,
 		},
 		{
 			Code: "email", Name: "邮箱", Storage: "text",
-			validate: validateEmail,
+			SupportsUnique: true,
+			validate:       validateEmail,
 		},
 		{
 			Code: "richtext", Name: "富文本", Storage: "html",
+			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(200000), Default: float64(20000)},
 			},

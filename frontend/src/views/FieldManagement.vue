@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { SearchIcon, ArrowUpIcon, ArrowDownIcon } from 'tdesign-icons-vue-next'
@@ -82,6 +82,7 @@ const columns = [
   { colKey: 'name', title: '字段名称', minWidth: 140 },
   { colKey: 'field_type', title: '类型', width: 110 },
   { colKey: 'required', title: '必填', width: 80 },
+  { colKey: 'unique', title: '唯一', width: 80 },
   { colKey: 'option_set_id', title: '关联选项集', width: 140 },
   { colKey: 'enabled', title: '启用', width: 90 },
   { colKey: 'op', title: '操作', width: 130 },
@@ -138,6 +139,7 @@ async function onEnabledChange(row, val) {
       name: row.name,
       field_type: row.field_type,
       required: row.required,
+      unique: row.unique,
       option_set_id: row.option_set_id,
       config: row.config,
       sort_order: row.sort_order,
@@ -191,6 +193,7 @@ const form = reactive({
   key: '',
   field_type: 'text',
   required: false,
+  unique: false,
   option_set_id: null,
   config: {},
   enabled: true,
@@ -227,6 +230,28 @@ const fieldTypeOptions = computed(() =>
 // 仅需要选项集的类型显示关联选项集
 const showOptionSet = computed(() => needsOptionSet(form.field_type))
 
+// 唯一开关：类型支持（supports_unique）才显示；user 类型还需单选（multiple=0）
+const showUnique = computed(() => uniqueSupported(form.field_type))
+
+function uniqueSupported(code) {
+  const def = typeDef(code)
+  if (!def?.supports_unique) return false
+  if (code === 'user') {
+    return Number(form.config.multiple || 0) === 0
+  }
+  return true
+}
+
+// user 类型切到允许多选时，自动关闭唯一开关（与服务端白名单一致）
+watch(
+  () => form.config.multiple,
+  (v) => {
+    if (form.field_type === 'user' && Number(v) === 1) {
+      form.unique = false
+    }
+  },
+)
+
 // 当前类型的配置项 schema
 const activeConfigSchema = computed(() => typeDef(form.field_type)?.config_schema || [])
 
@@ -251,6 +276,7 @@ function openCreate() {
     key: '',
     field_type: 'text',
     required: false,
+    unique: false,
     option_set_id: null,
     enabled: true,
   })
@@ -267,6 +293,7 @@ function openEdit(row) {
     key: row.key,
     field_type: row.field_type,
     required: row.required,
+    unique: !!row.unique,
     option_set_id: row.option_set_id,
     enabled: row.enabled,
   })
@@ -279,12 +306,15 @@ function openEdit(row) {
   drawerVisible.value = true
 }
 
-// 类型切换后清空关联选项集并重置配置为默认值
+// 类型切换后清空关联选项集、重置配置为默认值；不支持唯一的类型关闭唯一开关
 function onFieldTypeChange(val) {
   if (!needsOptionSet(val)) {
     form.option_set_id = null
   }
   resetConfig(val)
+  if (!uniqueSupported(val)) {
+    form.unique = false
+  }
 }
 
 async function onSave() {
@@ -295,6 +325,7 @@ async function onSave() {
     key: form.key,
     field_type: form.field_type,
     required: form.required,
+    unique: showUnique.value ? form.unique : false,
     option_set_id: showOptionSet.value ? form.option_set_id : null,
     config: form.config,
     enabled: form.enabled,
@@ -382,6 +413,11 @@ onMounted(async () => {
             {{ row.required ? '是' : '否' }}
           </t-tag>
         </template>
+        <template #unique="{ row }">
+          <t-tag :theme="row.unique ? 'success' : 'default'" variant="light">
+            {{ row.unique ? '是' : '否' }}
+          </t-tag>
+        </template>
         <template #option_set_id="{ row }">
           {{ optionSetName(row.option_set_id) }}
         </template>
@@ -452,6 +488,9 @@ onMounted(async () => {
         </t-form-item>
         <t-form-item label="必填" name="required">
           <t-switch v-model="form.required" />
+        </t-form-item>
+        <t-form-item v-if="showUnique" label="唯一" name="unique">
+          <t-switch v-model="form.unique" />
         </t-form-item>
         <t-form-item
           v-if="showOptionSet"

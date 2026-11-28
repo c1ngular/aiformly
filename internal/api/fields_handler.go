@@ -32,6 +32,7 @@ type Field struct {
 	Name           string          `json:"name"`
 	FieldType      string          `json:"field_type"`
 	Required       bool            `json:"required"`
+	Unique         bool            `json:"unique"`
 	OptionSetID    *int64          `json:"option_set_id"`
 	Config         json.RawMessage `json:"config"`
 	SortOrder      int             `json:"sort_order"`
@@ -51,7 +52,7 @@ func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := h.handle.Query(`
-		SELECT id, registry_type_id, key, name, field_type, required,
+		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
 		       option_set_id, config, sort_order, enabled, created_at, updated_at
 		FROM fields WHERE registry_type_id = ?
 		ORDER BY sort_order, id`, typeID)
@@ -88,6 +89,7 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		Name        string          `json:"name"`
 		FieldType   string          `json:"field_type"`
 		Required    bool            `json:"required"`
+		Unique      bool            `json:"unique"`
 		OptionSetID *int64          `json:"option_set_id"`
 		Config      json.RawMessage `json:"config"`
 		Enabled     *bool           `json:"enabled"`
@@ -114,10 +116,19 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 唯一开关白名单（服务端强制；前端仅按 supports_unique 隐藏开关）
+	if body.Unique && !fields.UniqueSupportedJSON(def, configJSON) {
+		Error(w, http.StatusBadRequest, "该字段类型不支持唯一约束")
+		return
+	}
 
 	// 单选/多选必须挂选项集；其他类型清空选项集引用
 	optionSetID := body.OptionSetID
 	if def.NeedsOptionSet {
+		if optionSetID == nil {
+			Error(w, http.StatusBadRequest, "单选/多选字段必须关联选项集")
+			return
+		}
 		if !h.optionSetExists(w, *optionSetID) {
 			return
 		}
@@ -138,11 +149,18 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.handle.Exec(`
-		INSERT INTO fields (registry_type_id, key, name, field_type, required,
+	// 新字段无存量值，无重复风险；INSERT 与唯一索引同事务保证一致
+	tx, err := h.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "开启事务失败")
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`
+		INSERT INTO fields (registry_type_id, key, name, field_type, required, unique_flag,
 		                    option_set_id, config, sort_order, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		typeID, body.Key, body.Name, body.FieldType, boolToInt(body.Required),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		typeID, body.Key, body.Name, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
 		optionSetID, configJSON, sortOrder, boolToInt(enabled))
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
@@ -153,8 +171,18 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
+	if body.Unique {
+		if _, err := tx.Exec(fields.CreateUniqueIndexSQL(id, body.FieldType)); err != nil {
+			Error(w, http.StatusInternalServerError, "创建唯一索引失败")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		Error(w, http.StatusInternalServerError, "提交字段创建失败")
+		return
+	}
 	row := h.handle.QueryRow(`
-		SELECT id, registry_type_id, key, name, field_type, required,
+		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
 		       option_set_id, config, sort_order, enabled, created_at, updated_at
 		FROM fields WHERE id = ?`, id)
 	field, err := scanField(row)
@@ -183,6 +211,7 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		Name        string          `json:"name"`
 		FieldType   string          `json:"field_type"`
 		Required    bool            `json:"required"`
+		Unique      bool            `json:"unique"`
 		OptionSetID *int64          `json:"option_set_id"`
 		Config      json.RawMessage `json:"config"`
 		SortOrder   int             `json:"sort_order"`
@@ -210,13 +239,19 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 唯一开关白名单（服务端强制；前端仅按 supports_unique 隐藏开关）
+	if body.Unique && !fields.UniqueSupportedJSON(def, configJSON) {
+		Error(w, http.StatusBadRequest, "该字段类型不支持唯一约束")
+		return
+	}
 
-	// 先读存量：不存在即 404；改类型/换绑选项集需检查存量值（避免旧值违反新定义格式）
+	// 先读存量：不存在即 404；改类型/换绑选项集/唯一开关需检查存量
 	var oldType string
 	var oldOptionSetID sql.NullInt64
+	var oldUniqueFlag int
 	if err := h.handle.QueryRow(
-		`SELECT field_type, option_set_id FROM fields WHERE id = ?`, id).
-		Scan(&oldType, &oldOptionSetID); err == sql.ErrNoRows {
+		`SELECT field_type, option_set_id, unique_flag FROM fields WHERE id = ?`, id).
+		Scan(&oldType, &oldOptionSetID, &oldUniqueFlag); err == sql.ErrNoRows {
 		Error(w, http.StatusNotFound, "字段不存在")
 		return
 	} else if err != nil {
@@ -239,6 +274,10 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	// 单选/多选必须挂选项集；其他类型清空选项集引用
 	optionSetID := body.OptionSetID
 	if def.NeedsOptionSet {
+		if optionSetID == nil {
+			Error(w, http.StatusBadRequest, "单选/多选字段必须关联选项集")
+			return
+		}
 		if !h.optionSetExists(w, *optionSetID) {
 			return
 		}
@@ -261,12 +300,34 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res, err := h.handle.Exec(`
-		UPDATE fields SET key = ?, name = ?, field_type = ?, required = ?,
+	// 开启唯一前查重：存量已有重复值则拒绝并给出样例（不自动清洗客户数据）
+	if body.Unique && oldUniqueFlag == 0 {
+		dups, err := fields.DuplicateValues(h.handle, id, 5)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "检查重复值失败")
+			return
+		}
+		if len(dups) > 0 {
+			Error(w, http.StatusConflict,
+				"该字段存在重复值，无法开启唯一约束；请先清理重复值，如："+strings.Join(dups, "、"))
+			return
+		}
+	}
+
+	// UPDATE 与唯一索引建/删同事务（SQLite DDL 事务性），保证开关与索引一致；
+	// 类型变更时索引 collation 可能变化（如 text→email），重建
+	tx, err := h.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "开启事务失败")
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`
+		UPDATE fields SET key = ?, name = ?, field_type = ?, required = ?, unique_flag = ?,
 		                  option_set_id = ?, config = ?, sort_order = ?, enabled = ?,
 		                  updated_at = datetime('now')
 		WHERE id = ?`,
-		body.Key, body.Name, body.FieldType, boolToInt(body.Required),
+		body.Key, body.Name, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
 		optionSetID, configJSON, body.SortOrder, boolToInt(body.Enabled), id)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
@@ -278,6 +339,22 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		Error(w, http.StatusNotFound, "字段不存在")
+		return
+	}
+	if oldUniqueFlag == 1 && (!body.Unique || oldType != body.FieldType) {
+		if _, err := tx.Exec(fields.DropUniqueIndexSQL(id)); err != nil {
+			Error(w, http.StatusInternalServerError, "删除唯一索引失败")
+			return
+		}
+	}
+	if body.Unique && (oldUniqueFlag == 0 || oldType != body.FieldType) {
+		if _, err := tx.Exec(fields.CreateUniqueIndexSQL(id, body.FieldType)); err != nil {
+			Error(w, http.StatusInternalServerError, "创建唯一索引失败")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		Error(w, http.StatusInternalServerError, "提交字段更新失败")
 		return
 	}
 
@@ -307,13 +384,28 @@ func (h *Fields) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusConflict, "该字段已有信息数据，不能删除；建议改用停用")
 		return
 	}
-	res, err := h.handle.Exec(`DELETE FROM fields WHERE id = ?`, id)
+	// DELETE 与唯一索引清理同事务，不留孤儿索引
+	tx, err := h.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "开启事务失败")
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM fields WHERE id = ?`, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "删除字段失败")
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		Error(w, http.StatusNotFound, "字段不存在")
+		return
+	}
+	if _, err := tx.Exec(fields.DropUniqueIndexSQL(id)); err != nil {
+		Error(w, http.StatusInternalServerError, "删除唯一索引失败")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		Error(w, http.StatusInternalServerError, "提交字段删除失败")
 		return
 	}
 
@@ -376,15 +468,16 @@ type rowScanner interface {
 
 func scanField(rs rowScanner) (Field, error) {
 	var f Field
-	var required, enabled int
+	var required, enabled, uniqueFlag int
 	var optionSetID sql.NullInt64
 	var config string
 	err := rs.Scan(&f.ID, &f.RegistryTypeID, &f.Key, &f.Name, &f.FieldType,
-		&required, &optionSetID, &config, &f.SortOrder, &enabled, &f.CreatedAt, &f.UpdatedAt)
+		&required, &uniqueFlag, &optionSetID, &config, &f.SortOrder, &enabled, &f.CreatedAt, &f.UpdatedAt)
 	if err != nil {
 		return f, err
 	}
 	f.Required = required == 1
+	f.Unique = uniqueFlag == 1
 	f.Enabled = enabled == 1
 	f.Config = json.RawMessage(config)
 	if optionSetID.Valid {

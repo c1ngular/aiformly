@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/fields"
 )
 
 // Registry 信息类型接口。
@@ -181,13 +182,53 @@ func (h *Registry) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.handle.Exec(`DELETE FROM registry_types WHERE id = ?`, id)
+	// 字段级唯一索引不会随 CASCADE 删除，先清理避免残留孤儿索引；
+	// DROP 与 DELETE 同事务保证一致（SQLite DDL 事务性）
+	rows, err := h.handle.Query(
+		`SELECT id FROM fields WHERE registry_type_id = ? AND unique_flag = 1`, id)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询字段唯一索引失败")
+		return
+	}
+	var fieldIDs []int64
+	for rows.Next() {
+		var fid int64
+		if err := rows.Scan(&fid); err != nil {
+			rows.Close()
+			Error(w, http.StatusInternalServerError, "查询字段唯一索引失败")
+			return
+		}
+		fieldIDs = append(fieldIDs, fid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		Error(w, http.StatusInternalServerError, "查询字段唯一索引失败")
+		return
+	}
+
+	tx, err := h.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "开启事务失败")
+		return
+	}
+	defer tx.Rollback()
+	for _, fid := range fieldIDs {
+		if _, err := tx.Exec(fields.DropUniqueIndexSQL(fid)); err != nil {
+			Error(w, http.StatusInternalServerError, "删除字段唯一索引失败")
+			return
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM registry_types WHERE id = ?`, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "删除信息类型失败")
 		return
 	}
 	if cnt, _ := res.RowsAffected(); cnt == 0 {
 		Error(w, http.StatusNotFound, "信息类型不存在")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		Error(w, http.StatusInternalServerError, "提交删除失败")
 		return
 	}
 

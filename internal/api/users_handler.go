@@ -30,6 +30,33 @@ func NewUsers(cfg *config.Config, handle *sql.DB) *Users {
 	return &Users{cfg: cfg, handle: handle}
 }
 
+// uniqueConflictMessage 定位 UNIQUE 冲突来源列并给出对应文案
+// （username / email / phone 唯一索引均可能触发；email 按 NOCASE 匹配）。
+// excludeID 为编辑用户自身 id（新建传 0）。查询失败兜底通用文案。
+func (h *Users) uniqueConflictMessage(username, email, phone string, excludeID int64) string {
+	var n int
+	if err := h.handle.QueryRow(
+		`SELECT COUNT(*) FROM users WHERE username = ? AND id <> ?`, username, excludeID).
+		Scan(&n); err == nil && n > 0 {
+		return "用户名已存在"
+	}
+	if email != "" {
+		if err := h.handle.QueryRow(
+			`SELECT COUNT(*) FROM users WHERE email <> '' AND email = ? COLLATE NOCASE AND id <> ?`,
+			email, excludeID).Scan(&n); err == nil && n > 0 {
+			return "该邮箱已被其他用户使用"
+		}
+	}
+	if phone != "" {
+		if err := h.handle.QueryRow(
+			`SELECT COUNT(*) FROM users WHERE phone <> '' AND phone = ? AND id <> ?`,
+			phone, excludeID).Scan(&n); err == nil && n > 0 {
+			return "该手机号已被其他用户使用"
+		}
+	}
+	return "用户信息与现有数据冲突"
+}
+
 type userRow struct {
 	ID          int64  `json:"id"`
 	Username    string `json:"username"`
@@ -150,7 +177,7 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 		VALUES (?, ?, ?, ?, ?, ?)`,
 		body.Username, hash, strings.TrimSpace(body.DisplayName), body.Email, body.Phone, body.Role)
 	if isUniqueViolation(err) {
-		Error(w, http.StatusConflict, "用户名已存在")
+		Error(w, http.StatusConflict, h.uniqueConflictMessage(body.Username, body.Email, body.Phone, 0))
 		return
 	}
 	if err != nil {
@@ -246,6 +273,10 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		                 updated_at = datetime('now')
 		WHERE id = ?`,
 		strings.TrimSpace(body.DisplayName), body.Email, body.Phone, body.Status, body.Role, id); err != nil {
+		if isUniqueViolation(err) {
+			Error(w, http.StatusConflict, h.uniqueConflictMessage("", body.Email, body.Phone, id))
+			return
+		}
 		Error(w, http.StatusInternalServerError, "更新用户失败")
 		return
 	}
