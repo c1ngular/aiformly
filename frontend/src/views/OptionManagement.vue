@@ -52,6 +52,7 @@
       v-model:visible="setDrawerVisible"
       :header="editingSetId ? '编辑选项集' : '新增选项集'"
       size="420px"
+      size-draggable
       :footer="true"
     >
       <t-form ref="setFormRef" :data="setForm" :rules="setFormRules" label-width="90px">
@@ -95,6 +96,7 @@
       v-model:visible="optionsDrawerVisible"
       :header="`选项管理 — ${activeSet?.name || ''}（${activeSet?.kind === 'tree' ? '树形' : '平铺'}）`"
       size="680px"
+      size-draggable
       :footer="false"
     >
       <div class="option-add-form">

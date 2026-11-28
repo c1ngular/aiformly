@@ -507,6 +507,7 @@ onMounted(async () => {
       v-model:visible="drawerVisible"
       :header="editingId === null ? '新增字段' : '编辑字段'"
       size="480px"
+      size-draggable
       :close-btn="true"
     >
       <t-form ref="formRef" :data="form" :rules="formRules" label-width="90px">
