@@ -16,12 +16,12 @@
 │   ├── aiformly/            # 生产入口（-version 打印版本号）
 │   ├── dev/                # 本地开发入口（127.0.0.1:8443，TLS 关闭，/tmp 隔离目录）
 │   ├── cert-tool/          # CA/HTTPS 证书生成、签发、校验 CLI
+│   ├── licensegen/         # 授权签发 CLI（读 ops/sites/<站点>/ 台账，见 docs/license_design.md）
 │   ├── reset-admin/        # 运维工具：重置 admin 密码（引导密码丢失时应急）
 │   ├── ca-windows-client-installer/   # Windows CA 客户端安装器（内嵌 ca.crt）
-│   ├── ca-windows-client-uninstaller/ # Windows CA 客户端卸载器
-│   └── reset-admin/        # 运维工具：重置 admin 密码（引导密码丢失时应急）
+│   └── ca-windows-client-uninstaller/ # Windows CA 客户端卸载器
 ├── internal/
-│   ├── api/                # HTTP handlers（用户/类型/字段/记录/统计/导出/审计/备份…）
+│   ├── api/                # HTTP handlers（用户/类型/字段/记录/统计/导出/审计/备份/授权…）
 │   ├── app/                # 应用装配与路由注册
 │   ├── auth/               # argon2id、会话
 │   ├── bootstrap/          # 首次启动引导（空库自动创建管理员并打印初始密码）
@@ -29,15 +29,19 @@
 │   ├── config/             # app.yaml / server.yaml / cert.yaml 加载
 │   ├── db/                 # SQLite 打开、迁移调度
 │   ├── fields/             # 字段类型系统（校验、取值）
+│   ├── license/            # 授权验签（Ed25519）与状态机（valid/grace/expired）
 │   ├── middleware/         # 会话/CSRF/安全头
+│   ├── settings/           # 运行时设置存储（信息数据可见性等在线可调项）
+│   ├── sysstats/           # 跨平台系统指标（磁盘/内存/负载/运行时长）
 │   ├── version/            # 版本号解析（ldflags 注入 → VCS 烙印 → dev）
 │   └── windowsca/          # Windows 证书信任逻辑
 ├── migrations/             # SQL 迁移（启动时自动执行）
 ├── frontend/               # Vue 3 前端（views 按页面组织）
 ├── config/                 # app.yaml（应用）、server.yaml（部署）、cert.yaml（证书）
+├── ops/                    # 多站点运营台账（sites/<站点>/site.yaml + license.yaml；vendor-key/ 私钥不入库）
 ├── docker/                 # Docker 测试环境（compose/镜像/证书/verify.sh）
 ├── scripts/                # build_release.sh / build_windows_clients.sh / deploy_ssh.sh
-├── docs/                   # 设计文档（部署/主题/权限/维护/版本/填报/字段/选项）
+├── docs/                   # 设计文档（部署/授权/权限/维护/版本/填报/字段/选项/唯一约束）
 └── installer/              # Windows 客户端构建产物（独立分发，不入发布包）
 ```
 
@@ -50,7 +54,8 @@
 | 类型管理 / 字段管理 / 选项管理 | 增删改（有记录的类型删除受 409 保护） | — |
 | 用户管理 | 增删改、重置密码（手机号必填；删用户即失效其会话） | 修改自己密码/个人信息 |
 | 系统管理 | 系统状态（应用+系统两级快照 + app.yaml 只读运行配置）、系统维护（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置（在线可调：信息数据可见性） | — |
-| 附件 | 上传/下载（按 id，登录即可下载） | 同左 |
+| 附件 | 上传/下载（按 id，登录即可下载；图片/视频/音频/文档/压缩包五类按字段白名单收口，字段级 `max_size_mb` 生效） | 同左 |
+| 授权管理 | 查看授权状态、上传续期授权文件（admin 及以上可操作；到期自动降级：宽限期提醒 → 只读） | 查看状态（到期横幅提示） |
 | 导出 | Excel 导出 + 批量删除（≤500，归属校验） | 仅本人记录 |
 
 附件生命周期：删除记录（单个/批量）或编辑移除附件后，不再被任何记录引用的上传记录与磁盘文件会被自动清理；引用扫描失败时跳过（宁留孤儿不误删在用文件）。
@@ -143,3 +148,5 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 - [docs/entry_design.md](docs/entry_design.md) — 填报模块设计
 - [docs/field_design.md](docs/field_design.md) — 字段类型系统设计
 - [docs/option_design.md](docs/option_design.md) — 选项集设计
+- [docs/unique_constraint_design.md](docs/unique_constraint_design.md) — 字段唯一约束设计
+- [docs/license_design.md](docs/license_design.md) — 授权体系设计（离线 Ed25519 签名/降级链/签发与站点台账）
