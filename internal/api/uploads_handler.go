@@ -35,7 +35,10 @@ var uploadExtWhitelist = map[string][]string{
 	"image": {"png", "jpg", "jpeg", "gif", "webp"},
 	"video": {"mp4", "webm"},
 	"audio": {"mp3", "wav", "ogg", "m4a"},
-	"file":  {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "zip", "csv"},
+	"document": {
+		"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md",
+	},
+	"archive": {"zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz"},
 }
 
 // 无论 kind 是什么都拒绝的扩展名（可执行 / 脚本 / 含 XSS 向量）。
@@ -45,7 +48,7 @@ var uploadDeniedExt = map[string]bool{
 	"msi": true, "scr": true, "vbs": true, "ps1": true,
 }
 
-// 各 kind 要求的 MIME 探测前缀；file 类只要不在拒绝清单即可。
+// 各 kind 要求的 MIME 探测前缀；document/archive 类只要不在拒绝清单即可。
 var uploadMimePrefix = map[string][]string{
 	"image": {"image/"},
 	"video": {"video/"},
@@ -287,7 +290,9 @@ func (h *Uploads) Content(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	disposition := "inline"
-	if kind == "file" || isExecutableMime(mimeType) {
+	// 文档/压缩包类一律强制下载（防存储型 XSS，且浏览器内联预览需求低）；
+	// 媒体类仅在 MIME 不含可执行向量时内联预览
+	if kind == "document" || kind == "archive" || isExecutableMime(mimeType) {
 		disposition = "attachment"
 	}
 	name := originalName
@@ -458,7 +463,7 @@ func sniffAllowed(kind, sniffed string) bool {
 		}
 	}
 	prefixes, ok := uploadMimePrefix[kind]
-	if !ok { // file 类：不在拒绝清单即放行
+	if !ok { // document/archive 类：不在拒绝清单即放行
 		return true
 	}
 	for _, p := range prefixes {

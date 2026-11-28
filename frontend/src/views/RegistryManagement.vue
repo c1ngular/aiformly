@@ -323,7 +323,8 @@ const UPLOAD_ACCEPT = {
   image: '.png,.jpg,.jpeg,.gif,.webp',
   video: '.mp4,.webm',
   audio: '.mp3,.wav,.ogg,.m4a',
-  file: '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.csv',
+  document: '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.md',
+  archive: '.zip,.7z,.rar,.tar,.gz,.tgz,.bz2,.xz',
 }
 
 // 当前登录用户（登录时写入 localStorage）
@@ -644,7 +645,7 @@ function configOf(f) {
 }
 
 const isTreeSet = (f) => optionsBySet[f.option_set_id]?.kind === 'tree'
-const isUpload = (f) => ['image', 'video', 'audio', 'file'].includes(f.field_type)
+const isUpload = (f) => ['image', 'video', 'audio', 'document', 'archive'].includes(f.field_type)
 
 function acceptOf(f) {
   return UPLOAD_ACCEPT[f.field_type] || ''

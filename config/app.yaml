@@ -106,7 +106,8 @@ security:
       image: 5
       video: 200
       audio: 20
-      file: 50
+      document: 50
+      archive: 200
 
 authorization:
   # RBAC 中间件总开关（角色校验始终服务端强制，默认拒绝由实现保证）

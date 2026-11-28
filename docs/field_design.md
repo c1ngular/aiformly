@@ -68,7 +68,8 @@ var registry = map[string]*FieldTypeDef{ ... }  // 注册即生效
 | **image** | 图片上传 | file | `max_size_mb`(默认5), `max_count`(默认5) | §6 |
 | **video** | 视频上传 | file | `max_size_mb`(默认200), `max_count`(默认3) | §6 |
 | **audio** | 音频上传 | file | `max_size_mb`(默认20), `max_count`(默认5) | §6 |
-| **file** | 文件上传 | file | `max_size_mb`(默认50), `max_count`(默认10) | §6 |
+| **document** | 文档上传 | file | `max_size_mb`(默认50), `max_count`(默认10) | §6 |
+| **archive** | 压缩包上传 | file | `max_size_mb`(默认200), `max_count`(默认5) | §6 |
 
 `NeedsOptionSet` 为 true 的仅 select/multiselect，规则不变（创建/更新时必须挂选项集，其他类型强制清空引用）。
 
@@ -119,10 +120,11 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 | image | png jpg jpeg gif webp | image/* | 5 MB |
 | video | mp4 webm | video/* | 200 MB |
 | audio | mp3 wav ogg m4a | audio/* | 20 MB |
-| file | pdf doc docx xls xlsx ppt pptx txt zip csv | 按 magic 探测 | 50 MB |
+| document | pdf doc docx xls xlsx ppt pptx txt csv md | 按 magic 探测 | 50 MB |
+| archive | zip 7z rar tar gz tgz bz2 xz | 按 magic 探测 | 200 MB |
 
 - **拒绝清单优先**：html/htm/svg/js/exe/bat/sh 等无论挂哪个 kind 都拒绝（svg 含 XSS 向量）。
-- `kind=file` 的下载一律 `Content-Disposition: attachment`；image/video/audio 按 inline 返回且 `Content-Type` 用入库时的 mime。
+- `kind=document/archive` 的下载一律 `Content-Disposition: attachment`；image/video/audio 按 inline 返回且 `Content-Type` 用入库时的 mime。
 - `fields.config.max_size_mb` 只能 ≤ 全局上限（服务端校验），字段级 `max_count` 1-20。
 - 存量上传不可删除（本轮无删除端点）：entry_values 以逗号分隔 id 引用，无法可靠反查引用关系；孤儿清理留待后续按引用表或定期任务处理。
 
@@ -136,10 +138,23 @@ security:
     enabled: true
     dir: "/var/lib/aiformly/uploads"   # 默认 data/uploads；生产随 SQLite 数据目录同寿命
     max_file_size: 268435456          # 单次上传请求硬上限（字节）
-    max_size_mb: {image: 5, video: 200, audio: 20, file: 50}
+    max_size_mb: {image: 5, video: 200, audio: 20, document: 50, archive: 200}
 ```
 
 字段级 `config.max_size_mb` 只能 ≤ 对应 kind 全局上限；上传目录不入 git。
+
+### 6.4 类型拆分（迁移 0011，2026-11-28）
+
+泛型「文件上传」（code `file`）语义过宽，拆为两个内容明确的类型：
+
+- **document 文档上传**：pdf/doc/docx/xls/xlsx/ppt/pptx/txt/csv/md
+- **archive 压缩包上传**：zip/7z/rar/tar/gz/tgz/bz2/xz（默认上限 200 MB）
+
+迁移内容：`uploads.kind` 的 CHECK 约束更新（SQLite 不能 ALTER CHECK，按
+`CREATE new → INSERT SELECT（file→document 映射）→ DROP → RENAME` 重建，索引重建）；
+`fields.field_type` 无 CHECK，直接 UPDATE `file` → `document`（config schema 与
+document 完全一致，存量配置无需变更）。存量 zip 附件不受影响（落盘文件名与 kind
+无关），如需继续上传压缩包请改用 archive 字段。
 
 ## 7. 富文本（richtext）安全
 

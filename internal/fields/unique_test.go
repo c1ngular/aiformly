@@ -26,7 +26,7 @@ func TestUniqueSupported(t *testing.T) {
 		}
 	}
 
-	unsupported := []string{"multiselect", "image", "video", "audio", "file"}
+	unsupported := []string{"multiselect", "image", "video", "audio", "document", "archive"}
 	for _, code := range unsupported {
 		def, ok := Get(code)
 		if !ok {

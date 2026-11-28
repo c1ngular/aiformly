@@ -27,12 +27,13 @@ func TestSanitizeFilename(t *testing.T) {
 	}
 }
 
-// TestSniffAllowed 内容探测：拒绝清单优先（任何 kind），类别前缀其次，file 类宽放行。
+// TestSniffAllowed 内容探测：拒绝清单优先（任何 kind），类别前缀其次，
+// document/archive 类宽放行（只挡拒绝清单）。
 func TestSniffAllowed(t *testing.T) {
 	if sniffAllowed("image", "text/html; charset=utf-8") {
 		t.Error("HTML 内容任何类别都应拒绝")
 	}
-	if sniffAllowed("file", "image/svg+xml") {
+	if sniffAllowed("document", "image/svg+xml") {
 		t.Error("SVG（XSS 向量）应拒绝")
 	}
 	if !sniffAllowed("image", "image/png") {
@@ -41,8 +42,11 @@ func TestSniffAllowed(t *testing.T) {
 	if sniffAllowed("image", "video/mp4") {
 		t.Error("image 类别不应放行 video/*")
 	}
-	if !sniffAllowed("file", "application/pdf") {
-		t.Error("file 类别应放行非拒绝清单内容")
+	if !sniffAllowed("document", "application/pdf") {
+		t.Error("document 类别应放行非拒绝清单内容")
+	}
+	if !sniffAllowed("archive", "application/zip") {
+		t.Error("archive 类别应放行非拒绝清单内容")
 	}
 	if !sniffAllowed("audio", "application/ogg") {
 		t.Error("audio 类别应放行 application/ogg")

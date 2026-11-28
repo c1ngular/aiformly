@@ -52,7 +52,7 @@ func TestUploadIDsInValue(t *testing.T) {
 // TestUploadTypeFilter 上传类字段过滤子句与字段注册表一致。
 func TestUploadTypeFilter(t *testing.T) {
 	filter, args := uploadTypeFilter()
-	want := []string{"image", "video", "audio", "file"}
+	want := []string{"image", "video", "audio", "document", "archive"}
 	if len(args) != len(want) {
 		t.Fatalf("参数个数 %d, want %d", len(args), len(want))
 	}

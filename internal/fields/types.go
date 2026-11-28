@@ -41,7 +41,7 @@ type FieldTypeDef struct {
 // UploadKind 上传类字段对应的 uploads.kind；非上传类型返回空串。
 func (d *FieldTypeDef) UploadKind() string {
 	if d.Storage == "file" {
-		return d.Code // image/video/audio/file 类型 code 与 uploads.kind 一致
+		return d.Code // image/video/audio/document/archive 类型 code 与 uploads.kind 一致
 	}
 	return ""
 }
@@ -177,8 +177,13 @@ func buildCatalog() []*FieldTypeDef {
 			validate:     uploadValidate,
 		},
 		{
-			Code: "file", Name: "文件上传", Storage: "file",
+			Code: "document", Name: "文档上传", Storage: "file",
 			ConfigSchema: uploadCfg(50, 10),
+			validate:     uploadValidate,
+		},
+		{
+			Code: "archive", Name: "压缩包上传", Storage: "file",
+			ConfigSchema: uploadCfg(200, 5),
 			validate:     uploadValidate,
 		},
 	}

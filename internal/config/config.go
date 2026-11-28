@@ -175,7 +175,7 @@ type UploadConfig struct {
 
 // UploadKindDefaults 各上传类别单文件默认上限（MB）。
 var UploadKindDefaults = map[string]int{
-	"image": 5, "video": 200, "audio": 20, "file": 50,
+	"image": 5, "video": 200, "audio": 20, "document": 50, "archive": 200,
 }
 
 type AuthorizationConfig struct {

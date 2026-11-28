@@ -151,7 +151,7 @@ func TestValidateUploadCount(t *testing.T) {
 	if err := def(t, "video").ValidateValue("1,2,3,4"); err == nil {
 		t.Fatal("视频默认 max_count=3，传 4 个应拒绝")
 	}
-	if err := def(t, "file").ValidateValue("1,2,3"); err != nil {
+	if err := def(t, "document").ValidateValue("1,2,3"); err != nil {
 		t.Fatal(err)
 	}
 }
