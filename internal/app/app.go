@@ -20,6 +20,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/bootstrap"
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/db"
+	"github.com/c1ngular/aiformly/internal/license"
 	"github.com/c1ngular/aiformly/internal/version"
 	"github.com/c1ngular/aiformly/migrations"
 )
@@ -31,6 +32,16 @@ func Run(cfg *config.Config) error {
 		return err
 	}
 	defer handle.Close()
+
+	// 授权：未配置 license.file 即 disabled；配置了路径但验签失败/文件损坏
+	// fail-fast 拒绝启动（防篡改语义）；文件缺失则照常启动并进入只读
+	licMgr, err := newLicenseManager(cfg)
+	if err != nil {
+		return err
+	}
+	if licMgr.Path() != "" {
+		log.Printf("授权状态: %s", licMgr.State())
+	}
 
 	if err := db.Migrate(handle, migrations.FS); err != nil {
 		return fmt.Errorf("执行数据库迁移: %w", err)
@@ -72,7 +83,12 @@ func Run(cfg *config.Config) error {
 		go backupLoop(ctx, handle, cfg.Backup)
 	}
 
-	handler := newRouter(cfg, handle)
+	// 后台定期复查授权文件：续期文件落盘后免重启生效
+	if licMgr.Path() != "" {
+		go licenseLoop(ctx, licMgr)
+	}
+
+	handler := newRouter(cfg, handle, licMgr)
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)),
@@ -120,6 +136,46 @@ func Run(cfg *config.Config) error {
 			return nil
 		}
 		return err
+	}
+}
+
+// newLicenseManager 装配授权管理器：未配置路径即 disabled；
+// 配置了路径则加载并验签——内容非法/验签失败返回错误（启动 fail-fast），
+// 文件缺失返回 nil 错误（照常启动，State 为 expired 进入只读）。
+func newLicenseManager(cfg *config.Config) (*license.Manager, error) {
+	if cfg.License.File == "" {
+		return license.NewManager(nil, "", nil), nil
+	}
+	pub, err := license.EmbeddedPublicKey()
+	if err != nil {
+		return nil, fmt.Errorf("解析内嵌授权公钥: %w", err)
+	}
+	mgr := license.NewManager(pub, cfg.License.File, nil)
+	if err := mgr.Reload(); err != nil {
+		return nil, fmt.Errorf("授权文件无效（拒绝启动，防篡改语义）: %w", err)
+	}
+	return mgr, nil
+}
+
+// licenseLoop 按固定间隔复查授权文件：续期落盘免重启生效；
+// 验签失败仅告警并保留上次有效授权（不因坏文件降级），状态变更打印日志。
+func licenseLoop(ctx context.Context, mgr *license.Manager) {
+	ticker := time.NewTicker(license.RecheckInterval)
+	defer ticker.Stop()
+	last := mgr.State()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := mgr.Reload(); err != nil {
+				log.Printf("授权复查失败（保留上次有效授权）: %v", err)
+			}
+			if s := mgr.State(); s != last {
+				log.Printf("授权状态变更: %s → %s", last, s)
+				last = s
+			}
+		}
 	}
 }
 

@@ -10,11 +10,12 @@ import (
 	"github.com/c1ngular/aiformly/frontend"
 	"github.com/c1ngular/aiformly/internal/api"
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/license"
 	"github.com/c1ngular/aiformly/internal/middleware"
 )
 
 // newRouter 组装路由与中间件链。
-func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
+func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager) http.Handler {
 	authH := api.NewAuth(cfg, handle)
 
 	// 流量计数器（状态页展示；进程生命周期内有效）
@@ -38,6 +39,11 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/auth/me", authH.Me)
 	authed.HandleFunc("POST /api/auth/logout", authH.Logout)
+	// 授权状态（登录即可：全体用户的横幅/灰按钮需要 state）与续期上传（仅超管，
+	// 且为只读模式豁免端点——续期通道永不被锁，见 docs/license_design.md §4）
+	licH := api.NewLicense(licMgr)
+	authed.HandleFunc("GET /api/license", licH.Get)
+	authed.Handle("POST /api/license", superAdminOnly(cfg, licH.Upload))
 	// 应用展示配置（系统名称等，登录可读，无敏感信息）；sysH 声明见下方系统管理段
 	authed.HandleFunc("GET /api/app-config", api.NewSystem(cfg, handle).AppConfig)
 	authed.HandleFunc("PUT /api/me", authH.UpdateMe)
@@ -142,6 +148,8 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	mux.Handle("/api/", middleware.Chain(authed,
 		middleware.Session(cfg, handle),
 		middleware.CSRF(cfg),
+		// 只读守卫置于链尾：expired 时拦截写方法（豁免续期/登出），语义为最高优先级行为降级
+		middleware.ReadOnly(licMgr),
 	))
 
 	// 内嵌前端（SPA，history 路由模式）

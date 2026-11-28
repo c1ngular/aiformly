@@ -17,6 +17,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/auth"
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/db"
+	"github.com/c1ngular/aiformly/internal/license"
 	"github.com/c1ngular/aiformly/internal/middleware"
 	"github.com/c1ngular/aiformly/migrations"
 
@@ -46,7 +47,7 @@ func newTestEnv(t *testing.T) (*config.Config, http.Handler, *sql.DB) {
 		t.Fatalf("迁移: %v", err)
 	}
 
-	router := newRouter(cfg, handle)
+	router := newRouter(cfg, handle, license.NewManager(nil, cfg.License.File, nil))
 	return cfg, router, handle
 }
 
@@ -326,7 +327,7 @@ func TestFaviconBranding(t *testing.T) {
 	}
 	branded := *cfg
 	branded.App.FaviconFile = custom
-	brandedRouter := newRouter(&branded, handle)
+	brandedRouter := newRouter(&branded, handle, license.NewManager(nil, "", nil))
 	rec = doReq(t, brandedRouter, &branded, http.MethodGet, "/favicon.svg", "", "", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != customSVG {
 		t.Errorf("自定义 favicon = %d %q, want 200 %q", rec.Code, rec.Body.String(), customSVG)
@@ -335,7 +336,7 @@ func TestFaviconBranding(t *testing.T) {
 	// 配置指向的文件缺失：回退内嵌缺省图标
 	missing := *cfg
 	missing.App.FaviconFile = filepath.Join(t.TempDir(), "nope.svg")
-	missingRouter := newRouter(&missing, handle)
+	missingRouter := newRouter(&missing, handle, license.NewManager(nil, "", nil))
 	rec = doReq(t, missingRouter, &missing, http.MethodGet, "/favicon.svg", "", "", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != defaultBody {
 		t.Errorf("文件缺失回退 = %d, want 200 内嵌缺省内容", rec.Code)

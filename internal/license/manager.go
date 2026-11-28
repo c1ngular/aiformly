@@ -30,6 +30,16 @@ const (
 	StateExpired  State = "expired"  // 超过宽限期 / 文件缺失（只读）
 )
 
+// WriteExemptPaths 只读模式下仍放行的写端点（防死锁，docs/license_design.md §4）：
+//   - /api/license：续期通道——过期后必须仍能上传新授权，否则只能 SSH 恢复；
+//   - /api/auth/logout：会话卫生操作。
+//
+// POST /api/auth/login 在公开路由（不走 authed 链），天然不受只读拦截。
+var WriteExemptPaths = map[string]bool{
+	"/api/auth/logout": true,
+	"/api/license":     true,
+}
+
 // Manager 授权状态机：启动 Load 一次，此后状态按当前时间动态推导
 // （宽限期跨越无需显式翻转），Reload 供后台复查与续期上传触发。
 // 并发安全：claims 由 mu 保护，State/Claims 为高频只读路径，用 RWMutex。
@@ -53,6 +63,11 @@ func NewManager(pub ed25519.PublicKey, path string, nowFn func() time.Time) *Man
 
 // Path 返回授权文件路径（空 = disabled）。
 func (m *Manager) Path() string { return m.path }
+
+// Verify 用 Manager 持有的公钥验签 license 字节（上传校验用，不落盘不切换状态）。
+func (m *Manager) Verify(data []byte) (*Claims, error) {
+	return Verify(m.pub, data)
+}
 
 // Reload 重新读取并验签授权文件。返回值语义：
 //   - 文件缺失/不可读：claims 清空 → expired，返回 nil（启动可继续，进入只读）；
