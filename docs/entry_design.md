@@ -85,11 +85,14 @@ AND EXISTS (SELECT 1 FROM entry_values v
   number → t-input-number（min/max/precision）；date → t-date-picker；datetime → t-date-picker enableTimePicker；
   select → t-select / t-cascader（按选项集 kind，只列启用项）；multiselect → t-tree-select multiple；
   user → t-select（数据源 `GET /api/users` 拉姓名，multiple 按 config）；upload → t-upload 自定义 request 调 `POST /api/uploads`（kind=字段类型，成功回填 upload id 列表）；
-  richtext → wangEditor（新增前端依赖 @wangeditor/editor-for-vue@next）
+  richtext → wangEditor（新增前端依赖 @wangeditor/editor-for-vue@next）。
+  2026-11-29 扩编类型的控件映射（time/daterange/timerange/color/switch/phone/landline/idcard）
+  以 [field_design.md §11](field_design.md) 为准（TDesign TimePicker/DateRangePicker/TimeRangePicker/ColorPicker/Switch 等）
 - 提交体 `{values: {field_id: value}}`；upload 值 = 逗号分隔 upload id
 - 附件生命周期：填报值与 uploads 表无外键（只存 id 串），删除/编辑记录不会级联到 uploads。
   服务端在单删/批删记录、编辑移除附件后做孤儿清理——候选 upload id 重新扫描全库
-  上传类字段值（仅 image/video/audio/file 类型，避免误认 user 等同为数字串的字段），
+  上传类字段值（仅 image/video/audio/document/archive 类型——注册表 UploadKind()
+  非空者，避免误认 user 等同为数字串的字段），
   仍被引用的剔除，其余删行并尽力删盘文件；引用扫描或删行失败整体跳过（宁留孤儿不误删）。
   注意：表单里已上传但未随记录保存的文件不在此清理范围（草稿孤儿），如需治理可加周期清扫
 

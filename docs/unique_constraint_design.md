@@ -17,13 +17,14 @@
 
 | 类型 | 支持 unique | 理由 |
 |---|---|---|
-| text / textarea / url / email | ✓ | 单值文本；手机号/邮箱/证件号主战场 |
+| text / textarea / url / email / phone / landline / idcard / time / color | ✓ | 单值文本；手机号/邮箱/证件号主战场（2026-11-29 扩编类型默认支持） |
 | number / date / datetime | ✓ | 单值；"每日期一条记录"等场景合法 |
 | select | ✓ | 单值（少见但语义明确） |
 | richtext | ✓ | 单值，技术上成立 |
 | **user** | **条件支持** | `multiple=0` 单值 ✓；`multiple=1` 逗号拼接 ✗ |
 | multiselect | ✗ | 逗号拼接多值 |
-| image / video / audio / file | ✗ | 逗号拼接多值 |
+| image / video / audio / document / archive | ✗ | 逗号拼接多值（2026-11-28 file 拆分为 document/archive） |
+| daterange / timerange / switch | ✗ | 复合值 / 值域过小（2026-11-29 新增类型，默认不支持） |
 
 - `email` 类型的唯一索引用 `COLLATE NOCASE`：`A@x.com` 与 `a@x.com` 视为同一值。
 - 白名单由服务端强制（Create/Update 均校验），前端仅按 `/api/field-types` 新增的 `supports_unique` 隐藏开关——前端可被绕过，服务端是唯一防线。

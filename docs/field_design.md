@@ -2,6 +2,8 @@
 
 > 状态：已实现（2026-11-25）。迁移 SQL 已用 sqlite3 验证；服务端 + 字段管理页已落地并完成端到端冒烟。
 > Phase 1（字段/信息类型 CRUD + 字段管理页）已在 ac88298 落地，本文档在其上扩展。
+> 后续演进：2026-11-28 上传类型拆分（§6.4，迁移 0011）；2026-11-29 类型扩编至 24 种
+> （§4）+ pattern/日期范围配置 + 字段级单文件上限强制（§6.2）。
 
 ## 1. 目标与原则
 
@@ -24,29 +26,34 @@
 ## 3. 类型注册表（Go）
 
 ```go
-// internal/fields/types.go
+// internal/fields/types.go（与实现一致）
 type ConfigParam struct {
-    Key      string `json:"key"`       // 如 max_length
-    Type     string `json:"type"`      // number / string
-    Label    string `json:"label"`     // 如 "最大长度"
-    Min, Max any    `json:"-"`         // 取值范围（number 类型）
-    Required bool   `json:"required"`
+    Key     string   `json:"key"`              // 如 max_length
+    Type    string   `json:"type"`             // number / string
+    Label   string   `json:"label"`            // 如 "最大长度"
+    Control string   `json:"control,omitempty"` // 控件提示：switch / date（缺省按 Type 推导）
+    Kind    string   `json:"kind,omitempty"`   // string 附加格式约束：regex / date（保存时校验）
+    Min,Max *float64 `json:"min,omitempty"`    // number：范围；string：Max=最大长度
+    Default any      `json:"default,omitempty"`
 }
 
 type FieldTypeDef struct {
-    Code           string                        // text / number / image ...
-    Name           string                        // 显示名（单行文本）
-    Storage        string                        // text / number / date / html / file / user
-    NeedsOptionSet bool                          // select/multiselect 必须挂选项集
-    ConfigSchema   []ConfigParam                 // 配置项 schema（服务端校验 + 前端渲染）
-    Validate       func(value string, cfg map[string]any) error
+    Code           string        // text / number / image ...
+    Name           string        // 显示名（单行文本）
+    Storage        string        // text / number / date / html / file / user
+    NeedsOptionSet bool          // select/multiselect 必须挂选项集
+    SupportsUnique bool          // 单值类型才支持唯一开关（user 另需 multiple=0）
+    ConfigSchema   []ConfigParam // 配置项 schema（服务端校验 + 前端渲染）
+    validate       func(value string, cfg map[string]any) error // 私有，经 ValidateValue/ValidateValueFull 调用
 }
 
-var registry = map[string]*FieldTypeDef{ ... }  // 注册即生效
+// UploadKind()：上传类（Storage==file）返回 code（= uploads.kind），其余空串
 ```
 
-- `ConfigSchema` 同时承担两个职责：服务端校验/规范化 `fields.config` JSON（未知键、越界值拒绝），前端按 schema 动态渲染"字段配置"表单。
-- `Validate` 只做值格式校验；必填（required）、选项集存在性由提交逻辑统一处理。
+- `ConfigSchema` 同时承担两个职责：服务端校验/规范化 `fields.config` JSON（未知键、越界值、
+  `kind` 格式约束拒绝），前端按 schema 动态渲染"字段配置"表单。
+- `validate` 只做值格式校验；必填（required）、引用有效性（选项集/用户/上传 id）由
+  `ValidateValueFull` 查库统一处理。
 
 ## 4. 类型目录（24 种）
 
@@ -105,7 +112,8 @@ CREATE TABLE uploads (
 CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 ```
 
-完整迁移脚本见 `migrations/0002_field_types.sql`（实现时提交）。
+完整迁移脚本见 `migrations/0002_field_types.sql`；`uploads.kind` 的 CHECK 约束后续由
+迁移 0011 重建更新（file → document/archive），见 §6.4。
 
 ## 6. 上传子系统
 
@@ -114,7 +122,7 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 ```
 前端选文件 ──► POST /api/uploads (multipart: file + kind)
                  │  1) 登录 + upload:create 权限
-                 │  2) kind 合法；大小 ≤ 全局按 kind 上限（config/app.yaml storage）
+                 │  2) kind 合法；大小 ≤ 全局按 kind 上限（config/app.yaml security.upload）
                  │  3) 扩展名 ∈ 该 kind 白名单；MIME 探测（http.DetectContentType 前 512B）与扩展名族匹配
                  │  4) stored_name = crypto/rand 16字节 hex + 扩展名，落盘 uploads_dir
                  │  5) INSERT uploads；审计 upload:create
@@ -173,22 +181,28 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 ## 7. 富文本（richtext）安全
 
 - 值为 HTML 文本，直接 TEXT 存 `entry_values.value`。
-- **入库前服务端净化**（白名单：段落/标题/加粗/斜体/列表/链接/表格等结构性标签，剥 script/style/事件属性），引入 `github.com/microcosm-CC/bluemonday`（本仓库首个第三方安全依赖，仅一处用途）。净化在填报 API（Phase 3）落库时接入，本轮类型注册表只做长度校验。
+- **入库前服务端净化**（白名单：段落/标题/加粗/斜体/列表/链接/表格等结构性标签，剥 script/style/事件属性），引入 `github.com/microcosm-CC/bluemonday`（本仓库首个第三方安全依赖，仅一处用途）。净化已接入填报 API 落库路径（`entries_handler` 新建/编辑两处，含「存量值原样放行」分支）。
 - 前端编辑器用 wangEditor（TDesign 无自带富文本，官方示例即此集成）；展示时 `v-html` 已净化的内容。
 
 ## 8. 值校验分层（填报提交时）
 
 ```
 1 必填     required=1 且值为空 → 400
-2 格式     按 Storage/类型：number→ParseFloat、date/datetime→ISO8601、
-           user→user_id 存在 users 表（multiple 时逗号分隔逐个校验）、
-           url/email→格式、document/archive→逗号分隔 upload id 存在且 kind 匹配、
-           单文件大小 ≤ 字段级 max_size_mb（对照 uploads.size）
+2 格式     按 Storage/类型：number→ParseFloat、date/datetime→ISO8601（date 粒度
+             范围约束）、time→HH:mm、phone/landline/idcard/color/switch→格式
+             （idcard 含 GB11643 校验码）、url/email→格式 + 长度上限、
+             user→user_id 存在 users 表（multiple 时逗号分隔逐个校验）、
+             document/archive→逗号分隔 upload id 存在且 kind 匹配、
+             单文件大小 ≤ 字段级 max_size_mb（对照 uploads.size）
+           text/textarea→长度 + pattern（RE2，pattern 非空时须匹配）
 3 范围     config：min/max/decimal_places、max_length、max_count
-4 选项集   select/multiselect 值 ∈ 选项集启用项（option_set_id 引用规则不变）
+4 区间     daterange/timerange：逗号两段、逐段格式合法、start ≤ end
+5 选项集   select/multiselect 值 ∈ 选项集启用项（option_set_id 引用规则不变）
 ```
 
-- 校验失败逐字段返回错误明细（字段 key + 原因），前端定位到具体控件。
+- 校验失败逐字段返回错误明细（字段 key + 原因），前端定位到具体控件；格式类字段
+  （email/phone/landline/idcard/color）前端 blur 即时校验与服务端对齐，复杂校验
+  （pattern/区间先后）以服务端为单一事实来源。
 - 存量值不回溯校验：config 收紧只影响后续写入。
 
 ## 9. 字段类型变更规则
@@ -214,9 +228,10 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 
 | 页面/组件 | 变更 |
 |---|---|
-| 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段配置"区，按 ConfigSchema 动态渲染（number 输入 / 文本输入，无配置的类型隐藏该区） |
-| 填报表单（后续 Phase） | 按 field_type 映射控件：t-input / t-textarea / t-input-number / t-date-picker（datetime 开 enableTimePicker）/ t-select / t-tree-select(多选) / user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ url+email 用 t-input 带格式校验 / wangEditor / t-upload（accept 按 kind，多文件按 max_count） |
-| 值展示 | upload 类型渲染缩略图/文件卡片（名字+大小+下载）；richtext 渲染净化后 HTML；user 类型渲染姓名（entries API 按 user_id 反查）；其余直接文本 |
+| 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段配置"区，按 ConfigSchema 动态渲染（switch 开关 / date 选择器 / number 输入 / 文本输入——regex 参数带占位提示，无配置的类型隐藏该区） |
+| 填报表单 | 按 field_type 映射 TDesign 控件：t-input（text/url/email/phone/landline/idcard）/ t-textarea / t-input-number / t-date-picker（datetime 开 enable-time-picker）/ t-time-picker（time）/ t-date-range-picker + t-time-range-picker（区间，经 rangeValueOf/setRangeValue 与 "start,end" 存储值互转）/ t-switch（switch）/ t-color-picker（color）/ t-select + t-cascader / t-tree-select（选项集树形）/ user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ wangEditor / t-upload（accept 按 kind 白名单，多文件按 max_count） |
+| 值展示 | upload 类型渲染文件下载链接（原文件名）；richtext 渲染净化后 HTML；user 类型渲染姓名；select/multiselect 渲染选项 label（树形含层级路径）；switch 渲染 是/否；daterange/timerange 渲染 `start ~ end`；color 渲染色样+色值（色值经 #RRGGBB 校验后才可入 style，防样式注入）；其余直接文本 |
+| 客户端校验 | 必填动态规则 + 格式类字段 blur 即时校验（email/phone/landline/idcard/color 正则与服务端对齐）；pattern/区间先后以服务端为单一事实来源 |
 
 ## 12. 路线图
 
