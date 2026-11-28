@@ -202,6 +202,7 @@ func (h *System) AppConfig(w http.ResponseWriter, r *http.Request) {
 		"company":             h.cfg.AppCompany(),
 		"version":             version.Current(),
 		"password_min_length": h.cfg.Security.Password.MinLength,
+		"first_day_of_week":   settings.FirstDayOfWeek(h.handle),
 	})
 }
 

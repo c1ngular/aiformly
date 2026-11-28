@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"net/http"
+	"strconv"
 
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/middleware"
@@ -19,17 +20,19 @@ func NewSettings(cfg *config.Config, handle *sql.DB) *Settings {
 	return &Settings{cfg: cfg, handle: handle}
 }
 
-// Get GET /api/settings —— 读取全部已知设置（当前仅 entries_visibility）。
+// Get GET /api/settings —— 读取全部已知设置。
 func (h *Settings) Get(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{
 		"entries_visibility": settings.EntriesVisibility(h.handle),
+		"first_day_of_week":  settings.FirstDayOfWeek(h.handle),
 	})
 }
 
-// Update PUT /api/settings，body: {"entries_visibility": "all"|"own"}
+// Update PUT /api/settings，body: {"entries_visibility": "all"|"own", "first_day_of_week": 0|1}
 func (h *Settings) Update(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		EntriesVisibility string `json:"entries_visibility"`
+		FirstDayOfWeek    *int   `json:"first_day_of_week"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -51,9 +54,21 @@ func (h *Settings) Update(w http.ResponseWriter, r *http.Request) {
 			settings.KeyEntriesVisibility, old+"->"+body.EntriesVisibility,
 			clientIP(r), r.UserAgent())
 	}
+	if body.FirstDayOfWeek != nil {
+		if *body.FirstDayOfWeek != 0 && *body.FirstDayOfWeek != 1 {
+			Error(w, http.StatusBadRequest, "first_day_of_week 只能是 0（周日）或 1（周一）")
+			return
+		}
+		if err := settings.Set(h.handle, settings.KeyFirstDayOfWeek,
+			strconv.Itoa(*body.FirstDayOfWeek)); err != nil {
+			Error(w, http.StatusInternalServerError, "写入设置失败")
+			return
+		}
+	}
 	JSON(w, http.StatusOK, map[string]any{
 		"status":             "ok",
 		"entries_visibility": body.EntriesVisibility,
+		"first_day_of_week":  settings.FirstDayOfWeek(h.handle),
 	})
 }
 

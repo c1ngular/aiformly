@@ -59,14 +59,30 @@ var (
 
 func fl(f float64) *float64 { return &f }
 
+// 日期快捷项词表（presets 配置项；前端按 token 映射 TDesign presets 对象）。
+var presetTokenList = []string{"today", "yesterday", "this_week", "last_week", "this_month", "last_month"}
+
+var presetTokens = func() map[string]bool {
+	m := make(map[string]bool, len(presetTokenList))
+	for _, t := range presetTokenList {
+		m[t] = true
+	}
+	return m
+}()
+
 // buildCatalog 声明全部内置字段类型。
 // 值校验只做纯格式检查；选项集/用户/上传 id 的引用有效性由 ValidateValueFull 查库校验。
 func buildCatalog() []*FieldTypeDef {
-	uploadCfg := func(defaultMaxSizeMB, defaultMaxCount int) []ConfigParam {
-		return []ConfigParam{
+	uploadCfg := func(defaultMaxSizeMB, defaultMaxCount int, withDraggable bool) []ConfigParam {
+		params := []ConfigParam{
 			{Key: "max_size_mb", Type: "number", Label: "单文件上限 (MB)", Min: fl(1), Max: fl(1024), Default: float64(defaultMaxSizeMB)},
 			{Key: "max_count", Type: "number", Label: "最多文件数", Min: fl(1), Max: fl(20), Default: float64(defaultMaxCount)},
 		}
+		// 文档/压缩包支持拖拽上传区（图片走缩略图墙无需拖拽开关）
+		if withDraggable {
+			params = append(params, ConfigParam{Key: "draggable", Type: "number", Control: "switch", Label: "支持拖拽上传", Min: fl(0), Max: fl(1), Default: float64(1)})
+		}
+		return params
 	}
 	uploadValidate := func(v string, cfg map[string]any) error {
 		parts, err := idParts(v)
@@ -101,6 +117,8 @@ func buildCatalog() []*FieldTypeDef {
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(65535), Default: float64(2000)},
 				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
 				{Key: "pattern", Type: "string", Kind: "regex", Label: "自定义正则校验", Max: fl(200)},
+				{Key: "min_rows", Type: "number", Label: "最小行数", Min: fl(1), Max: fl(20), Default: float64(3)},
+				{Key: "max_rows", Type: "number", Label: "最大行数（0 为不限）", Min: fl(0), Max: fl(40), Default: float64(0)},
 			},
 			validate: func(v string, cfg map[string]any) error {
 				if err := checkMaxLength(v, cfg, "max_length"); err != nil {
@@ -127,6 +145,7 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "min_date", Type: "string", Kind: "date", Control: "date", Label: "最早日期"},
 				{Key: "max_date", Type: "string", Kind: "date", Control: "date", Label: "最晚日期"},
+				{Key: "presets", Type: "string", Kind: "presets", Label: "快捷项（逗号分隔）", Max: fl(120)},
 			},
 			validate: validateDate,
 		},
@@ -136,6 +155,7 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "min_date", Type: "string", Kind: "date", Control: "date", Label: "最早日期"},
 				{Key: "max_date", Type: "string", Kind: "date", Control: "date", Label: "最晚日期"},
+				{Key: "presets", Type: "string", Kind: "presets", Label: "快捷项（逗号分隔）", Max: fl(120)},
 			},
 			validate: validateDatetime,
 		},
@@ -144,6 +164,7 @@ func buildCatalog() []*FieldTypeDef {
 			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
 				{Key: "layout", Type: "string", Label: "控件布局", Enum: []string{"dropdown", "radio"}, Default: "dropdown"},
+				{Key: "expand_level", Type: "number", Label: "树形默认展开层级（0 为收起）", Min: fl(0), Max: fl(10), Default: float64(0)},
 			},
 		},
 		{
@@ -151,6 +172,7 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "layout", Type: "string", Label: "控件布局", Enum: []string{"dropdown", "checkbox"}, Default: "dropdown"},
 				{Key: "max_selected", Type: "number", Label: "最多可选数（0 为不限）", Min: fl(0), Max: fl(20), Default: float64(0)},
+				{Key: "expand_level", Type: "number", Label: "树形默认展开层级（0 为收起）", Min: fl(0), Max: fl(10), Default: float64(0)},
 			},
 			validate: validateMultiselect,
 		},
@@ -199,14 +221,23 @@ func buildCatalog() []*FieldTypeDef {
 		{
 			Code: "time", Name: "时间", Storage: "text",
 			SupportsUnique: true,
-			validate:       validateTime,
+			ConfigSchema: []ConfigParam{
+				{Key: "with_seconds", Type: "number", Control: "switch", Label: "包含秒", Min: fl(0), Max: fl(1), Default: float64(0)},
+			},
+			validate: validateTime,
 		},
 		{
 			Code: "daterange", Name: "日期区间", Storage: "text",
+			ConfigSchema: []ConfigParam{
+				{Key: "presets", Type: "string", Kind: "presets", Label: "快捷项（逗号分隔）", Max: fl(120)},
+			},
 			validate: validateDateRange,
 		},
 		{
 			Code: "timerange", Name: "时间区间", Storage: "text",
+			ConfigSchema: []ConfigParam{
+				{Key: "with_seconds", Type: "number", Control: "switch", Label: "包含秒", Min: fl(0), Max: fl(1), Default: float64(0)},
+			},
 			validate: validateTimeRange,
 		},
 		{
@@ -232,32 +263,35 @@ func buildCatalog() []*FieldTypeDef {
 			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(200000), Default: float64(20000)},
+				{Key: "toolbar", Type: "string", Label: "工具栏", Enum: []string{"full", "simple"}, Default: "full"},
+				{Key: "height", Type: "number", Label: "编辑器高度（px）", Min: fl(100), Max: fl(1000), Default: float64(300)},
+				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
 			},
 			validate: func(v string, cfg map[string]any) error { return checkMaxLength(v, cfg, "max_length") },
 		},
 		{
 			Code: "image", Name: "图片上传", Storage: "file",
-			ConfigSchema: uploadCfg(5, 5),
+			ConfigSchema: uploadCfg(5, 5, false),
 			validate:     uploadValidate,
 		},
 		{
 			Code: "video", Name: "视频上传", Storage: "file",
-			ConfigSchema: uploadCfg(200, 3),
+			ConfigSchema: uploadCfg(200, 3, false),
 			validate:     uploadValidate,
 		},
 		{
 			Code: "audio", Name: "音频上传", Storage: "file",
-			ConfigSchema: uploadCfg(20, 5),
+			ConfigSchema: uploadCfg(20, 5, false),
 			validate:     uploadValidate,
 		},
 		{
 			Code: "document", Name: "文档上传", Storage: "file",
-			ConfigSchema: uploadCfg(50, 10),
+			ConfigSchema: uploadCfg(50, 10, true),
 			validate:     uploadValidate,
 		},
 		{
 			Code: "archive", Name: "压缩包上传", Storage: "file",
-			ConfigSchema: uploadCfg(200, 5),
+			ConfigSchema: uploadCfg(200, 5, true),
 			validate:     uploadValidate,
 		},
 	}
@@ -338,6 +372,15 @@ func (d *FieldTypeDef) NormalizeConfig(raw json.RawMessage) (string, error) {
 				if s != "" {
 					if _, err := time.Parse("2006-01-02", s); err != nil {
 						return "", fmt.Errorf("配置项 %q 须为 YYYY-MM-DD 格式日期", k)
+					}
+				}
+			case "presets":
+				if s != "" {
+					for _, tok := range strings.Split(s, ",") {
+						if !presetTokens[strings.TrimSpace(tok)] {
+							return "", fmt.Errorf("配置项 %q 含非法快捷项: %s（可选：%s）",
+								k, tok, strings.Join(presetTokenList, "、"))
+						}
 					}
 				}
 			}
@@ -517,8 +560,15 @@ func validateLandline(v string, cfg map[string]any) error {
 
 var timeRe = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
+// 含秒格式：HH:mm:ss 可选（with_seconds=1 时放行两种写法，零填充文本排序均正确）
+var timeSecondsRe = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$`)
+
 func validateTime(v string, cfg map[string]any) error {
-	if !timeRe.MatchString(v) {
+	re := timeRe
+	if withSeconds, _ := cfg["with_seconds"].(float64); withSeconds == 1 {
+		re = timeSecondsRe
+	}
+	if !re.MatchString(v) {
 		return fmt.Errorf("不是合法的时间，格式应为 HH:mm")
 	}
 	return nil

@@ -114,6 +114,16 @@
           <t-form-item label="值" name="value" required-mark>
             <t-input v-model="addForm.value" placeholder="存储值，不可含逗号" style="width: 140px" />
           </t-form-item>
+          <t-form-item label="颜色" name="color">
+            <t-color-picker
+              v-model="addForm.color"
+              clearable
+              format="HEX"
+              :enable-alpha="false"
+              size="small"
+              style="width: 120px"
+            />
+          </t-form-item>
           <t-form-item>
             <t-button theme="primary" :loading="adding" @click="addOptions">添加</t-button>
           </t-form-item>
@@ -124,7 +134,14 @@
         <t-list-item v-for="item in displayOptions" :key="item.id">
           <div class="option-row" :style="{ paddingLeft: item.depth * 28 + 'px' }">
             <t-icon v-if="item.depth > 0" name="corner-down-right" class="option-branch-icon" />
-            <span class="option-label">{{ item.label }}</span>
+            <span class="option-label">
+              <i
+                v-if="item.color"
+                class="option-color-dot"
+                :style="{ background: item.color }"
+              />
+              {{ item.label }}
+            </span>
             <t-tag size="small" variant="outline">{{ item.value }}</t-tag>
             <t-space size="small" class="option-ops">
               <t-button size="small" variant="text" shape="square" :disabled="!canUp(item)" @click="moveOption(item, -1)">
@@ -169,6 +186,9 @@
         </t-form-item>
         <t-form-item label="名称" name="label" required-mark>
           <t-input v-model="optionEditForm.label" />
+        </t-form-item>
+        <t-form-item label="颜色" name="color">
+          <t-color-picker v-model="optionEditForm.color" clearable format="HEX" :enable-alpha="false" />
         </t-form-item>
         <t-form-item label="启用" name="enabled">
           <t-switch v-model="optionEditForm.enabled" />
@@ -285,7 +305,7 @@ const optionsDrawerVisible = ref(false)
 const activeSet = ref(null)
 const options = ref([]) // 扁平原始列表
 const adding = ref(false)
-const addForm = reactive({ label: '', value: '', parent_id: null })
+const addForm = reactive({ label: '', value: '', color: '', parent_id: null })
 const addFormRef = ref(null)
 // 添加选项行内表单校验：名称/值必填，值不可含逗号
 const addFormRules = {
@@ -298,7 +318,7 @@ const addFormRules = {
 
 const optionEditVisible = ref(false)
 const editingOption = ref(null)
-const optionEditForm = reactive({ label: '', enabled: false })
+const optionEditForm = reactive({ label: '', color: '', enabled: false })
 const optionEditRef = ref(null)
 const optionEditRules = {
   label: [{ required: true, message: '请输入名称', trigger: 'blur' }],
@@ -371,11 +391,12 @@ async function addOptions() {
         {
           label: addForm.label,
           value: addForm.value,
+          color: addForm.color || '',
           parent_id: activeSet.value.kind === 'tree' ? addForm.parent_id : null,
         },
       ],
     })
-    Object.assign(addForm, { label: '', value: '', parent_id: null })
+    Object.assign(addForm, { label: '', value: '', color: '', parent_id: null })
     addFormRef.value?.clearValidate?.()
     await loadOptions()
     await loadSets() // 刷新选项数
@@ -388,7 +409,7 @@ async function addOptions() {
 
 function openOptionEdit(item) {
   editingOption.value = item
-  Object.assign(optionEditForm, { label: item.label, enabled: item.enabled })
+  Object.assign(optionEditForm, { label: item.label, color: item.color || '', enabled: item.enabled })
   optionEditVisible.value = true
 }
 
@@ -399,6 +420,7 @@ async function saveOption() {
   try {
     await api.put(`/api/options/${editingOption.value.id}`, {
       label: optionEditForm.label,
+      color: optionEditForm.color || '',
       sort_order: editingOption.value.sort_order,
       enabled: optionEditForm.enabled,
     })
@@ -417,6 +439,7 @@ async function toggleOption(item, val) {
   try {
     await api.put(`/api/options/${item.id}`, {
       label: item.label,
+      color: item.color || '',
       sort_order: item.sort_order,
       enabled: val,
     })
@@ -488,9 +511,22 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 .option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 500;
   white-space: nowrap;
 }
+
+.option-color-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1px solid var(--td-component-stroke);
+  flex-shrink: 0;
+}
+
 .option-ops {
   margin-left: auto;
   flex-shrink: 0;

@@ -19,6 +19,9 @@ const (
 
 	VisibilityAll = "all"
 	VisibilityOwn = "own"
+
+	// KeyFirstDayOfWeek 日期选择器周起始日：0=周日，1=周一（缺省 1）。
+	KeyFirstDayOfWeek = "first_day_of_week"
 )
 
 // Get 读取设置值；键不存在时返回 def。
@@ -55,4 +58,17 @@ func EntriesVisibility(handle *sql.DB) string {
 		return VisibilityAll
 	}
 	return v
+}
+
+// FirstDayOfWeek 返回日期选择器周起始日（0=周日，1=周一，缺省 1；
+// 值非法或读取失败时回退 1，保证行为可预期）。
+func FirstDayOfWeek(handle *sql.DB) int {
+	v, err := Get(handle, KeyFirstDayOfWeek, "1")
+	if err != nil || (v != "0" && v != "1") {
+		return 1
+	}
+	if v == "0" {
+		return 0
+	}
+	return 1
 }

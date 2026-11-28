@@ -25,6 +25,7 @@ import api, {
   setAppVersion,
   getPasswordMinLength,
   setPasswordMinLength,
+  setFirstDayOfWeek,
 } from '../api/client'
 import { getTheme, setTheme } from '../theme'
 
@@ -92,6 +93,7 @@ onMounted(async () => {
     setAppVersion(cfg.version)
     appVersion.value = getAppVersion()
     setPasswordMinLength(cfg.password_min_length)
+    setFirstDayOfWeek(cfg.first_day_of_week)
   } catch {
     // 沿用缓存/缺省名称
   }

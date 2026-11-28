@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,7 @@ type Option struct {
 	ParentID    *int64 `json:"parent_id"`
 	Label       string `json:"label"`
 	Value       string `json:"value"`
+	Color       string `json:"color"`
 	SortOrder   int    `json:"sort_order"`
 	Enabled     bool   `json:"enabled"`
 }
@@ -235,7 +237,7 @@ func (h *Options) ListOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := h.handle.Query(`
-		SELECT id, option_set_id, parent_id, label, value, sort_order, enabled
+		SELECT id, option_set_id, parent_id, label, value, color, sort_order, enabled
 		FROM options WHERE option_set_id = ? ORDER BY sort_order, id`, setID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "查询选项失败")
@@ -265,6 +267,7 @@ func (h *Options) CreateOptions(w http.ResponseWriter, r *http.Request) {
 		Items []struct {
 			Label    string `json:"label"`
 			Value    string `json:"value"`
+			Color    string `json:"color"`
 			ParentID *int64 `json:"parent_id"`
 		} `json:"items"`
 	}
@@ -286,6 +289,11 @@ func (h *Options) CreateOptions(w http.ResponseWriter, r *http.Request) {
 	for i, item := range body.Items {
 		if msg := validateOptionBody(item.Label, item.Value); msg != "" {
 			Error(w, http.StatusBadRequest, "第 "+strconv.Itoa(i+1)+" 项: "+msg)
+			return
+		}
+		item.Color = strings.TrimSpace(item.Color)
+		if !validOptionColor(item.Color) {
+			Error(w, http.StatusBadRequest, "第 "+strconv.Itoa(i+1)+" 项: 颜色须为 #RRGGBB 格式")
 			return
 		}
 		// list 集合强制平铺；tree 集合校验父节点存在与层级上限
@@ -328,9 +336,9 @@ func (h *Options) CreateOptions(w http.ResponseWriter, r *http.Request) {
 	ids := make([]int64, 0, len(body.Items))
 	for i, item := range body.Items {
 		res, err := tx.Exec(`
-			INSERT INTO options (option_set_id, parent_id, label, value, sort_order)
-			VALUES (?, ?, ?, ?, ?)`,
-			setID, item.ParentID, item.Label, item.Value, baseSort+i)
+			INSERT INTO options (option_set_id, parent_id, label, value, color, sort_order)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			setID, item.ParentID, item.Label, item.Value, item.Color, baseSort+i)
 		if isUniqueViolation(err) {
 			Error(w, http.StatusConflict, "选项值 "+item.Value+" 在该选项集中已存在")
 			return
@@ -364,6 +372,7 @@ func (h *Options) UpdateOption(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Label     string `json:"label"`
+		Color     string `json:"color"`
 		SortOrder int    `json:"sort_order"`
 		Enabled   bool   `json:"enabled"`
 	}
@@ -373,6 +382,11 @@ func (h *Options) UpdateOption(w http.ResponseWriter, r *http.Request) {
 	}
 	if msg := validateOptionBody(body.Label, "x"); msg != "" {
 		Error(w, http.StatusBadRequest, msg)
+		return
+	}
+	body.Color = strings.TrimSpace(body.Color)
+	if !validOptionColor(body.Color) {
+		Error(w, http.StatusBadRequest, "颜色须为 #RRGGBB 格式")
 		return
 	}
 	var setID int64
@@ -387,10 +401,10 @@ func (h *Options) UpdateOption(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.handle.Exec(`
-		UPDATE options SET label = ?, sort_order = ?, enabled = ?,
+		UPDATE options SET label = ?, color = ?, sort_order = ?, enabled = ?,
 		                   updated_at = datetime('now')
 		WHERE id = ?`,
-		body.Label, body.SortOrder, boolToInt(body.Enabled), id); err != nil {
+		body.Label, body.Color, body.SortOrder, boolToInt(body.Enabled), id); err != nil {
 		Error(w, http.StatusInternalServerError, "更新选项失败")
 		return
 	}
@@ -492,7 +506,7 @@ func scanOption(rs optionScanner) (Option, error) {
 	var enabled int
 	var parentID sql.NullInt64
 	if err := rs.Scan(&o.ID, &o.OptionSetID, &parentID, &o.Label, &o.Value,
-		&o.SortOrder, &enabled); err != nil {
+		&o.Color, &o.SortOrder, &enabled); err != nil {
 		return o, err
 	}
 	o.Enabled = enabled == 1
@@ -516,6 +530,16 @@ func validateOptionBody(label, value string) string {
 	}
 	return ""
 }
+
+// validOptionColor 选项颜色：空（未设置）或 #RRGGBB。
+func validOptionColor(c string) bool {
+	if c == "" {
+		return true
+	}
+	return optionColorRe.MatchString(c)
+}
+
+var optionColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 // setIDOr404 解析路径 ID 并确认选项集存在。
 func (h *Options) setIDOr404(w http.ResponseWriter, r *http.Request) (int64, bool) {

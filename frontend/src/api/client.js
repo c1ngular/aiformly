@@ -64,6 +64,20 @@ export function setPasswordMinLength(n) {
   }
 }
 
+// 周起始日（first_day_of_week）：0=周日 1=周一；来自 /api/app-config 的运行时设置
+//（系统设置可调），供日期类选择器 first-day-of-week 使用；未拉取到时回退 1（周一）
+let firstDayOfWeek = 1
+
+export function getFirstDayOfWeek() {
+  return firstDayOfWeek
+}
+
+export function setFirstDayOfWeek(n) {
+  if (n === 0 || n === 1) {
+    firstDayOfWeek = n
+  }
+}
+
 // 从 cookie 中读取指定名称的值（登录后服务端下发 aiformly_session_csrf）
 // 供组件内的原生 fetch（如文件下载）自行携带 CSRF 头
 export function getCookie(name) {
@@ -143,6 +157,7 @@ export const api = {
       setAppCompany(cfg.company)
       setAppVersion(cfg.version)
       setPasswordMinLength(cfg.password_min_length)
+      setFirstDayOfWeek(cfg.first_day_of_week)
     } catch {
       // 应用配置拉取失败不影响登录，沿用缺省名称
     }

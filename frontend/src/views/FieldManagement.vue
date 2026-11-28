@@ -191,6 +191,7 @@ const formRef = ref(null)
 const form = reactive({
   name: '',
   tips: '',
+  default_value: '',
   key: '',
   field_type: 'text',
   required: false,
@@ -230,6 +231,25 @@ const fieldTypeOptions = computed(() =>
 
 // 仅需要选项集的类型显示关联选项集
 const showOptionSet = computed(() => needsOptionSet(form.field_type))
+
+// 默认值：单值类型支持（上传/多选/区间不支持，与服务端一致）；user 仅单选；
+// 配置校验（如 select 值 ∈ 启用选项）由服务端在字段保存时执行
+const showDefault = computed(() => defaultAllowed(form.field_type))
+
+function defaultAllowed(code) {
+  const def = typeDef(code)
+  if (!def || def.storage === 'file') return false
+  if (['multiselect', 'daterange', 'timerange'].includes(code)) return false
+  if (code === 'user') return Number(form.config.multiple || 0) === 0
+  return true
+}
+
+function defaultPlaceholder(code) {
+  if (code === 'color') return '#RRGGBB'
+  if (code === 'select') return '选项的存储值'
+  if (code === 'user') return '用户 ID（数字）'
+  return ''
+}
 
 // 唯一开关：类型支持（supports_unique）才显示；user 类型还需单选（multiple=0）
 const showUnique = computed(() => uniqueSupported(form.field_type))
@@ -277,6 +297,7 @@ function openCreate() {
   Object.assign(form, {
     name: '',
     tips: '',
+    default_value: '',
     key: '',
     field_type: 'text',
     required: false,
@@ -295,6 +316,7 @@ function openEdit(row) {
   Object.assign(form, {
     name: row.name,
     tips: row.tips || '',
+    default_value: row.default_value || '',
     key: row.key,
     field_type: row.field_type,
     required: row.required,
@@ -328,6 +350,7 @@ async function onSave() {
   const body = {
     name: form.name,
     tips: form.tips,
+    default_value: form.default_value,
     key: form.key,
     field_type: form.field_type,
     required: form.required,
@@ -493,6 +516,40 @@ onMounted(async () => {
             v-model="form.field_type"
             :options="fieldTypeOptions"
             @change="onFieldTypeChange"
+          />
+        </t-form-item>
+        <t-form-item v-if="showDefault" label="默认值" name="default_value">
+          <t-switch
+            v-if="form.field_type === 'switch'"
+            :value="form.default_value === '1'"
+            @change="(v) => (form.default_value = v ? '1' : '0')"
+          />
+          <t-date-picker
+            v-else-if="form.field_type === 'date'"
+            v-model="form.default_value"
+            clearable
+            style="width: 100%"
+          />
+          <t-date-picker
+            v-else-if="form.field_type === 'datetime'"
+            v-model="form.default_value"
+            clearable
+            enable-time-picker
+            format="YYYY-MM-DD HH:mm:ss"
+            style="width: 100%"
+          />
+          <t-time-picker
+            v-else-if="form.field_type === 'time'"
+            v-model="form.default_value"
+            clearable
+            :format="form.config.with_seconds === 1 ? 'HH:mm:ss' : 'HH:mm'"
+            style="width: 100%"
+          />
+          <t-input
+            v-else
+            v-model="form.default_value"
+            clearable
+            :placeholder="defaultPlaceholder(form.field_type)"
           />
         </t-form-item>
         <t-form-item label="必填" name="required">

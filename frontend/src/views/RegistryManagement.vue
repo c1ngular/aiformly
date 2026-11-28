@@ -192,7 +192,10 @@
           <t-textarea
             v-else-if="f.field_type === 'textarea'"
             v-model="formModel[f.id]"
-            :autosize="{ minRows: 3 }"
+            :autosize="{
+              minRows: Number(configOf(f).min_rows) || 3,
+              maxRows: Number(configOf(f).max_rows) > 0 ? Number(configOf(f).max_rows) : undefined,
+            }"
             :maxlength="Number(configOf(f).max_length) || undefined"
             :placeholder="configOf(f).placeholder || ''"
           />
@@ -213,6 +216,8 @@
             v-else-if="f.field_type === 'date'"
             v-model="formModel[f.id]"
             clearable
+            :presets="presetsOf(f, false)"
+            :first-day-of-week="getFirstDayOfWeek()"
             style="width: 200px"
           />
           <t-date-picker
@@ -221,6 +226,8 @@
             clearable
             enable-time-picker
             format="YYYY-MM-DD HH:mm:ss"
+            :presets="presetsOf(f, false)"
+            :first-day-of-week="getFirstDayOfWeek()"
             style="width: 240px"
           />
           <!-- 时间 -->
@@ -228,13 +235,15 @@
             v-else-if="f.field_type === 'time'"
             v-model="formModel[f.id]"
             clearable
-            format="HH:mm"
+            :format="configOf(f).with_seconds === 1 ? 'HH:mm:ss' : 'HH:mm'"
             style="width: 160px"
           />
           <!-- 起止区间：值存 "start,end"，双端选择器经 rangeValueOf/setRangeValue 转换 -->
           <t-date-range-picker
             v-else-if="f.field_type === 'daterange'"
             clearable
+            :presets="presetsOf(f, true)"
+            :first-day-of-week="getFirstDayOfWeek()"
             :value="rangeValueOf(f)"
             @change="(v) => setRangeValue(f, v)"
             style="width: 280px"
@@ -242,7 +251,7 @@
           <t-time-range-picker
             v-else-if="f.field_type === 'timerange'"
             clearable
-            format="HH:mm"
+            :format="configOf(f).with_seconds === 1 ? 'HH:mm:ss' : 'HH:mm'"
             :value="rangeValueOf(f)"
             @change="(v) => setRangeValue(f, v)"
             style="width: 240px"
@@ -311,7 +320,7 @@
             multiple
             :min-collapsed-num="3"
             :data="treeChoices(f)"
-            :tree-props="{ keys: { label: 'label', value: 'value', children: 'children' }, checkStrictly: anyNodeSelectable(f) }"
+            :tree-props="{ keys: { label: 'label', value: 'value', children: 'children' }, checkStrictly: anyNodeSelectable(f), expandLevel: Number(configOf(f).expand_level) || 0 }"
           />
           <!-- 人员 -->
           <t-select
@@ -323,24 +332,26 @@
             :min-collapsed-num="3"
             :options="userChoices"
           />
-          <!-- 上传：受控文件列表；image 类用 image-flow 缩略图墙，其余文件列表 -->
+          <!-- 上传：受控文件列表；image 类用 image-flow 缩略图墙，其余文件列表（文档/压缩包支持拖拽） -->
           <t-upload
             v-else-if="isUpload(f)"
             :accept="acceptOf(f)"
             :request-method="uploadRequest(f)"
             :max="Number(configOf(f).max_count) || 5"
             :theme="f.field_type === 'image' ? 'image-flow' : 'file'"
+            :draggable="configOf(f).draggable === 1"
             :files="uploadFilesOf(f)"
             @change="(ctx) => onUploadChange(f, ctx)"
             tips="上传成功后自动入库，可多次添加"
           />
           <!-- 富文本 -->
           <div v-else-if="f.field_type === 'richtext'" class="richtext-area">
-            <Toolbar class="richtext-toolbar" :editor="editorOf(f)" :default-config="toolbarConfig" />
+            <Toolbar class="richtext-toolbar" :editor="editorOf(f)" :default-config="toolbarConfigOf(f)" />
             <Editor
               v-model="formModel[f.id]"
               class="richtext-editor"
               :default-config="editorConfig(f)"
+              :style="{ height: (Number(configOf(f).height) || 300) + 'px', overflowY: 'hidden' }"
               @on-created="(editor) => onEditorCreated(f, editor)"
             />
           </div>
@@ -366,7 +377,7 @@ import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'v
 import { useRoute, useRouter } from 'vue-router'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
-import api, { getCookie } from '../api/client'
+import api, { getCookie, getFirstDayOfWeek } from '../api/client'
 import { themeMode } from '../theme'
 
 const route = useRoute()
@@ -484,6 +495,18 @@ function optionLabelPath(setId, value) {
   return parts.join(' / ')
 }
 
+function optionLabelHtml(field, value) {
+  const set = optionsBySet[field.option_set_id]
+  const opt = set?.byValue[value]
+  const label = opt ? opt.label : value
+  // 选项颜色色点（color 经服务端 #RRGGBB 校验，此处二次防御后才可入 style）
+  const dot =
+    opt?.color && /^#[0-9a-fA-F]{6}$/.test(opt.color)
+      ? `<i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${esc(opt.color)};border:1px solid var(--td-component-stroke);margin-right:5px;vertical-align:-1px"></i>`
+      : ''
+  return dot + esc(label)
+}
+
 function stripHtml(html) {
   return String(html).replace(/<[^>]*>/g, '').trim() || '（富文本）'
 }
@@ -494,9 +517,10 @@ function formatCell(field, raw) {
     String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   switch (field.field_type) {
     case 'select':
-      return esc(isTreeSet(field) ? optionLabelPath(field.option_set_id, raw) : optionLabel(field.option_set_id, raw))
+      if (isTreeSet(field)) return esc(optionLabelPath(field.option_set_id, raw))
+      return optionLabelHtml(field, raw)
     case 'multiselect':
-      return esc(raw.split(',').map((v) => optionLabel(field.option_set_id, v)).join('、'))
+      return raw.split(',').map((v) => optionLabelHtml(field, v)).join('、')
     case 'user':
       return esc(raw.split(',').map((id) => userName(id)).join('、'))
     case 'richtext':
@@ -704,7 +728,14 @@ const formRules = computed(() => {
 })
 
 const editors = reactive({}) // fieldId -> editor 实例（富文本销毁用）
-const toolbarConfig = { excludeKeys: ['group-video'] }
+
+// 工具栏预设：full 全功能（仅排除视频）；simple 精简（去图片/视频/表格/代码块等）
+const SIMPLE_TOOLBAR_EXCLUDE = ['group-image', 'group-video', 'group-table', 'codeBlock', 'todo', 'emotion', 'fullScreen']
+
+function toolbarConfigOf(f) {
+  const simple = configOf(f).toolbar === 'simple'
+  return { excludeKeys: simple ? SIMPLE_TOOLBAR_EXCLUDE : ['group-video'] }
+}
 
 // 抽屉关闭时销毁富文本实例（destroy-on-close 卸载内容，vue 组件自行 destroy），
 // 清空映射避免残留已销毁实例被 toolbar/modal 引用（"Cannot find textarea instance"）
@@ -734,6 +765,56 @@ const rangeValueOf = (f) => {
 }
 const setRangeValue = (f, v) => {
   formModel[f.id] = Array.isArray(v) && v.length === 2 ? `${v[0]},${v[1]}` : ''
+}
+
+// 日期快捷项：presets 配置（逗号分隔 token，词表与服务端一致）→ TDesign presets
+const PRESET_LABELS = {
+  today: '今天',
+  yesterday: '昨天',
+  this_week: '本周',
+  last_week: '上周',
+  this_month: '本月',
+  last_month: '上月',
+}
+
+function presetValue(token, isRange) {
+  const now = new Date()
+  const yday = new Date(now)
+  yday.setDate(now.getDate() - 1)
+  const mondayOffset = now.getDay() === 0 ? 6 : now.getDay() - 1
+  const weekStart = new Date(now)
+  weekStart.setDate(now.getDate() - mondayOffset)
+  const lastWeekStart = new Date(weekStart)
+  lastWeekStart.setDate(weekStart.getDate() - 7)
+  const lastWeekEnd = new Date(lastWeekStart)
+  lastWeekEnd.setDate(lastWeekStart.getDate() + 6)
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
+  const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+  const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0)
+  let s = now
+  let e = now
+  switch (token) {
+    case 'today': break
+    case 'yesterday': s = e = yday; break
+    case 'this_week': s = weekStart; e = now; break
+    case 'last_week': s = lastWeekStart; e = lastWeekEnd; break
+    case 'this_month': s = monthStart; e = now; break
+    case 'last_month': s = lastMonthStart; e = lastMonthEnd; break
+    default: return undefined
+  }
+  return isRange ? [s, e] : s
+}
+
+function presetsOf(f, isRange) {
+  const raw = String(configOf(f).presets || '').trim()
+  if (!raw) return undefined
+  const out = {}
+  for (const tok of raw.split(',')) {
+    const t = tok.trim()
+    if (!PRESET_LABELS[t]) continue
+    out[PRESET_LABELS[t]] = () => presetValue(t, isRange)
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 function acceptOf(f) {
@@ -790,11 +871,11 @@ function editorOf(f) {
 }
 
 function editorConfig(f) {
-  void f
+  const cfg = configOf(f)
   // wangEditor 要求每个编辑器实例拥有独立的 config 对象（共享引用会导致
   // 多编辑器场景下 modal/hoverbar 状态串扰，报 "Cannot find textarea instance"）
   return {
-    placeholder: '输入富文本内容',
+    placeholder: cfg.placeholder || '输入富文本内容',
     MENU_CONF: {
       // 内置"上传图片"走我们自己的 /api/uploads（否则报"没有配置上传地址"）
       uploadImage: {
@@ -851,13 +932,18 @@ function onUploadChange(f, ctx) {
     .filter((id) => id != null)
 }
 
-function resetForm() {
+function resetForm(useDefaults = true) {
   for (const k of Object.keys(formModel)) delete formModel[k]
   for (const f of fields.value) {
     if (isUpload(f) || f.field_type === 'multiselect') formModel[f.id] = []
     else if (f.field_type === 'user' && configOf(f).multiple === 1) formModel[f.id] = []
     else if (f.field_type === 'richtext') formModel[f.id] = ''
     else formModel[f.id] = undefined
+    // 默认值预填（仅新建生效；openEdit 传 false，随后按存量覆盖）
+    const dv = f.default_value
+    if (useDefaults && dv) {
+      formModel[f.id] = f.field_type === 'number' || f.field_type === 'rate' ? Number(dv) : dv
+    }
   }
 }
 
@@ -870,7 +956,7 @@ function openCreate() {
 async function openEdit(row) {
   const detail = await api.get(`/api/entries/${row.id}`)
   editingId.value = row.id
-  resetForm()
+  resetForm(false)
   for (const f of fields.value) {
     const raw = detail.values[String(f.id)]
     if (raw == null || raw === '') continue

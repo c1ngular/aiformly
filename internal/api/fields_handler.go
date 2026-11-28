@@ -33,6 +33,7 @@ type Field struct {
 	Key            string          `json:"key"`
 	Name           string          `json:"name"`
 	Tips           string          `json:"tips"`
+	DefaultValue   string          `json:"default_value"`
 	FieldType      string          `json:"field_type"`
 	Required       bool            `json:"required"`
 	Unique         bool            `json:"unique"`
@@ -56,7 +57,7 @@ func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.handle.Query(`
 		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
-		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, tips
+		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, default_value, tips
 		FROM fields WHERE registry_type_id = ?
 		ORDER BY sort_order, id`, typeID)
 	if err != nil {
@@ -88,15 +89,16 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Key         string          `json:"key"`
-		Name        string          `json:"name"`
-		Tips        string          `json:"tips"`
-		FieldType   string          `json:"field_type"`
-		Required    bool            `json:"required"`
-		Unique      bool            `json:"unique"`
-		OptionSetID *int64          `json:"option_set_id"`
-		Config      json.RawMessage `json:"config"`
-		Enabled     *bool           `json:"enabled"`
+		Key          string          `json:"key"`
+		Name         string          `json:"name"`
+		Tips         string          `json:"tips"`
+		DefaultValue string          `json:"default_value"`
+		FieldType    string          `json:"field_type"`
+		Required     bool            `json:"required"`
+		Unique       bool            `json:"unique"`
+		OptionSetID  *int64          `json:"option_set_id"`
+		Config       json.RawMessage `json:"config"`
+		Enabled      *bool           `json:"enabled"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -148,6 +150,21 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		optionSetID = nil
 	}
 
+	// 默认值校验：仅单值类型支持（上传/多选/区间除外）；有选项集/用户引用时查库验证
+	body.DefaultValue = strings.TrimSpace(body.DefaultValue)
+	if body.DefaultValue != "" {
+		if !defaultAllowed(def) {
+			Error(w, http.StatusBadRequest, "该字段类型不支持默认值（上传/多选/区间类型不可设默认值）")
+			return
+		}
+		if err := fields.ValidateValueFull(h.handle, fields.FieldRef{
+			FieldType: def.Code, Config: configJSON, OptionSetID: optionSetID,
+		}, body.DefaultValue); err != nil {
+			Error(w, http.StatusBadRequest, "默认值不合法: "+err.Error())
+			return
+		}
+	}
+
 	enabled := true
 	if body.Enabled != nil {
 		enabled = *body.Enabled
@@ -169,10 +186,10 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`
-		INSERT INTO fields (registry_type_id, key, name, tips, field_type, required, unique_flag,
+		INSERT INTO fields (registry_type_id, key, name, tips, default_value, field_type, required, unique_flag,
 		                    option_set_id, config, sort_order, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		typeID, body.Key, body.Name, body.Tips, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		typeID, body.Key, body.Name, body.Tips, body.DefaultValue, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
 		optionSetID, configJSON, sortOrder, boolToInt(enabled))
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
@@ -195,7 +212,7 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	row := h.handle.QueryRow(`
 		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
-		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips
+		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, default_value
 		FROM fields WHERE id = ?`, id)
 	field, err := scanField(row)
 	if err != nil {
@@ -219,16 +236,17 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Key         string          `json:"key"`
-		Name        string          `json:"name"`
-		Tips        string          `json:"tips"`
-		FieldType   string          `json:"field_type"`
-		Required    bool            `json:"required"`
-		Unique      bool            `json:"unique"`
-		OptionSetID *int64          `json:"option_set_id"`
-		Config      json.RawMessage `json:"config"`
-		SortOrder   int             `json:"sort_order"`
-		Enabled     bool            `json:"enabled"`
+		Key          string          `json:"key"`
+		Name         string          `json:"name"`
+		Tips         string          `json:"tips"`
+		DefaultValue string          `json:"default_value"`
+		FieldType    string          `json:"field_type"`
+		Required     bool            `json:"required"`
+		Unique       bool            `json:"unique"`
+		OptionSetID  *int64          `json:"option_set_id"`
+		Config       json.RawMessage `json:"config"`
+		SortOrder    int             `json:"sort_order"`
+		Enabled      bool            `json:"enabled"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -306,6 +324,21 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		optionSetID = nil
 	}
 
+	// 默认值校验：仅单值类型支持（上传/多选/区间除外）；有选项集/用户引用时查库验证
+	body.DefaultValue = strings.TrimSpace(body.DefaultValue)
+	if body.DefaultValue != "" {
+		if !defaultAllowed(def) {
+			Error(w, http.StatusBadRequest, "该字段类型不支持默认值（上传/多选/区间类型不可设默认值）")
+			return
+		}
+		if err := fields.ValidateValueFull(h.handle, fields.FieldRef{
+			FieldType: def.Code, Config: configJSON, OptionSetID: optionSetID,
+		}, body.DefaultValue); err != nil {
+			Error(w, http.StatusBadRequest, "默认值不合法: "+err.Error())
+			return
+		}
+	}
+
 	// 换绑选项集需检查存量值（旧集合的值按新集合渲染会成孤儿数据）
 	if oldType == body.FieldType && optionSetID != nil &&
 		(!oldOptionSetID.Valid || oldOptionSetID.Int64 != *optionSetID) {
@@ -344,11 +377,11 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`
-		UPDATE fields SET key = ?, name = ?, tips = ?, field_type = ?, required = ?, unique_flag = ?,
+		UPDATE fields SET key = ?, name = ?, tips = ?, default_value = ?, field_type = ?, required = ?, unique_flag = ?,
 		                  option_set_id = ?, config = ?, sort_order = ?, enabled = ?,
 		                  updated_at = datetime('now')
 		WHERE id = ?`,
-		body.Key, body.Name, body.Tips, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
+		body.Key, body.Name, body.Tips, body.DefaultValue, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
 		optionSetID, configJSON, body.SortOrder, boolToInt(body.Enabled), id)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
@@ -494,7 +527,7 @@ func scanField(rs rowScanner) (Field, error) {
 	var config string
 	err := rs.Scan(&f.ID, &f.RegistryTypeID, &f.Key, &f.Name, &f.FieldType,
 		&required, &uniqueFlag, &optionSetID, &config, &f.SortOrder, &enabled, &f.CreatedAt, &f.UpdatedAt,
-		&f.Tips)
+		&f.Tips, &f.DefaultValue)
 	if err != nil {
 		return f, err
 	}
@@ -524,6 +557,18 @@ func (h *Fields) optionSetExists(w http.ResponseWriter, id int64) bool {
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM option_sets WHERE id = ?`, id).Scan(&n); err != nil || n == 0 {
 		Error(w, http.StatusBadRequest, "关联的选项集不存在")
+		return false
+	}
+	return true
+}
+
+// defaultAllowed 默认值适用类型：单值类型；上传/多选/区间不支持。
+func defaultAllowed(def *fields.FieldTypeDef) bool {
+	if def.UploadKind() != "" {
+		return false
+	}
+	switch def.Code {
+	case "multiselect", "daterange", "timerange":
 		return false
 	}
 	return true
