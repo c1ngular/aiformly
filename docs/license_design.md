@@ -104,7 +104,7 @@ const (
 | 供应商自己 | ops 台账（§7） | 签发时定 | 续期台账，git log 即发放历史 |
 
 - **联系链路**：普通填报用户 → 本站点超级管理员 → 供应商（商务渠道）。普通用户永远不直接联系供应商；grace 阶段不打扰无能为力的普通用户。
-- 灰掉的按钮必须带原因文案（前端读 `GET /api/license` 的 state 渲染），避免无解释的死按钮产生工单。
+- 灰掉的按钮必须带原因文案（前端读 `GET /api/license` 的 state 渲染），避免无解释的死按钮产生工单。灰按钮覆盖范围：填报页（新增/编辑/删除/批量删除/保存）与类型管理（新增类型）——覆盖用户主流程，其余写页面点击后收到服务端 403 的中文 message toast 形成第二层提示。
 - 不引入邮件/SMTP 提醒——站内无通知渠道就不发明一个；真正的续期提醒发生在供应商台账上。
 - 远期可选：claims 增加 `support_email`，横幅显示"续期遇到问题请联系 xxx@yourcompany.com"；随签名逐客户不同。v1 不做。
 
@@ -211,3 +211,9 @@ ops/vendor-key/
 
 vendor keypair 已生成：私钥 `ops/vendor-key/license.ed25519.key`（gitignored，0600，**需加密备份**），
 公钥 `internal/license/pubkey.pem`（入库，编译内嵌）。
+
+验证记录（2026-11-29）：全量门禁（gofmt/vet/build/go test -race）通过；独立代码评审修复
+2 项 SHOULD-FIX（原子落盘、前端只读条件）后提交 3184373；dev 模式端到端浏览器验证
+（license.file 启用的临时配置 + licensegen 签发的 valid/grace/expired 三态）全通过：
+启动门禁、授权卡片、琥珀/红横幅、灰按钮带 tooltip、expired 下 API 403 与豁免端点、
+续期上传立即恢复 valid——详见 git 提交历史。

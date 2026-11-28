@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
+import { licenseReadonly } from '../api/license'
 
 // ========== 列表 ==========
 const types = ref([])
@@ -176,12 +177,17 @@ const columns = [
             <SearchIcon />
           </template>
         </t-input>
-        <t-button theme="primary" @click="openCreate">
-          <template #icon>
-            <AddIcon />
-          </template>
-          新增类型
-        </t-button>
+        <t-tooltip
+          :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
+          :disabled="!licenseReadonly"
+        >
+          <t-button theme="primary" :disabled="licenseReadonly" @click="openCreate">
+            <template #icon>
+              <AddIcon />
+            </template>
+            新增类型
+          </t-button>
+        </t-tooltip>
       </t-space>
     </template>
 
