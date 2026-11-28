@@ -24,6 +24,10 @@ app:
   # 缺省 themes/（systemd 单元已设 WorkingDirectory=<应用目录>/current），一般无需配置。
   # theme_dir: ""
 
+  # 每部署品牌图标（可选）：指向部署自有 favicon 文件（svg/png/ico），登录页
+  # 与浏览器标签展示。留空 = 内嵌缺省图标；文件缺失自动回退内嵌（fail-open）。
+  # favicon_file: "/etc/aiformly/branding/favicon.svg"
+
 server:
   host: "0.0.0.0"
   port: 443

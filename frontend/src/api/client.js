@@ -14,6 +14,8 @@ export function setAppName(name) {
   if (name && typeof name === 'string') {
     appName = name
     localStorage.setItem('aiformly_app_name', name)
+    // 浏览器标签页标题随部署应用名（index.html 静态标题仅为首屏缺省）
+    document.title = name
   }
 }
 

@@ -38,6 +38,10 @@ type AppConfig struct {
 	// ThemeDir 主题 CSS 目录覆盖；留空按进程工作目录下 themes/ 解析
 	//（systemd 单元已设 WorkingDirectory=<应用目录>/current，Bundle 内含 themes/）。
 	ThemeDir string `yaml:"theme_dir"`
+	// FaviconFile 每部署品牌图标文件路径（svg/png/ico）：配置后由服务端接管
+	// /favicon.svg（登录页与浏览器标签图标）；留空使用内嵌缺省图标。
+	// 文件缺失/不可读时请求期回退内嵌缺省（fail-open，装饰性配置不阻断启动）。
+	FaviconFile string `yaml:"favicon_file"`
 }
 
 // AppDefaultName 系统名称缺省值（app.yaml 未配置 app.name 时回退项目中文名）。

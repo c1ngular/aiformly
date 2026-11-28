@@ -28,6 +28,11 @@ func newRouter(cfg *config.Config, handle *sql.DB) http.Handler {
 	mux.HandleFunc("POST /api/auth/login", authH.Login)
 	// 界面主题预设（公开无认证）：登录页同样需要主题；CSS 无敏感信息
 	mux.HandleFunc("GET /theme.css", api.NewTheme(cfg).Serve)
+	// 每部署品牌图标（公开无认证）：仅在配置 app.favicon_file 时接管；
+	// 未配置时由下方 SPA 静态服务直接返回内嵌缺省图标
+	if cfg.App.FaviconFile != "" {
+		mux.HandleFunc("GET /favicon.svg", api.NewFavicon(cfg).Serve)
+	}
 
 	// 受会话保护的端点
 	authed := http.NewServeMux()
