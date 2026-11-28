@@ -62,6 +62,54 @@ func TestNormalizeConfigTypeMismatch(t *testing.T) {
 	}
 }
 
+func TestPrintVisibleConfigAllTypes(t *testing.T) {
+	// 公共配置项：所有类型 schema 均含 print_visible，且缺省默认显示
+	for _, d := range catalog {
+		found := false
+		for _, p := range d.ConfigSchema {
+			if p.Key == "print_visible" {
+				found = true
+				if p.Default == nil || p.Default != float64(1) {
+					t.Fatalf("类型 %s print_visible 默认值 = %v, want 1", d.Code, p.Default)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("类型 %s 缺少公共配置项 print_visible", d.Code)
+		}
+	}
+	// 缺省补默认值 1
+	out, err := def(t, "text").NormalizeConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	_ = json.Unmarshal([]byte(out), &m)
+	if m["print_visible"].(float64) != 1 {
+		t.Fatalf("print_visible 默认 = %v, want 1", m["print_visible"])
+	}
+	// 显式 0（打印隐藏）合法；2 越界报错
+	out, err = def(t, "text").NormalizeConfig(json.RawMessage(`{"print_visible": 0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal([]byte(out), &m)
+	if m["print_visible"].(float64) != 0 {
+		t.Fatalf("print_visible 显式 0 被改写: %v", m["print_visible"])
+	}
+	if _, err := def(t, "document").NormalizeConfig(json.RawMessage(`{"print_visible": 2}`)); err == nil {
+		t.Fatal("print_visible=2 应越界报错")
+	}
+	// 存量数据兜底：ParseConfig 对缺省 print_visible 补默认值
+	cfg, err := ParseConfig(def(t, "text"), `{"max_length":100}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg["print_visible"].(float64) != 1 {
+		t.Fatalf("ParseConfig print_visible 兜底 = %v, want 1", cfg["print_visible"])
+	}
+}
+
 // ---------- ValidateValue（纯格式） ----------
 
 func TestValidateText(t *testing.T) {

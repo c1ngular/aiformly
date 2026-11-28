@@ -70,6 +70,19 @@ var presetTokens = func() map[string]bool {
 	return m
 }()
 
+// printVisibleParam 公共配置项：详情页打印视图的字段级可见开关（0 隐藏 / 1 显示，默认显示）。
+// 注册进全部字段类型的 ConfigSchema（buildCatalog 统一追加），
+// 字段编辑抽屉按 schema 自动渲染，NormalizeConfig/ParseConfig 自动校验并补默认值。
+var printVisibleParam = ConfigParam{
+	Key:     "print_visible",
+	Type:    "number",
+	Control: "switch",
+	Label:   "打印时可见",
+	Min:     fl(0),
+	Max:     fl(1),
+	Default: float64(1),
+}
+
 // buildCatalog 声明全部内置字段类型。
 // 值校验只做纯格式检查；选项集/用户/上传 id 的引用有效性由 ValidateValueFull 查库校验。
 func buildCatalog() []*FieldTypeDef {
@@ -94,7 +107,7 @@ func buildCatalog() []*FieldTypeDef {
 		}
 		return nil
 	}
-	return []*FieldTypeDef{
+	defs := []*FieldTypeDef{
 		{
 			Code: "text", Name: "单行文本", Storage: "text",
 			SupportsUnique: true,
@@ -295,6 +308,11 @@ func buildCatalog() []*FieldTypeDef {
 			validate:     uploadValidate,
 		},
 	}
+	// 公共配置项统一注册：每类型每字段独立打印可见开关
+	for _, def := range defs {
+		def.ConfigSchema = append(def.ConfigSchema, printVisibleParam)
+	}
+	return defs
 }
 
 func init() {

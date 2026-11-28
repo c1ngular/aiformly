@@ -32,7 +32,7 @@
 
         <t-descriptions :column="printing ? 1 : 2" bordered>
           <t-descriptions-item
-            v-for="f in fields"
+            v-for="f in printFields"
             :key="f.id"
             :label="f.name"
             :span="detailSpan(f)"
@@ -40,13 +40,16 @@
             <!-- 空值统一占位 -->
             <span v-if="isEmpty(f)">—</span>
 
-            <!-- 是否 -->
+            <!-- 是否：打印用纯文本（标签边框在纸面上是噪声） -->
+            <span v-else-if="f.field_type === 'switch' && printing">{{ rawVal(f) === '1' ? '是' : '否' }}</span>
             <t-tag
               v-else-if="f.field_type === 'switch'"
               :theme="rawVal(f) === '1' ? 'success' : 'default'"
               variant="light"
             >{{ rawVal(f) === '1' ? '是' : '否' }}</t-tag>
 
+            <!-- 评分：打印用文本（灰色半星打印失真且丢精度） -->
+            <span v-else-if="f.field_type === 'rate' && printing">{{ rateText(f) }}</span>
             <!-- 评分（组件无 readonly，disabled 呈现只读态） -->
             <t-rate
               v-else-if="f.field_type === 'rate'"
@@ -116,6 +119,18 @@
               >
                 <t-image :src="uploadUrl(id)" fit="cover" shape="round"></t-image>
               </span>
+            </div>
+
+            <!-- 上传类打印统一退化为文件名链接（播放器在纸面无意义；图片保留缩略图） -->
+            <div v-else-if="printing && isUpload(f)" class="file-list">
+              <t-link
+                v-for="id in uploadIds(f)"
+                :key="id"
+                :href="uploadUrl(id)"
+                target="_blank"
+                rel="noopener"
+                hover="color"
+              >{{ uploadName(id) }}</t-link>
             </div>
 
             <!-- 视频 / 音频 -->
@@ -251,6 +266,15 @@ const printing = ref(false)
 const onBeforePrint = () => (printing.value = true)
 const onAfterPrint = () => (printing.value = false)
 const printView = () => window.print()
+
+// 打印字段集：仅含「打印时可见」开启的字段（字段配置 print_visible，缺省视为可见）；
+// Web 视图始终展示全部字段
+const printVisible = (f) => configOf(f).print_visible !== 0
+const printFields = computed(() =>
+  printing.value ? fields.value.filter(printVisible) : fields.value,
+)
+// 评分打印文本（灰色半星在纸面失真且丢精度）
+const rateText = (f) => `${Number(rawVal(f))} / ${Number(configOf(f).max) || 5}`
 
 // ========== 数据加载 ==========
 async function load() {

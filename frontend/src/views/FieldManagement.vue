@@ -335,8 +335,14 @@ function openEdit(row) {
   })
   // config 由后端以 json.RawMessage 输出（API 返回即对象；历史数据兼容字符串），
   // 直接 JSON.parse 对象会抛错被吞成 {}，导致编辑保存时把自定义 config 重置为默认
-  form.config =
+  const parsed =
     row.config && typeof row.config === 'object' ? { ...row.config } : parseConfigSafe(row.config)
+  // 存量字段可能早于新增 schema 配置项（如 print_visible）：补齐带默认值的缺失键，
+  // 避免 v-model 收到 undefined（t-switch custom-value [1,0] 下开关状态异常）
+  for (const p of typeDef(row.field_type)?.config_schema || []) {
+    if (p.default !== undefined && parsed[p.key] === undefined) parsed[p.key] = p.default
+  }
+  form.config = parsed
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
 }

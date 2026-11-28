@@ -91,6 +91,10 @@ type FieldTypeDef struct {
   带 `kind` 格式约束（regex / date / presets），字段保存时即校验配置本身合法性（非法正则/
   非法日期/非法快捷项 token 拒绝）；`layout` 为 enum 约束（`ConfigParam.Enum`），非法取值
   同样保存时拒绝。presets 词表：today/yesterday/this_week/last_week/this_month/last_month。
+- 公共配置项 `print_visible`（所有类型，2026-11-29）：详情页打印视图的字段级可见开关，
+  0 隐藏 / 1 显示（默认 1），buildCatalog 统一注册进全部类型 schema；打印时隐藏的字段
+  在 Web 视图不受影响。打印渲染随类型自然退化：rate → 文本 `值 / 满分`、switch → 纯文本
+  是/否、video/audio → 文件名链接（播放器纸面无意义），其余类型与 Web 一致（图片保留缩略图）。
 - 字段级 `tips` 说明（迁移 0012）：控件下方说明文字，对所有类型生效，与 required 同层
   （字段属性而非类型 config），≤ 200 字符，前端经 t-form-item help 渲染。
 - 字段级 `default_value` 默认值（迁移 0013）：新建填报时预填（编辑不受影响）；仅单值类型
