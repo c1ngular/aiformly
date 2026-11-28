@@ -48,11 +48,6 @@ func (d *FieldTypeDef) UploadKind() string {
 	return ""
 }
 
-// 是传多值（逗号分隔）的类型。
-func (d *FieldTypeDef) isMultiValue() bool {
-	return d.Code == "multiselect" || d.isUpload() || d.Code == "user"
-}
-
 func (d *FieldTypeDef) isUpload() bool { return d.Storage == "file" }
 
 var (

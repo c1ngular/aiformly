@@ -510,6 +510,9 @@ onMounted(async () => {
           <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
             <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
           </t-form-item>
+          <t-form-item v-else-if="p.control === 'date'" :label="p.label" name="config">
+            <t-date-picker v-model="form.config[p.key]" clearable style="width: 100%" />
+          </t-form-item>
           <t-form-item v-else-if="p.type === 'number'" :label="p.label" name="config">
             <t-input-number
               v-model="form.config[p.key]"
@@ -520,7 +523,11 @@ onMounted(async () => {
             />
           </t-form-item>
           <t-form-item v-else :label="p.label" name="config">
-            <t-input v-model="form.config[p.key]" clearable />
+            <t-input
+              v-model="form.config[p.key]"
+              clearable
+              :placeholder="p.kind === 'regex' ? '正则表达式，如 ^A[0-9]{3}$' : ''"
+            />
           </t-form-item>
         </template>
         <t-form-item label="启用" name="enabled">
