@@ -625,15 +625,12 @@ onMounted(async () => {
             :placeholder="defaultPlaceholder(form.field_type)"
           />
         </t-form-item>
-        <!-- 必填/唯一同行排布；唯一仅支持唯一的类型显示 -->
+        <!-- 必填/唯一各自独立成行；唯一仅支持唯一的类型显示 -->
         <t-form-item label="必填" name="required">
-          <t-space size="large" align="center">
-            <t-switch v-model="form.required" />
-            <span v-if="showUnique" class="unique-toggle">
-              <t-switch v-model="form.unique" />
-              <span class="unique-toggle-label">唯一</span>
-            </span>
-          </t-space>
+          <t-switch v-model="form.required" />
+        </t-form-item>
+        <t-form-item v-if="showUnique" label="唯一" name="unique">
+          <t-switch v-model="form.unique" />
         </t-form-item>
         <t-form-item
           v-if="showOptionSet"
@@ -752,16 +749,6 @@ onMounted(async () => {
   display: flex;
   gap: var(--td-comp-margin-s);
   margin-bottom: var(--td-comp-margin-l);
-}
-.unique-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--td-comp-margin-xs);
-}
-.unique-toggle-label {
-  font: var(--td-font-body-small);
-  color: var(--td-text-color-secondary);
-  user-select: none;
 }
 /* 打印/导出设置卡：区块化排布 */
 .config-card {
