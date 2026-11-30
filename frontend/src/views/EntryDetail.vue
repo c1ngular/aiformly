@@ -31,7 +31,7 @@
               >编辑</t-button>
             </t-tooltip>
             <t-button variant="outline" @click="printView">打印</t-button>
-            <t-tooltip content="遵循打印可见字段与呈现形态；提交/更新信息、隐藏空字段跟随当前视图开关">
+            <t-tooltip content="遵循打印可见字段与呈现形态；提交/更新信息、隐藏空字段、列数/独占整行跟随当前视图设置">
               <t-button variant="outline" :loading="exporting" @click="exportDoc">导出 Word</t-button>
             </t-tooltip>
           </t-space>
@@ -227,7 +227,7 @@ async function printView() {
 
 // ========== 导出 Word（服务端渲染 .doc，打印口径所见即所得） ==========
 // 字段集/呈现形态由服务端按 print_visible/print_style 决定；
-// 提交/更新信息行与「不显示空字段」跟随当前视图开关（查询参数传入）
+// 提交/更新信息行、「不显示空字段」、列数跟随当前视图开关与网格设置
 const exporting = ref(false)
 async function exportDoc() {
   exporting.value = true
@@ -236,7 +236,11 @@ async function exportDoc() {
       showSubmitMeta.value && 'submitted',
       showUpdateMeta.value && 'updated',
     ].filter(Boolean).join(',')
-    const params = new URLSearchParams({ meta, empty: hideEmpty.value ? 'hide' : 'show' })
+    const params = new URLSearchParams({
+      meta,
+      empty: hideEmpty.value ? 'hide' : 'show',
+      col: String(columns.value),
+    })
     const res = await fetch(`/api/entries/${entry.value.id}/export/doc?${params}`, {
       credentials: 'same-origin',
     })

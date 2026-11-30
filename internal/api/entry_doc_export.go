@@ -6,9 +6,8 @@ package api
 //   - 呈现形态：按字段 print_style 退化（图片缩略图/文件名链接、富文本/纯文本、
 //     评分文本/星级、颜色色块/纯 HEX、链接可点击/纯文本），与前端 FieldValueView
 //     打印模式同规则
-//   - 提交/更新信息行、「不显示空字段」：跟随详情页视图开关（前端以查询参数传入），
-//     所见即所得
-//   - 列数/独占整行为网页网格概念，.doc 固定「标签 | 值」两列表格，不适用
+//   - 提交/更新信息行、「不显示空字段」、列数与「独占整行」：跟随详情页视图
+//     开关与网格设置（前端以查询参数传入），所见即所得
 //
 // Word 不执行脚本；富文本入库时已过服务端 bluemonday 净化，可直接内嵌。
 
@@ -109,8 +108,14 @@ func (h *Export) EntryDoc(w http.ResponseWriter, r *http.Request) {
 		uploadDir: h.entries.cfg.Security.Upload.Dir,
 	}
 
+	// 列数跟随详情页网格（col=1..4，缺省 1 与详情页默认一致）
+	col := 1
+	if v, err := strconv.Atoi(q.Get("col")); err == nil && v >= 1 && v <= 4 {
+		col = v
+	}
+
 	body := doc.render(typeName, e, briefs, vals, docMeta{
-		submit: showSubmit, update: showUpdate, hideEmpty: hideEmpty,
+		submit: showSubmit, update: showUpdate, hideEmpty: hideEmpty, col: col,
 	})
 
 	filename := exportFilename("",
@@ -202,6 +207,7 @@ type docMeta struct {
 	submit    bool
 	update    bool
 	hideEmpty bool
+	col       int // 网格列数（跟随详情页 1-4 列）
 }
 
 type docRenderer struct {
@@ -230,6 +236,7 @@ h1 { font-size: 16pt; margin: 0 0 10pt; }
 table { border-collapse: collapse; width: 100%; margin-top: 12pt; }
 td { border: 1px solid #999999; padding: 6pt 8pt; vertical-align: top; }
 td.lbl { width: 140pt; background: #f2f2f2; font-weight: bold; }
+td.blank { border: none; }
 img { max-width: 480px; }
 a { color: #0052d9; }
 </style>
@@ -246,23 +253,91 @@ a { color: #0052d9; }
 		b.WriteString(`<p class="meta">更新人：` + esc(e.UpdatedByName) +
 			"　更新时间：" + esc(e.UpdatedAt) + "</p>")
 	}
-	b.WriteString("<table>")
-	for _, fd := range fs {
-		raw := strings.TrimSpace(vals[fd.Key])
-		if raw == "" && m.hideEmpty {
-			continue
-		}
-		b.WriteString("<tr><td class=\"lbl\">" + esc(fd.Name) + "</td><td>" +
-			d.cellHTML(fd, raw) + "</td></tr>")
+
+	// 网格行组装（对齐详情页打印：列数 m.col、「独占整行」跨满、行尾空洞留白）。
+	// 每个 column 格 = 标签 + 值两个单元格；full_width=1 的字段独占一行。
+	type docCell struct {
+		html    string
+		lbl     bool
+		blank   bool
+		colspan int
 	}
-	// 提交/更新信息以表格行输出，对齐详情页打印行为（字段行之后）
+	// 空字段先过滤，再按网格分组（与前端 hideEmpty 过滤后布局一致）
+	visible := fs
+	if m.hideEmpty {
+		visible = nil
+		for _, fd := range fs {
+			if strings.TrimSpace(vals[fd.Key]) != "" {
+				visible = append(visible, fd)
+			}
+		}
+	}
+	var rows [][]docCell
+	var cur []docCell
+	filled := 0 // 当前行已占 column 格数
+	flush := func() {
+		if filled > 0 && filled < m.col { // 行尾空洞：无边框空白补位
+			cur = append(cur, docCell{blank: true, colspan: (m.col - filled) * 2})
+		}
+		if len(cur) > 0 {
+			rows = append(rows, cur)
+		}
+		cur, filled = nil, 0
+	}
+	for _, fd := range visible {
+		full := false
+		if v, ok := fd.Config["full_width"].(float64); ok {
+			full = v == 1
+		}
+		if full && filled > 0 {
+			flush() // 独占整行放不进剩余格：先结束当前行
+		}
+		span := 1
+		if full {
+			span = m.col
+		}
+		cur = append(cur, docCell{html: esc(fd.Name), lbl: true, colspan: 1},
+			docCell{html: d.cellHTML(fd, strings.TrimSpace(vals[fd.Key])), colspan: span*2 - 1})
+		filled += span
+		if filled >= m.col {
+			flush()
+		}
+	}
+	flush()
+	// 提交/更新信息行独占整行（对齐前端 span=columns，置底输出）
 	if m.submit {
-		b.WriteString("<tr><td class=\"lbl\">提交信息</td><td>提交人：" + esc(e.CreatedByName) +
-			"　提交时间：" + esc(e.CreatedAt) + "</td></tr>")
+		rows = append(rows, []docCell{
+			{html: "提交信息", lbl: true, colspan: 1},
+			{html: "提交人：" + esc(e.CreatedByName) + "　提交时间：" + esc(e.CreatedAt),
+				colspan: m.col*2 - 1},
+		})
 	}
 	if m.update {
-		b.WriteString("<tr><td class=\"lbl\">更新信息</td><td>更新人：" + esc(e.UpdatedByName) +
-			"　更新时间：" + esc(e.UpdatedAt) + "</td></tr>")
+		rows = append(rows, []docCell{
+			{html: "更新信息", lbl: true, colspan: 1},
+			{html: "更新人：" + esc(e.UpdatedByName) + "　更新时间：" + esc(e.UpdatedAt),
+				colspan: m.col*2 - 1},
+		})
+	}
+
+	b.WriteString("<table>")
+	for _, row := range rows {
+		b.WriteString("<tr>")
+		for _, c := range row {
+			span := ""
+			if c.colspan > 1 {
+				span = ` colspan="` + strconv.Itoa(c.colspan) + `"`
+			}
+			switch {
+			case c.blank:
+				b.WriteString(`<td class="blank"` + span + "></td>")
+			case c.lbl:
+				b.WriteString(`<td class="lbl"` + span + ">" + c.html + "</td>")
+			default:
+				b.WriteString("<td" + span + ">" + c.html + "</td>")
+			}
+		}
+		b.WriteString("</tr>")
 	}
 	b.WriteString("</table>\n</body>\n</html>\n")
 	return b.String()
