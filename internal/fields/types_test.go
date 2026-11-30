@@ -254,6 +254,51 @@ func TestExpandLevelEnumConfig(t *testing.T) {
 	}
 }
 
+// TestMaxSelectedEnumConfig 多选「最多可选数」枚举下拉语义（0=不限），
+// 数字字段 min/max 带「留空不限」提示。
+func TestMaxSelectedEnumConfig(t *testing.T) {
+	ms := def(t, "multiselect")
+	var p *ConfigParam
+	for i := range ms.ConfigSchema {
+		if ms.ConfigSchema[i].Key == "max_selected" {
+			p = &ms.ConfigSchema[i]
+			break
+		}
+	}
+	if p == nil {
+		t.Fatal("multiselect 缺少 max_selected 配置项")
+	}
+	if len(p.Enum) != 21 || p.Enum[0] != "0" || p.Enum[20] != "20" {
+		t.Fatalf("max_selected 枚举 = %d 项, want 0..20 共 21 项", len(p.Enum))
+	}
+	if p.EnumLabels["0"] != "不限" || p.EnumLabels["3"] != "最多 3 项" {
+		t.Fatalf("max_selected 标签不符: %v", p.EnumLabels)
+	}
+	if p.Label != "最多可选数" {
+		t.Fatalf("max_selected 标签文案 = %q（0 语义已由下拉自解释）", p.Label)
+	}
+	// 枚举校验：22 被拒，显式 0（不限）合法
+	if _, err := ms.NormalizeConfig(json.RawMessage(`{"max_selected": 22}`)); err == nil {
+		t.Fatal("max_selected=22 应被枚举校验拒绝")
+	}
+	if _, err := ms.NormalizeConfig(json.RawMessage(`{"max_selected": 0}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 数字字段 min/max：留空不限语义以 Hint 呈现
+	num := def(t, "number")
+	for _, cp := range num.ConfigSchema {
+		if cp.Key == "min" || cp.Key == "max" {
+			if cp.Hint == "" {
+				t.Fatalf("number.%s 缺少「留空不限」提示", cp.Key)
+			}
+			if cp.Default != nil {
+				t.Fatalf("number.%s 不应带默认值（缺键 = 不限制）", cp.Key)
+			}
+		}
+	}
+}
+
 func TestStyleParamsByType(t *testing.T) {
 	// 类型级呈现选项：仅存在呈现分歧的类型注册；枚举与默认值固定
 	want := map[string]map[string]struct {

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next'
@@ -227,6 +227,20 @@ function openReset(row) {
   resetVisible.value = true
 }
 
+// 密码变更后清除确认框的过期报错（两次输入是否一致已失效），下次 blur/提交时重校验
+watch(
+  () => createForm.password,
+  () => {
+    if (createForm.confirm_password) createFormRef.value?.clearValidate('confirm_password')
+  },
+)
+watch(
+  () => resetForm.new_password,
+  () => {
+    if (resetForm.confirm_password) resetFormRef.value?.clearValidate('confirm_password')
+  },
+)
+
 async function submitReset() {
   // 提交前统一走表单校验
   if ((await resetFormRef.value.validate()) !== true) return
@@ -416,7 +430,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
           </t-select>
         </t-form-item>
         <t-form-item label="姓名" name="display_name" required-mark>
-          <t-input v-model="createForm.display_name" />
+          <t-input v-model="createForm.display_name" placeholder="如 张三" />
         </t-form-item>
         <t-form-item label="邮箱" name="email">
           <t-input v-model="createForm.email" placeholder="选填" />
@@ -455,7 +469,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
           </t-select>
         </t-form-item>
         <t-form-item label="姓名" name="display_name" required-mark>
-          <t-input v-model="editForm.display_name" />
+          <t-input v-model="editForm.display_name" placeholder="如 张三" />
         </t-form-item>
         <t-form-item label="邮箱" name="email">
           <t-input v-model="editForm.email" placeholder="选填" />

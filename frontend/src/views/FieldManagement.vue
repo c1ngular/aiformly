@@ -250,8 +250,6 @@ function defaultAllowed(code) {
 
 function defaultPlaceholder(code) {
   if (code === 'color') return '#RRGGBB'
-  if (code === 'select') return '选项的存储值'
-  if (code === 'user') return '用户 ID（数字）'
   return ''
 }
 
@@ -363,6 +361,79 @@ function resetConfig(code) {
   }
   form.config = cfg
 }
+
+// 数字配置项清空 = 移除该键：后端缺键即「不限制」（min/max 等 nil-Default 键不会回填 0）
+function clearConfigParam(key, v) {
+  if (v === undefined || v === null || v === '') delete form.config[key]
+}
+
+// ========== 默认值选择器数据 ==========
+// 默认值控件与填报表单同源：单选用选项集真实选项（平铺=下拉/树形=级联），
+// 人员用真实用户列表，杜绝「盲打存储值」。选项集/人员变更时按需拉取并缓存。
+const draftOptionSet = ref(null) // { kind: 'list'|'tree', leafOnly, list }
+const draftUserOptions = ref([]) // [{ id, username, display_name }]
+
+watch(
+  () => [form.field_type, form.option_set_id],
+  async ([ft, sid]) => {
+    if (ft === 'select' && sid) {
+      const [list, setInfo] = await Promise.all([
+        api.get(`/api/option-sets/${sid}/options`),
+        api.get(`/api/option-sets/${sid}`),
+      ])
+      draftOptionSet.value = {
+        kind: setInfo?.kind === 'tree' ? 'tree' : 'list',
+        leafOnly: setInfo?.leaf_only !== false,
+        list,
+      }
+    } else {
+      draftOptionSet.value = null
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => form.field_type,
+  async (ft) => {
+    if (ft === 'user' && !draftUserOptions.value.length) {
+      draftUserOptions.value = await api.get('/api/users/options')
+    }
+  },
+  { immediate: true },
+)
+
+// 平铺集合的默认值选项（仅启用项）
+const draftFlatChoices = computed(() =>
+  (draftOptionSet.value?.list || [])
+    .filter((o) => o.enabled)
+    .map((o) => ({ value: o.value, label: o.label })),
+)
+
+// 树形集合的默认值级联数据（与填报表单 treeChoices 同构：启用项按 parent_id 组树）
+const draftTreeChoices = computed(() => {
+  const s = draftOptionSet.value
+  if (!s || s.kind !== 'tree') return []
+  const enabled = s.list.filter((o) => o.enabled)
+  const nodes = new Map(enabled.map((o) => [o.id, { label: o.label, value: o.value, children: [] }]))
+  const roots = []
+  for (const o of enabled) {
+    const node = nodes.get(o.id)
+    const parent = o.parent_id ? nodes.get(o.parent_id) : null
+    if (parent) parent.children.push(node)
+    else roots.push(node)
+  }
+  const finalize = (n) => {
+    if (n.children.length === 0) delete n.children
+    else n.children.forEach(finalize)
+    return n
+  }
+  return roots.map(finalize)
+})
+
+const draftUserChoices = computed(() =>
+  draftUserOptions.value.map((u) => ({ value: String(u.id), label: u.display_name || u.username })),
+)
 
 function needsOptionSet(code) {
   return typeDef(code)?.needs_option_set || false
@@ -560,7 +631,7 @@ onMounted(async () => {
             <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
             <t-popconfirm
               theme="danger"
-              :content="`确定删除「${row.name}」吗？`"
+              :content="`确定删除「${row.name}」吗？仅无数据的字段可删除；已有数据的字段请改用停用。`"
               :confirm-btn="{ content: '删除', theme: 'danger' }"
               @confirm="onDelete(row)"
             >
@@ -587,7 +658,13 @@ onMounted(async () => {
           <t-input v-model="form.tips" clearable :maxlength="200" placeholder="显示在填报控件下方的说明文字（选填）" />
         </t-form-item>
         <t-form-item label="字段标识" name="key" required-mark>
-          <t-input v-model="form.key" clearable placeholder="字母开头，如 contact_person" />
+          <t-input
+            v-model="form.key"
+            clearable
+            :disabled="editingId !== null"
+            :tips="editingId !== null ? '标识创建后不可修改' : undefined"
+            placeholder="字母开头，如 contact_person"
+          />
         </t-form-item>
         <t-form-item label="类型" name="field_type" required-mark>
           <t-select
@@ -601,6 +678,30 @@ onMounted(async () => {
             v-if="form.field_type === 'switch'"
             :value="form.default_value === '1'"
             @change="(v) => (form.default_value = v ? '1' : '0')"
+          />
+          <!-- 单选/人员默认值与填报控件同源：平铺=下拉、树形=级联、人员=真实用户列表 -->
+          <t-select
+            v-else-if="form.field_type === 'select' && draftOptionSet?.kind !== 'tree'"
+            v-model="form.default_value"
+            clearable
+            :options="draftFlatChoices"
+            placeholder="选择默认选项"
+          />
+          <t-cascader
+            v-else-if="form.field_type === 'select'"
+            v-model="form.default_value"
+            clearable
+            :check-strictly="draftOptionSet?.leafOnly === false"
+            :options="draftTreeChoices"
+            placeholder="选择默认选项"
+          />
+          <t-select
+            v-else-if="form.field_type === 'user'"
+            v-model="form.default_value"
+            clearable
+            filterable
+            :options="draftUserChoices"
+            placeholder="选择默认人员"
           />
           <t-date-picker
             v-else-if="form.field_type === 'date'"
@@ -631,10 +732,15 @@ onMounted(async () => {
           />
         </t-form-item>
         <!-- 必填/唯一各自独立成行；唯一仅支持唯一的类型显示 -->
-        <t-form-item label="必填" name="required">
+        <t-form-item label="必填" name="required" help="开启后填报时该项必须填写">
           <t-switch v-model="form.required" />
         </t-form-item>
-        <t-form-item v-if="showUnique" label="唯一" name="unique">
+        <t-form-item
+          v-if="showUnique"
+          label="唯一"
+          name="unique"
+          help="开启将校验存量数据与新值，重复值会被拒绝"
+        >
           <t-switch v-model="form.unique" />
         </t-form-item>
         <t-form-item
@@ -645,7 +751,6 @@ onMounted(async () => {
         >
           <t-select
             v-model="form.option_set_id"
-            clearable
             :options="optionSets.map((s) => ({ value: s.id, label: s.kind === 'tree' ? `${s.name}（树形）` : s.name }))"
             placeholder="选择选项集"
           />
@@ -653,28 +758,31 @@ onMounted(async () => {
         <!-- 字段配置：按服务端类型目录的 config schema 动态渲染；
              Group 分组（list/print/export）渲染为独立设置卡，其余为基础配置 -->
         <template v-for="p in baseConfigSchema" :key="p.key">
-          <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
+          <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config" :help="p.hint || undefined">
             <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
           </t-form-item>
-          <t-form-item v-else-if="p.control === 'date'" :label="p.label" name="config">
+          <t-form-item v-else-if="p.control === 'date'" :label="p.label" name="config" :help="p.hint || undefined">
             <t-date-picker v-model="form.config[p.key]" clearable style="width: 100%" />
           </t-form-item>
-          <t-form-item v-else-if="p.enum" :label="p.label" name="config">
+          <t-form-item v-else-if="p.enum" :label="p.label" name="config" :help="p.hint || undefined">
             <t-select
               v-model="form.config[p.key]"
               :options="enumOptions(p)"
             />
           </t-form-item>
-          <t-form-item v-else-if="p.type === 'number'" :label="p.label" name="config">
+          <t-form-item v-else-if="p.type === 'number'" :label="p.label" name="config" :help="p.hint || undefined">
             <t-input-number
               v-model="form.config[p.key]"
               :min="p.min"
               :max="p.max"
               theme="column"
+              clearable
+              :placeholder="p.default === undefined || p.default === null ? '不限制' : ''"
               style="width: 100%"
+              @change="(v) => clearConfigParam(p.key, v)"
             />
           </t-form-item>
-          <t-form-item v-else :label="p.label" name="config">
+          <t-form-item v-else :label="p.label" name="config" :help="p.hint || undefined">
             <t-input
               v-model="form.config[p.key]"
               clearable

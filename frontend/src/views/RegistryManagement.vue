@@ -118,7 +118,7 @@
               <t-popconfirm
                 v-if="!licenseReadonly"
                 theme="danger"
-                :content="`确定删除「${row.id}」吗？`"
+                :content="`确定删除「${entryLabel(row)}」吗？删除后不可恢复。`"
                 :confirm-btn="{ content: '删除', theme: 'danger' }"
                 @confirm="deleteEntry(row)"
               >
@@ -148,9 +148,11 @@
       <t-form label-width="90px">
         <t-form-item label="导出范围">
           <t-radio-group v-model="exportForm.scope">
-            <t-radio value="selected" :disabled="!selectedRowKeys.length">
-              勾选的记录（{{ selectedRowKeys.length }} 条）
-            </t-radio>
+            <t-tooltip content="先在列表中勾选记录" :disabled="selectedRowKeys.length > 0">
+              <t-radio value="selected" :disabled="!selectedRowKeys.length">
+                勾选的记录（{{ selectedRowKeys.length }} 条）
+              </t-radio>
+            </t-tooltip>
             <t-radio value="filtered">当前筛选结果全部（{{ total }} 条）</t-radio>
           </t-radio-group>
         </t-form-item>
@@ -526,6 +528,17 @@ const sortQuery = computed(() => {
   if (!sortBy || descending === undefined) return {}
   return { sort: sortParamKey(sortBy), order: descending ? 'desc' : 'asc' }
 })
+
+// 删除确认的业务标识：优先第一个启用文本字段的值（截断 20 字），回退记录 ID
+function entryLabel(row) {
+  const tf = fields.value.find((f) =>
+    ['text', 'url', 'email', 'phone', 'landline', 'idcard'].includes(f.field_type),
+  )
+  const raw = tf ? (row.values || {})[String(tf.id)] : ''
+  const s = String(raw || '').trim()
+  if (!s) return `记录 #${row.id}`
+  return s.length > 20 ? `${s.slice(0, 20)}…` : s
+}
 
 const columns = computed(() => {
   const cols = [

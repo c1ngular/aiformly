@@ -184,7 +184,7 @@
     >
       <t-form ref="optionEditRef" :data="optionEditForm" :rules="optionEditRules" label-width="90px">
         <t-form-item label="值" name="value">
-          <t-input :value="editingOption?.value" disabled tip="选项值创建后不可修改" />
+          <t-input :value="editingOption?.value" disabled tips="选项值创建后不可修改" />
         </t-form-item>
         <t-form-item label="名称" name="label" required-mark>
           <t-input v-model="optionEditForm.label" />

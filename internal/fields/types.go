@@ -32,9 +32,11 @@ type ConfigParam struct {
 	Min        *float64          `json:"min,omitempty"` // number：取值下限；string：无意义
 	Max        *float64          `json:"max,omitempty"` // number：取值上限；string：最大长度
 	Default    any               `json:"default,omitempty"`
-	// Group 配置分组：空 = 基础配置；"print" = 打印设置卡；"export" = 导出设置卡。
-	// 前端按分组渲染卡片，服务端仅作 schema 组织，不影响校验逻辑。
+	// Group 配置分组：空 = 基础配置；"print" = 打印设置卡；"export" = 导出设置卡；
+	// "list" = 列表设置卡。前端按分组渲染卡片，服务端仅作 schema 组织，不影响校验逻辑。
 	Group string `json:"group,omitempty"`
+	// Hint 控件下方的补充说明（如「留空表示不限制」）；标签保持简短，语义细节放这里。
+	Hint string `json:"hint,omitempty"`
 }
 
 // FieldTypeDef 字段类型定义。
@@ -91,6 +93,24 @@ var expandLevelLabels = func() map[string]string {
 	m["0"] = "全部收起"
 	for i := 1; i < len(expandLevelEnum); i++ {
 		m[strconv.Itoa(i)] = fmt.Sprintf("展开前 %d 层", i)
+	}
+	return m
+}()
+
+// maxSelectedEnum 多选「最多可选数」下拉选项（0-20）：0 = 不限，替代裸数字输入。
+var maxSelectedEnum = func() []string {
+	out := make([]string, 21)
+	for i := range out {
+		out[i] = strconv.Itoa(i)
+	}
+	return out
+}()
+
+var maxSelectedLabels = func() map[string]string {
+	m := make(map[string]string, len(maxSelectedEnum))
+	m["0"] = "不限"
+	for i := 1; i < len(maxSelectedEnum); i++ {
+		m[strconv.Itoa(i)] = fmt.Sprintf("最多 %d 项", i)
 	}
 	return m
 }()
@@ -310,8 +330,8 @@ func buildCatalog() []*FieldTypeDef {
 			Code: "number", Name: "数字", Storage: "number",
 			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
-				{Key: "min", Type: "number", Label: "最小值"},
-				{Key: "max", Type: "number", Label: "最大值"},
+				{Key: "min", Type: "number", Label: "最小值", Hint: "留空表示不限制"},
+				{Key: "max", Type: "number", Label: "最大值", Hint: "留空表示不限制"},
 				{Key: "decimal_places", Type: "number", Label: "小数位数（0 为整数）", Min: fl(0), Max: fl(6), Default: float64(2)},
 				{Key: "step", Type: "number", Label: "步长（点按增减幅度）", Min: fl(0.01), Max: fl(100000)},
 				{Key: "suffix", Type: "string", Label: "单位后缀（如 万元）", Max: fl(20)},
@@ -353,7 +373,8 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "layout", Type: "string", Control: "select", Label: "控件布局", Enum: []string{"dropdown", "checkbox"},
 					EnumLabels: map[string]string{"dropdown": "下拉选择", "checkbox": "平铺多选框"}, Default: "dropdown"},
-				{Key: "max_selected", Type: "number", Label: "最多可选数（0 为不限）", Min: fl(0), Max: fl(20), Default: float64(0)},
+				{Key: "max_selected", Type: "number", Label: "最多可选数", Min: fl(0), Max: fl(20), Default: float64(0),
+					Enum: maxSelectedEnum, EnumLabels: maxSelectedLabels},
 				{Key: "expand_level", Type: "number", Label: "树形默认展开层级", Min: fl(0), Max: fl(10), Default: float64(0),
 					Enum: expandLevelEnum, EnumLabels: expandLevelLabels},
 			},

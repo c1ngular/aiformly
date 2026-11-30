@@ -250,7 +250,7 @@ const columns = [
         <t-form-item label="描述" name="description">
           <t-textarea v-model="createForm.description" :autosize="{ minRows: 2 }" placeholder="选填" />
         </t-form-item>
-        <t-form-item label="排序" name="sort_order">
+        <t-form-item label="排序" name="sort_order" help="数值越小越靠前">
           <t-input-number v-model="createForm.sort_order" :min="0" theme="column" style="width: 140px" />
         </t-form-item>
         <t-form-item label="菜单显示" name="enabled">
@@ -279,12 +279,12 @@ const columns = [
           <t-input :value="editForm.code" disabled tips="编码创建后不可修改" />
         </t-form-item>
         <t-form-item label="名称" name="name" required-mark>
-          <t-input v-model="editForm.name" />
+          <t-input v-model="editForm.name" placeholder="如：事件上报 / 周报" />
         </t-form-item>
         <t-form-item label="描述" name="description">
           <t-textarea v-model="editForm.description" :autosize="{ minRows: 2 }" />
         </t-form-item>
-        <t-form-item label="排序" name="sort_order">
+        <t-form-item label="排序" name="sort_order" help="数值越小越靠前">
           <t-input-number v-model="editForm.sort_order" :min="0" theme="column" style="width: 140px" />
         </t-form-item>
         <t-form-item label="菜单显示" name="enabled">
