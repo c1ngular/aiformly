@@ -93,7 +93,9 @@
         :loading="loading"
         :pagination="pagination"
         :selected-row-keys="selectedRowKeys"
+        :sort="sortState"
         @select-change="(keys) => (selectedRowKeys = keys)"
+        @sort-change="onSortChange"
         hover
         stripe
         max-height="600"
@@ -499,6 +501,32 @@ const pagination = computed(() => ({
   },
 }))
 
+// ========== 列排序 ==========
+// 排序完全由服务端完成（sorter: true 仅上报 @sort-change，本地不排当页）；
+// 字段列按 config.sortable 开关（迁移 0016 + NormalizeConfig 保证键集一致，
+// 直接严格读值），系统列（序号/提交人/提交时间）始终可排序。
+const sortState = ref({}) // 受控 SortInfo：{ sortBy, descending }；空 = 未排序（服务端默认）
+
+// colKey → API sort 参数：f{id} → f_{id}，created_by_name → created_by，其余原样
+function sortParamKey(colKey) {
+  if (/^f\d+$/.test(colKey)) return `f_${colKey.slice(1)}`
+  if (colKey === 'created_by_name') return 'created_by'
+  return colKey
+}
+
+// 点击列头：升序 → 降序 → 取消；取消态（descending 缺省）回退服务端默认排序
+function onSortChange(info) {
+  sortState.value = info || {}
+  page.value = 1
+  loadEntries()
+}
+
+const sortQuery = computed(() => {
+  const { sortBy, descending } = sortState.value
+  if (!sortBy || descending === undefined) return {}
+  return { sort: sortParamKey(sortBy), order: descending ? 'desc' : 'asc' }
+})
+
 const columns = computed(() => {
   const cols = [
     { colKey: 'row-select', type: 'multiple', width: 46, fixed: 'left' },
@@ -508,6 +536,7 @@ const columns = computed(() => {
       title: '序号',
       width: 72,
       fixed: 'left',
+      sorter: true,
       cell: (_h, { row }) => h('span', { class: 'entry-id' }, String(row.id)),
     },
     ...fields.value.map((f, i) => ({
@@ -517,13 +546,14 @@ const columns = computed(() => {
       // 省略号提示气泡跟随主题（TDesign 'default' 主题本身就是暗色样式，浅色模式须显式 'light'）
       ellipsis: { theme: themeMode.value === 'dark' ? 'dark' : 'light' },
       fixed: i === 0 ? 'left' : undefined,
+      sorter: configOf(f).sortable === 1 ? true : undefined,
       cell: (_h, { row }) =>
         h('span', { innerHTML: formatCell(f, (row.values || {})[String(f.id)]) }),
     })),
   ]
   cols.push(
-    { colKey: 'created_by_name', title: '提交人', minWidth: 120, fixed: 'right' },
-    { colKey: 'created_at', title: '提交时间', width: 170, fixed: 'right' },
+    { colKey: 'created_by_name', title: '提交人', minWidth: 120, fixed: 'right', sorter: true },
+    { colKey: 'created_at', title: '提交时间', width: 170, fixed: 'right', sorter: true },
     { colKey: 'op', title: '操作', width: 150, fixed: 'right' },
   )
   return cols
@@ -641,6 +671,7 @@ async function loadEntries() {
     for (const [fid, val] of Object.entries(filters.fields)) {
       if (val != null && val !== '') params.set(`f_${fid}`, String(val))
     }
+    for (const [k, v] of Object.entries(sortQuery.value)) params.set(k, v)
     const res = await api.get(`/api/registry-types/${activeTypeId.value}/entries?${params}`)
     if (seq !== searchSeq) return
     entries.value = res.items
@@ -1036,7 +1067,7 @@ function openExport() {
   exportVisible.value = true
 }
 
-// 与 loadEntries 相同口径的筛选参数（不含分页），供导出复用
+// 与 loadEntries 相同口径的筛选/排序参数（不含分页），供导出复用
 function exportFilterParams() {
   const params = new URLSearchParams()
   if (filters.q) params.set('q', filters.q)
@@ -1046,6 +1077,8 @@ function exportFilterParams() {
   for (const [fid, val] of Object.entries(filters.fields)) {
     if (val != null && val !== '') params.set(`f_${fid}`, String(val))
   }
+  // 「当前筛选结果全部」范围按列表当前排序输出
+  for (const [k, v] of Object.entries(sortQuery.value)) params.set(k, v)
   return params
 }
 
@@ -1160,8 +1193,9 @@ watch(
     const id = Number(typeId)
     if (id === activeTypeId.value) return
     activeTypeId.value = id
-    // 切类型后筛选条件失效，重置
+    // 切类型后筛选条件与排序失效，重置
     Object.assign(filters, { q: '', from: '', to: '', created_by: '', fields: {} })
+    sortState.value = {}
     page.value = 1
     selectedRowKeys.value = []
     try {

@@ -313,3 +313,83 @@ func TestMigrateFieldPrintExportConfig(t *testing.T) {
 	// 空 config 列也要补全
 	assert("print_visible", "richtext", 1.0)
 }
+
+// TestMigrateFieldSortableConfig 验证迁移 0016：存量 fields.config 一次性补全
+// 列表排序键 sortable——单值有序类型默认 1，长文/多值/富文本/上传默认 0，
+// 已存在的键保留原值。
+func TestMigrateFieldSortableConfig(t *testing.T) {
+	// 构造不含 0016 的迁移文件系统（模拟已升级到 0015 的存量库）
+	sqls, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, name := range sqls {
+		if name == "0016_field_sortable_config.sql" {
+			continue
+		}
+		data, err := fs.ReadFile(migrations.FS, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[name] = &fstest.MapFile{Data: data}
+	}
+
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if err := Migrate(handle, legacy); err != nil {
+		t.Fatalf("迁移至 0015: %v", err)
+	}
+
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('demo', '示例类型')`); err != nil {
+		t.Fatal(err)
+	}
+	// 存量字段：text 缺键（应落默认 1）、multiselect 已显式关闭（保留 0）、
+	// rate 已显式开启（保留 1）、richtext 空 config（应落默认 0）。key 需互异。
+	rows := []struct{ key, ftype, config string }{
+		{"ka", "text", ``},
+		{"kb", "multiselect", `{"sortable":0}`},
+		{"kc", "rate", `{"sortable":1}`},
+		{"kd", "richtext", ``},
+	}
+	for i, r := range rows {
+		if _, err := handle.Exec(
+			`INSERT INTO fields (registry_type_id, key, name, field_type, config) VALUES (1, ?, '字段', ?, ?)`,
+			r.key, r.ftype, r.config); err != nil {
+			t.Fatalf("插入存量字段 %s: %v", r.ftype, err)
+		}
+		_ = i
+	}
+
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("应用 0016: %v", err)
+	}
+
+	assert := func(key, ftype string, want float64) {
+		t.Helper()
+		var got any
+		if err := handle.QueryRow(
+			`SELECT json_extract(config, '$.sortable') FROM fields WHERE field_type = ?`, ftype,
+		).Scan(&got); err != nil {
+			t.Fatalf("读取 %s.sortable: %v", ftype, err)
+		}
+		gotNum := float64(0)
+		switch n := got.(type) {
+		case float64:
+			gotNum = n
+		case int64:
+			gotNum = float64(n)
+		}
+		if gotNum != want {
+			t.Fatalf("%s.sortable = %v, want %v", ftype, got, want)
+		}
+	}
+
+	assert("sortable", "text", 1.0)        // 缺键落类型默认（开启）
+	assert("sortable", "multiselect", 0.0) // 已设值保留（关闭）
+	assert("sortable", "rate", 1.0)        // 已设值保留（开启）
+	assert("sortable", "richtext", 0.0)    // 缺键落类型默认（关闭）
+}

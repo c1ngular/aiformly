@@ -119,6 +119,31 @@ var exportVisibleParam = ConfigParam{
 	Group:   "export",
 }
 
+// listSortableParam 公共配置项（list 组）：数据填报列表的字段级排序开关
+// （0 关 / 1 开）。默认值按类型适配（sortableByDefault），字段可按需覆盖；
+// 关闭后列表该列不显示排序箭头，服务端排序白名单同样拒绝该字段。
+var listSortableParam = ConfigParam{
+	Key:     "sortable",
+	Type:    "number",
+	Control: "switch",
+	Label:   "列表可排序",
+	Min:     fl(0),
+	Max:     fl(1),
+	Default: float64(1),
+	Group:   "list",
+}
+
+// sortableByDefault 默认开启列排序的类型：单值且值序有意义——
+// 数字/评分按数值序，日期/时间/区间按零填充文本序，单选按选项集定义顺序，
+// 文本类/颜色按字典序。textarea（长文排序无意义）、multiselect/user（多值）、
+// uploads/richtext（文件 id/HTML）默认关闭；管理员开启后按原串文本序，确定性不破。
+var sortableByDefault = map[string]bool{
+	"text": true, "url": true, "email": true, "phone": true, "landline": true,
+	"idcard": true, "number": true, "rate": true, "date": true, "datetime": true,
+	"time": true, "daterange": true, "timerange": true, "switch": true,
+	"select": true, "color": true,
+}
+
 // wideByDefault 默认独占整行的类型：内容宽（长文本/富文本）或媒体/文件展示
 // 在半行宽度下体验差；其余类型默认共享半行。
 var wideByDefault = map[string]bool{
@@ -432,8 +457,9 @@ func buildCatalog() []*FieldTypeDef {
 			validate:     uploadValidate,
 		},
 	}
-	// 公共配置项统一注册（print 组：打印可见/独占整行；export 组：导出可见）。
-	// full_width 默认值按类型适配，ConfigParam 为值类型，可安全改 Default 后再追加；
+	// 公共配置项统一注册（print 组：打印可见/独占整行；export 组：导出可见；
+	// list 组：列表排序开关）。
+	// full_width/sortable 默认值按类型适配，ConfigParam 为值类型，可安全改 Default 后再追加；
 	// 类型级呈现选项（print_style/export_style）仅注册给存在呈现分歧的类型。
 	for _, def := range defs {
 		def.ConfigSchema = append(def.ConfigSchema, printVisibleParam)
@@ -441,7 +467,11 @@ func buildCatalog() []*FieldTypeDef {
 		if wideByDefault[def.Code] {
 			p.Default = float64(1)
 		}
-		def.ConfigSchema = append(def.ConfigSchema, p, exportVisibleParam)
+		sp := listSortableParam
+		if !sortableByDefault[def.Code] {
+			sp.Default = float64(0)
+		}
+		def.ConfigSchema = append(def.ConfigSchema, p, exportVisibleParam, sp)
 		if sp, ok := printStyleByType[def.Code]; ok {
 			def.ConfigSchema = append(def.ConfigSchema, sp)
 		}

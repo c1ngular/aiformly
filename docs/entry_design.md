@@ -40,7 +40,7 @@ normal（普通用户）**，另有内置系统管理员
 
 | 端点 | 权限 | 说明 |
 |---|---|---|
-| `GET /api/registry-types/{id}/entries` | 登录 | 分页列表。query：`page`/`page_size`（默认 1/20，≤100）、`from`/`to`（created_at 范围）、`f_{field_id}={value}`（字段筛选）、`q`（text/textarea/url/email LIKE） |
+| `GET /api/registry-types/{id}/entries` | 登录 | 分页列表。query：`page`/`page_size`（默认 1/20，≤100）、`from`/`to`（created_at 范围）、`f_{field_id}={value}`（字段筛选）、`q`（text/textarea/url/email LIKE）、`sort`/`order`（列排序，见下） |
 | `POST /api/registry-types/{id}/entries` | 登录 | `{values: {field_id: value}}` |
 | `GET /api/entries/{id}` | 登录 | 详情含 created_by_name/updated_by_name |
 | `PUT /api/entries/{id}` | owner/admin | 全量更新启用字段的 values；停用字段存量值保留；未变更值原样放行（grandfathered），updated_by 刷新 |
@@ -53,6 +53,23 @@ normal（普通用户）**，另有内置系统管理员
 （姓名/邮箱/手机）、`PUT /api/me/password`（需旧密码）。登录与 `/api/auth/me` 返回 `role` 字段。
 
 列表返回：`{total, items: [{id, values, created_by_name, updated_by_name, created_at, updated_at}]}`，values 键为 field_id（数字转字符串）。
+
+### 2.1 列排序（sort/order）
+
+排序完全在服务端 SQL 完成（EAV + 分页，前端只上报列头点击，不排当页）。
+
+- 参数：`sort`（列键）+ `order`（`asc`/`desc`，缺省 `asc`，大小写不敏感）。缺省排序 `created_at DESC, e.id DESC`
+- 白名单（`entrySortClause`）：系统列 `id` / `created_at` / `updated_at` / `created_by`
+  （创建人显示名）；字段列 `f_{field_id}`，仅接受该类型 **enabled 且 `config.sortable=1`** 的字段
+- 非法/未授权键（已删字段、关闭排序、注入串）一律**静默回退默认排序**，与旧客户端/失效列头兼容
+- 字段排序按类型映射（`fieldSortExpr`）：number/rate → `CAST(sv.value AS REAL)`（数值序）；
+  select → LEFT JOIN options 按选项集 `sort_order`（管理员定义顺序，孤立值退化末尾）；
+  其余类型（含日期/时间/区间/是否等零填充格式）→ `sv.value COLLATE NOCASE`（字典序）
+- ORDER BY 形态：`ORDER BY (sv.value IS NULL), <expr> <dir>, e.id DESC`——缺值记录恒排末尾
+  （与方向无关）；`e.id` 兜底保证分页切片稳定（LIMIT/OFFSET 不重不漏）
+- 导出（scope=filtered）同口径传 `sort`/`order`，Excel 行序与列表视图一致
+
+字段级开关见字段配置 `sortable`（list 组，迁移 0016 补全存量默认值）。
 
 ## 3. 写入校验（复用 internal/fields）
 

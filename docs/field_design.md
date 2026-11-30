@@ -105,6 +105,12 @@ type FieldTypeDef struct {
 - 公共配置项 `export_visible`（所有类型，export 组，2026-11-30）：导出对话框「导出字段」
   的字段级默认预选开关（默认 1 预选）。软默认语义——用户导出时可手动增删，服务端
   以对话框提交的字段清单为准。
+- 公共配置项 `sortable`（所有类型，list 组，2026-11-30）：数据填报列表的列级排序开关
+  （默认 1 开启）。默认值按类型适配（`sortableByDefault`）：单值有序类型默认开启
+  （text/url/email/phone/landline/idcard/number/rate/date/datetime/time/daterange/
+  timerange/switch/select/color），textarea/multiselect/user/richtext/上传五类默认 0，
+  字段可按需覆盖。关闭后列表该列不显示排序箭头，服务端排序白名单同样拒绝该字段；
+  排序表达式按字段类型映射，见 entry_design.md §2.1。迁移 0016 为存量 config 补全该键。
 - 类型级呈现选项 `print_style`（print 组，仅存在呈现分歧的类型注册，2026-11-30）：
   image `thumb 缩略图 / link 文件名链接`（默认 thumb）、richtext `rich 富文本 / plain 纯文本`
   （默认 rich）、rate `text 文本 3/5 / stars 星级`（默认 text）、color `swatch 色块+HEX /

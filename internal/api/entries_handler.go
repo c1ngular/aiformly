@@ -96,6 +96,91 @@ func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any
 	return "WHERE " + strings.Join(where, " AND "), args, nil
 }
 
+// entryDefaultOrder 列表默认排序：最新创建在前（导出与列表同口径）。
+const entryDefaultOrder = "ORDER BY e.created_at DESC, e.id DESC"
+
+// fieldSortExpr 字段值在 ORDER BY 中的排序表达式（sv 为该字段值的值行，
+// o 为选项行，均由调用方按需 LEFT JOIN）。number/rate 按数值序；select 按
+// 选项集定义顺序（sort_order，孤立值退化为末尾）；其余类型（含日期/区间/
+// 是否等零填充文本）按字典序 NOCASE。多值/上传/富文本即便管理员开启排序
+// 也按原串文本序，确定性不破。
+func fieldSortExpr(f Field) string {
+	switch f.FieldType {
+	case "number", "rate":
+		return "CAST(sv.value AS REAL)"
+	case "select":
+		return "COALESCE(o.sort_order, 1000000)"
+	default:
+		return "sv.value COLLATE NOCASE"
+	}
+}
+
+// entrySortClause 解析 sort/order 查询参数为 JOIN 子句与 ORDER BY 子句。
+// 白名单键：系统列 id / created_at / updated_at / created_by（创建人显示名），
+// 以及本类型启用字段中 config.sortable=1 的 f_{field_id}；其余一律回退默认
+// 排序（与旧客户端、已删字段/关闭排序后的失效列头兼容）。返回的 args 须
+// 紧跟在 entrySelect 之后传入（JOIN 占位符先于 WHERE 占位符求值）。
+func (h *Entries) entrySortClause(r *http.Request, typeID int64) (string, string, []any, error) {
+	sortKey := r.URL.Query().Get("sort")
+	dir := "ASC"
+	if strings.EqualFold(r.URL.Query().Get("order"), "desc") {
+		dir = "DESC"
+	}
+	if sortKey == "" {
+		return "", entryDefaultOrder, nil, nil
+	}
+	switch sortKey {
+	case "id":
+		return "", "ORDER BY e.id " + dir + ", e.id DESC", nil, nil
+	case "created_at":
+		return "", "ORDER BY e.created_at " + dir + ", e.id DESC", nil, nil
+	case "updated_at":
+		return "", "ORDER BY e.updated_at " + dir + ", e.id DESC", nil, nil
+	case "created_by":
+		return "", "ORDER BY cu.display_name COLLATE NOCASE " + dir + ", e.id DESC", nil, nil
+	}
+	// 字段排序：f_{field_id}，仅接受启用且 config.sortable=1 的字段
+	if !strings.HasPrefix(sortKey, "f_") {
+		return "", entryDefaultOrder, nil, nil
+	}
+	fieldID, err := strconv.ParseInt(strings.TrimPrefix(sortKey, "f_"), 10, 64)
+	if err != nil {
+		return "", entryDefaultOrder, nil, nil
+	}
+	enabled, err := h.loadEnabledFields(typeID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	for _, f := range enabled {
+		if f.ID != fieldID {
+			continue
+		}
+		def, ok := fields.Get(f.FieldType)
+		if !ok {
+			break
+		}
+		cfg, err := fields.ParseConfig(def, string(f.Config))
+		if err != nil {
+			break
+		}
+		if sv, _ := cfg["sortable"].(float64); sv != 1 {
+			break // 该字段关闭了列表排序，回退默认
+		}
+		join := "LEFT JOIN entry_values sv ON sv.entry_id = e.id AND sv.field_id = ?"
+		joinArgs := []any{fieldID}
+		expr := fieldSortExpr(f)
+		if f.FieldType == "select" && f.OptionSetID != nil {
+			join += " LEFT JOIN options o ON o.option_set_id = ? AND o.value = sv.value"
+			joinArgs = append(joinArgs, *f.OptionSetID)
+		} else if f.FieldType == "select" {
+			expr = "sv.value COLLATE NOCASE"
+		}
+		// 缺值记录固定排在末尾（与方向无关）；e.id 兜底保证分页切片稳定
+		return join, "ORDER BY (sv.value IS NULL), " + expr + " " + dir + ", e.id DESC", joinArgs, nil
+	}
+	return "", entryDefaultOrder, nil, nil
+}
+
 // List GET /api/registry-types/{id}/entries
 func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
@@ -118,6 +203,12 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sortJoin, sortOrder, sortArgs, err := h.entrySortClause(r, typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "解析排序参数失败")
+		return
+	}
+
 	var total int
 	if err := h.handle.QueryRow(
 		`SELECT COUNT(*) FROM entries e `+whereSQL, args...).Scan(&total); err != nil {
@@ -125,9 +216,11 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	listArgs := append(slices.Clone(args), pageSize, (page-1)*pageSize)
-	rows, err := h.handle.Query(entrySelect+` `+whereSQL+`
-		ORDER BY e.created_at DESC, e.id DESC LIMIT ? OFFSET ?`, listArgs...)
+	// JOIN 占位符先于 WHERE 占位符求值，排序 JOIN 参数须在最前
+	listArgs := append(slices.Clone(sortArgs), args...)
+	listArgs = append(listArgs, pageSize, (page-1)*pageSize)
+	rows, err := h.handle.Query(entrySelect+` `+sortJoin+` `+whereSQL+`
+		`+sortOrder+` LIMIT ? OFFSET ?`, listArgs...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "查询信息记录失败")
 		return

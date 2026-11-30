@@ -390,14 +390,22 @@ func (h *Export) idsByFilter(r *http.Request, typeID int64, scopedOwn bool, owne
 	if err != nil {
 		return nil, err
 	}
+	// 与列表同口径的排序（sort/order 白名单），使导出行序与列表视图一致
+	sortJoin, sortOrder, sortArgs, err := h.entries.entrySortClause(r, typeID)
+	if err != nil {
+		return nil, err
+	}
 	ownerCond := ""
 	if scopedOwn {
 		ownerCond = " AND e.created_by = ?"
 		args = append(args, ownerID)
 	}
+	// 与 entrySelect 同形补 users JOIN（cu）：sort=created_by 按 cu.display_name 排序
+	fullArgs := append(slices.Clone(sortArgs), args...)
 	rows, err := h.entries.handle.Query(`
-		SELECT e.id FROM entries e `+whereSQL+ownerCond+`
-		ORDER BY e.id DESC LIMIT `+strconv.Itoa(exportMaxRows+1), args...)
+		SELECT e.id FROM entries e
+		JOIN users cu ON cu.id = e.created_by `+sortJoin+` `+whereSQL+ownerCond+` `+sortOrder+`
+		LIMIT `+strconv.Itoa(exportMaxRows+1), fullArgs...)
 	if err != nil {
 		return nil, err
 	}

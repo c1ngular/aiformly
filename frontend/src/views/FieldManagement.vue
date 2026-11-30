@@ -279,11 +279,12 @@ watch(
   },
 )
 
-// 当前类型的配置项 schema：Group 分组渲染（空 = 基础配置；print/export = 独立设置卡）。
-// config 由服务端 NormalizeConfig 按 schema 规范化补全（迁移 0014 保证存量一致），
+// 当前类型的配置项 schema：Group 分组渲染（空 = 基础配置；list/print/export = 独立设置卡）。
+// config 由服务端 NormalizeConfig 按 schema 规范化补全（迁移 0014/0016 保证存量一致），
 // 前端不做缺键兜底。
 const activeConfigSchema = computed(() => typeDef(form.field_type)?.config_schema || [])
 const baseConfigSchema = computed(() => activeConfigSchema.value.filter((p) => !p.group))
+const listConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p.group === 'list'))
 const printConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p.group === 'print'))
 const exportConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p.group === 'export'))
 
@@ -646,7 +647,7 @@ onMounted(async () => {
           />
         </t-form-item>
         <!-- 字段配置：按服务端类型目录的 config schema 动态渲染；
-             Group 分组（print/export）渲染为独立设置卡，其余为基础配置 -->
+             Group 分组（list/print/export）渲染为独立设置卡，其余为基础配置 -->
         <template v-for="p in baseConfigSchema" :key="p.key">
           <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
             <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
@@ -677,6 +678,19 @@ onMounted(async () => {
             />
           </t-form-item>
         </template>
+
+        <!-- 列表设置卡：数据填报列表列头的排序开关（实际排序在服务端 SQL 完成） -->
+        <div v-if="listConfigSchema.length" class="config-card">
+          <div class="config-card-title">列表设置</div>
+          <div class="config-card-hint">
+            「列表可排序」决定数据填报列表该列是否显示排序箭头；单值有序类型默认开启，长文/多选/人员/富文本/上传默认关闭
+          </div>
+          <template v-for="p in listConfigSchema" :key="p.key">
+            <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
+              <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
+            </t-form-item>
+          </template>
+        </div>
 
         <!-- 打印设置卡：可见性/独占整行/类型级呈现形态 + 渲染示例（打印态） -->
         <div class="config-card">
