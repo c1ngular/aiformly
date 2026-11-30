@@ -2,75 +2,88 @@
   <div class="entry-detail">
     <t-loading :loading="loading" show-overlay>
       <t-card v-if="entry" class="detail-card" :bordered="true">
-        <template #header>
-          <div class="detail-header">
-            <div v-if="showTitle || showMeta">
-              <div v-if="showTitle" class="detail-title">{{ typeName }} · 记录 #{{ entry.id }}</div>
-              <div v-if="showMeta" class="detail-meta">
-                提交人：{{ entry.created_by_name }}　提交时间：{{ entry.created_at }}　
-                更新人：{{ entry.updated_by_name }}　更新时间：{{ entry.updated_at }}
-              </div>
-            </div>
-            <!-- 头部操作区：开关与按钮同行等高（均 medium），整体固定右侧；打印时隐藏 -->
-            <div class="detail-side">
-              <t-space size="small" align="center" class="detail-actions">
-                <span class="toggle-item">
-                  <t-switch v-model="showTitle"></t-switch>
-                  <span class="toggle-label">标题</span>
-                </span>
-                <span class="toggle-item">
-                  <t-switch v-model="showMeta"></t-switch>
-                  <span class="toggle-label">提交信息</span>
-                </span>
-                <span class="toggle-item">
-                  <t-switch v-model="twoColumns" :custom-value="[2, 1]"></t-switch>
-                  <span class="toggle-label">双列</span>
-                </span>
-                <t-divider layout="vertical"></t-divider>
-                <t-button variant="outline" @click="goBack">返回</t-button>
-                <t-tooltip
-                  v-if="canEdit"
-                  content="授权已过期，系统为只读模式"
-                  :disabled="!licenseReadonly"
-                >
-                  <t-button
-                    theme="primary"
-                    variant="outline"
-                    :disabled="licenseReadonly"
-                    @click="goEdit"
-                  >编辑</t-button>
-                </t-tooltip>
-                <t-button variant="outline" @click="printView">打印</t-button>
-              </t-space>
+        <!-- 标题栏（打印隐藏）：左=标题+提交/更新信息一行；右=返回/编辑/打印（卡片操作区）。
+             按钮与视图控制项分层：按钮是页面级操作放标题栏，控制项是视图开关独立成行 -->
+        <template #title>
+          <div class="detail-headline">
+            <div class="detail-title">{{ typeName }} · 序号 #{{ entry.id }}</div>
+            <div class="detail-meta">
+              提交人：{{ entry.created_by_name }}　提交时间：{{ entry.created_at }}
+              　　更新人：{{ entry.updated_by_name }}　更新时间：{{ entry.updated_at }}
             </div>
           </div>
         </template>
+        <template #actions>
+          <t-space size="small">
+            <t-button variant="outline" @click="goBack">返回</t-button>
+            <t-tooltip
+              v-if="canEdit"
+              content="授权已过期，系统为只读模式"
+              :disabled="!licenseReadonly"
+            >
+              <t-button
+                theme="primary"
+                variant="outline"
+                :disabled="licenseReadonly"
+                @click="goEdit"
+              >编辑</t-button>
+            </t-tooltip>
+            <t-button variant="outline" @click="printView">打印</t-button>
+          </t-space>
+        </template>
 
-        <!-- 列数可选（双列开启时空洞由宽字段 span 补齐）；
-             打印所见即所得：与 Web 布局一致（列数/独占整行/呈现形态原样上纸）；
+        <!-- 表格工具栏（打印隐藏）：右对齐，视图选项 + 列数，控制下方表格的呈现方式 -->
+        <div class="detail-controls">
+          <t-space size="small" align="center">
+            <t-checkbox v-model="showSubmitMeta">显示提交信息</t-checkbox>
+            <t-checkbox v-model="showUpdateMeta">显示更新信息</t-checkbox>
+            <t-checkbox v-model="hideEmpty">不显示空字段</t-checkbox>
+            <t-divider layout="vertical"></t-divider>
+            <t-radio-group v-model="columns" variant="default-filled" size="small">
+              <t-radio-button :value="1">1 列</t-radio-button>
+              <t-radio-button :value="2">2 列</t-radio-button>
+              <t-radio-button :value="3">3 列</t-radio-button>
+              <t-radio-button :value="4">4 列</t-radio-button>
+            </t-radio-group>
+          </t-space>
+        </div>
+
+        <!-- 列数可选（1-4，双列以上时空洞由独占整行字段 span 补齐）；
+             打印所见即所得：列数/独占整行/呈现形态与 Web 一致；
              固定布局 + 固定标签列宽保证各行列宽一致 -->
         <t-descriptions
-          :column="twoColumns"
+          :column="columns"
           bordered
           table-layout="fixed"
           :label-style="{ width: '160px' }"
         >
           <t-descriptions-item
-            v-for="f in printFields"
-            :key="f.id"
-            :label="f.name"
-            :span="detailSpan(f)"
+            v-for="item in displayItems"
+            :key="item.kind === 'field' ? item.field.id : item.kind"
+            :label="itemLabel(item)"
+            :span="item.kind === 'field' ? detailSpan(item.field) : columns"
           >
+            <!-- 提交/更新信息：打印态以表格行输出（非标题/副标题） -->
+            <span v-if="item.kind === 'submit'">
+              提交人：{{ entry.created_by_name }}　提交时间：{{ entry.created_at }}
+            </span>
+            <span v-else-if="item.kind === 'update'">
+              更新人：{{ entry.updated_by_name }}　更新时间：{{ entry.updated_at }}
+            </span>
             <FieldValueView
-              :field="f"
-              :value="rawVal(f)"
+              v-else
+              :field="item.field"
+              :value="rawVal(item.field)"
               :mode="printing ? 'print' : 'web'"
               :resolvers="displayResolvers"
               @preview="openPreview"
             />
           </t-descriptions-item>
         </t-descriptions>
-        <t-empty v-if="!fields.length" description="该信息类型暂无启用字段"></t-empty>
+        <t-empty
+          v-if="!displayItems.length"
+          description="该信息类型暂无启用字段"
+        ></t-empty>
       </t-card>
     </t-loading>
 
@@ -80,7 +93,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api from '../api/client'
@@ -131,9 +144,10 @@ const canEdit = computed(() => !!entry.value && (canManageAll.value || entry.val
 
 // ========== 取值辅助 ==========
 const rawVal = (f) => (entry.value?.values || {})[String(f.id)]
+const isEmptyField = (f) => rawVal(f) == null || rawVal(f) === ''
 
-// ========== 头部显示开关（localStorage 持久化，标题/提交信息独立控制） ==========
-const pref = (key, fallback) => {
+// ========== 头部显示开关（localStorage 持久化） ==========
+const prefBool = (key, fallback) => {
   try {
     const v = localStorage.getItem(key)
     return v == null ? fallback : v === '1'
@@ -141,17 +155,31 @@ const pref = (key, fallback) => {
     return fallback
   }
 }
-const showTitle = ref(pref('aiformly_detail_show_title', true))
-const showMeta = ref(pref('aiformly_detail_show_meta', true))
-watch(showTitle, (v) => localStorage.setItem('aiformly_detail_show_title', v ? '1' : '0'))
-watch(showMeta, (v) => localStorage.setItem('aiformly_detail_show_meta', v ? '1' : '0'))
-// 网格双列开关（custom-value [2,1]，值本身即列数 2/1）
-const twoColumns = ref(pref('aiformly_detail_columns', false) ? 2 : 1)
-watch(twoColumns, (v) => localStorage.setItem('aiformly_detail_columns', v === 2 ? '1' : '0'))
+// 提交/更新信息开关：控制「提交信息」「更新信息」是否在 Web 与打印的表格中成行
+// （Web 头部信息行常显，不受开关影响；打印态头部不渲染，仅靠表格行输出）
+const showSubmitMeta = ref(prefBool('aiformly_detail_show_submit', true))
+const showUpdateMeta = ref(prefBool('aiformly_detail_show_update', true))
+const hideEmpty = ref(prefBool('aiformly_detail_hide_empty', false))
+watch(showSubmitMeta, (v) => localStorage.setItem('aiformly_detail_show_submit', v ? '1' : '0'))
+watch(showUpdateMeta, (v) => localStorage.setItem('aiformly_detail_show_update', v ? '1' : '0'))
+watch(hideEmpty, (v) => localStorage.setItem('aiformly_detail_hide_empty', v ? '1' : '0'))
 
-// 独占整行（full_width）：字段配置驱动，卡片式布局（详情页/打印/PDF/未来 .doc 导出）统一语义；
-// config 由服务端规范化补全，直接严格读值
-const detailSpan = (f) => (twoColumns.value === 1 ? 1 : configOf(f).full_width === 1 ? 2 : 1)
+// 网格列数（1-4）；旧偏好值为 '1'/'0'，数值化后非法值回退 1
+const MAX_COLUMNS = 4
+const prefColumns = () => {
+  try {
+    const n = Number(localStorage.getItem('aiformly_detail_columns'))
+    return Number.isInteger(n) && n >= 1 && n <= MAX_COLUMNS ? n : 1
+  } catch {
+    return 1
+  }
+}
+const columns = ref(prefColumns())
+watch(columns, (v) => localStorage.setItem('aiformly_detail_columns', String(v)))
+
+// 独占整行（full_width）：跨满全部列数；config 由服务端规范化补全，严格读值
+const detailSpan = (f) =>
+  columns.value === 1 ? 1 : configOf(f).full_width === 1 ? columns.value : 1
 
 // ========== 渲染解析器（注入 FieldValueView，共享本页加载的缓存） ==========
 // 选项颜色点（服务端 #RRGGBB 校验，此处二次防御后才可入 style）
@@ -177,17 +205,39 @@ const openPreview = (url) => {
 }
 
 // ========== 打印（打印=PDF：浏览器对话框内「另存为 PDF」） ==========
-// beforeprint 进入打印态（字段过滤/媒体退化，网格与 Web 一致）；打印样式见文件末尾全局 @media print
+// beforeprint 进入打印态（标题/头部隐藏，提交·更新信息转表格行，字段过滤/媒体退化）；
+// 网格与 Web 一致；打印样式见文件末尾全局 @media print
 const printing = ref(false)
 const onBeforePrint = () => (printing.value = true)
 const onAfterPrint = () => (printing.value = false)
-const printView = () => window.print()
+// 打印按钮路径：先同步进入打印态并等重渲染/布局完成，再打开打印对话框。
+// 直接 window.print() 时 beforeprint+Vue 异步重渲染存在时序竞态，
+// 打印快照可能取到 Web 形态（如视频仍是播放器而非文件名链接）
+async function printView() {
+  printing.value = true
+  await nextTick()
+  await new Promise((r) => requestAnimationFrame(r))
+  window.print()
+}
 
-// 打印字段集：仅含「打印时可见」开启的字段（print_visible=1）；
-// Web 视图始终展示全部字段
-const printFields = computed(() =>
-  printing.value ? fields.value.filter((f) => configOf(f).print_visible === 1) : fields.value,
-)
+// 展示字段集：打印态仅含 print_visible=1 的字段；「不显示空字段」对 Web/打印统一生效
+const displayFields = computed(() => {
+  const base = printing.value
+    ? fields.value.filter((f) => configOf(f).print_visible === 1)
+    : fields.value
+  return hideEmpty.value ? base.filter((f) => !isEmptyField(f)) : base
+})
+
+// 展示条目：字段行在前，「提交信息」「更新信息」行置底且独占整行（Web 与打印一致）；
+// 打印态字段仅含 print_visible=1，「不显示空字段」对两者统一生效
+const displayItems = computed(() => {
+  const meta = []
+  if (showSubmitMeta.value && entry.value) meta.push({ kind: 'submit' })
+  if (showUpdateMeta.value && entry.value) meta.push({ kind: 'update' })
+  return [...displayFields.value.map((f) => ({ kind: 'field', field: f })), ...meta]
+})
+const itemLabel = (item) =>
+  item.kind === 'field' ? item.field.name : item.kind === 'submit' ? '提交信息' : '更新信息'
 
 // ========== 数据加载 ==========
 async function load() {
@@ -251,26 +301,13 @@ onBeforeUnmount(() => {
   max-width: 1100px;
   margin: 0 auto;
 }
-.detail-header {
+.detail-headline {
+  min-width: 0;
+}
+.detail-controls {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--td-comp-margin-l);
-}
-.detail-side {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-.toggle-item {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--td-comp-margin-xs);
-}
-.toggle-label {
-  font: var(--td-font-body-small);
-  color: var(--td-text-color-secondary);
-  user-select: none;
+  justify-content: flex-end;
+  margin-bottom: var(--td-comp-margin-s);
 }
 .detail-title {
   font: var(--td-font-body-large);
@@ -278,7 +315,7 @@ onBeforeUnmount(() => {
   color: var(--td-text-color-primary);
 }
 .detail-meta {
-  margin-top: var(--td-comp-margin-s);
+  margin-top: var(--td-comp-margin-xs);
   font: var(--td-font-body-small);
   color: var(--td-text-color-secondary);
 }
@@ -302,7 +339,8 @@ onBeforeUnmount(() => {
   .page-footer,
   .license-banner,
   .t-image-viewer,
-  .entry-detail .detail-side {
+  .entry-detail .t-card__header,
+  .entry-detail .detail-controls {
     display: none !important;
   }
   .entry-detail {
