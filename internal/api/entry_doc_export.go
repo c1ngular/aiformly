@@ -232,7 +232,6 @@ func (d *docRenderer) render(typeName string, e *entryWithMeta, fs []fieldBrief,
 <style>
 body { font-family: "Microsoft YaHei","PingFang SC","SimSun",serif; font-size: 12pt; }
 h1 { font-size: 16pt; margin: 0 0 10pt; }
-.meta { color: #666666; font-size: 10pt; margin: 0 0 3pt; }
 table { border-collapse: collapse; width: 100%; margin-top: 12pt; }
 td { border: 1px solid #999999; padding: 6pt 8pt; vertical-align: top; }
 td.lbl { width: 140pt; background: #f2f2f2; font-weight: bold; }
@@ -245,14 +244,8 @@ a { color: #0052d9; }
 `)
 	title := typeName + " · 序号 #" + strconvFormatInt(e.ID)
 	b.WriteString("<h1>" + esc(title) + "</h1>")
-	if m.submit {
-		b.WriteString(`<p class="meta">提交人：` + esc(e.CreatedByName) +
-			"　提交时间：" + esc(e.CreatedAt) + "</p>")
-	}
-	if m.update {
-		b.WriteString(`<p class="meta">更新人：` + esc(e.UpdatedByName) +
-			"　更新时间：" + esc(e.UpdatedAt) + "</p>")
-	}
+	// 不输出头部提交/更新信息段：与详情页头部信息行同为屏幕上下文，打印视图
+	// 不渲染，且与表格「提交信息」「更新信息」行（跟随视图开关）完全重复
 
 	// 网格行组装（对齐详情页打印：列数 m.col、「独占整行」跨满、行尾空洞留白）。
 	// 每个 column 格 = 标签 + 值两个单元格；full_width=1 的字段独占一行。
