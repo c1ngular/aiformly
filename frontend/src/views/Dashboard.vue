@@ -395,9 +395,8 @@ watch(distFieldId, () => loadDistribution())
       <!-- 全局统计卡片 -->
       <div class="stat-cards">
         <t-card v-for="card in statCards" :key="card.label" class="stat-card" hover-shadow>
-          <div class="stat-label">{{ card.label }}</div>
-          <div class="stat-value-row">
-            <span class="stat-value">{{ card.value }}</span>
+          <div class="stat-label-row">
+            <span class="stat-label">{{ card.label }}</span>
             <t-tag
               v-if="card.ratio !== undefined"
               :theme="card.ratio === null || card.ratio === 0 ? 'default' : card.ratio > 0 ? 'success' : 'warning'"
@@ -407,6 +406,7 @@ watch(distFieldId, () => loadDistribution())
               环比 {{ ratioText(card.ratio) }}
             </t-tag>
           </div>
+          <div class="stat-value">{{ card.value }}</div>
         </t-card>
       </div>
 
@@ -504,7 +504,8 @@ watch(distFieldId, () => loadDistribution())
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--td-comp-margin-s);
+  /* 与下方图表行 16px gutter 对齐，卡片不再贴挤 */
+  gap: var(--td-comp-margin-m);
 }
 
 /* 我的统计：紧凑条 */
@@ -537,23 +538,26 @@ watch(distFieldId, () => loadDistribution())
   padding: var(--td-comp-paddingTB-m) var(--td-comp-paddingLR-l);
 }
 
+/* 标签行：标签居左、环比标签居右；极窄卡片时允许换行 */
+.stat-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--td-comp-margin-xs);
+  flex-wrap: wrap;
+}
+
 .stat-label {
   color: var(--td-text-color-secondary);
   font-size: var(--td-font-size-body-small);
   white-space: nowrap;
 }
 
-.stat-value-row {
-  display: flex;
-  align-items: center;
-  gap: var(--td-comp-margin-s);
-  margin-top: var(--td-comp-margin-xs);
-}
-
 .stat-value {
   color: var(--td-text-color-primary);
   font-size: var(--td-font-size-headline-medium);
   font-weight: 600;
+  margin-top: var(--td-comp-margin-xs);
 }
 
 .chart-row {

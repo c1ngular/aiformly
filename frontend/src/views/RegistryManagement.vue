@@ -95,6 +95,7 @@
         :selected-row-keys="selectedRowKeys"
         @select-change="(keys) => (selectedRowKeys = keys)"
         hover
+        stripe
         max-height="600"
       >
         <template #op="{ row }">

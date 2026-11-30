@@ -72,14 +72,16 @@
     <!-- 链接（仅放行 http/https，防 javascript: 注入；打印纯文本形态除外） -->
     <t-link
       v-else-if="field.field_type === 'url' && !(mode === 'print' && cfg.print_style === 'text') && safeUrl(raw)"
+      class="breakable-link"
       :href="safeUrl(raw)"
       target="_blank"
       rel="noopener noreferrer"
       hover="color"
     >{{ raw }}</t-link>
-    <span v-else-if="field.field_type === 'url'">{{ raw }}</span>
+    <span v-else-if="field.field_type === 'url'" class="breakable-link">{{ raw }}</span>
     <t-link
       v-else-if="field.field_type === 'email'"
+      class="breakable-link"
       :href="`mailto:${raw}`"
       hover="color"
     >{{ raw }}</t-link>
@@ -247,6 +249,10 @@ const exportText = computed(() => {
 
 <style scoped>
 /* 自定义样式一律使用 TDesign 主题变量，浅色/深色模式自动跟随 */
+/* 长 URL/邮箱在描述表格窄单元格内断行，不顶出边缘 */
+.breakable-link {
+  word-break: break-all;
+}
 .opt-cell {
   display: inline-flex;
   align-items: center;

@@ -109,7 +109,11 @@ async function onSubmit({ validateResult }) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--td-bg-color-page);
+  /* 品牌色光晕背景：亮/暗主题自动跟随（brand-color-1 为主题最浅品牌色阶） */
+  background:
+    radial-gradient(900px 480px at 15% 0%, var(--td-brand-color-1) 0%, transparent 62%),
+    radial-gradient(800px 440px at 88% 100%, var(--td-brand-color-1) 0%, transparent 58%),
+    var(--td-bg-color-page);
 }
 
 .login-card {
