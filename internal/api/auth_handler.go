@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -82,7 +83,14 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lockedUntil.Valid && lockedUntil.String != "" {
-		if t, e := time.Parse(timeFormat, lockedUntil.String); e == nil && time.Now().UTC().Before(t) {
+		// 锁定时间解析失败按锁定处理（fail-closed）：该列仅由登录流程以固定
+		// 格式写入，出现非法值即数据异常；管理员重置密码可解除锁定
+		t, perr := time.Parse(timeFormat, lockedUntil.String)
+		if perr != nil {
+			log.Printf("账号锁定时间解析失败，按锁定处理: username=%s value=%q err=%v",
+				body.Username, lockedUntil.String, perr)
+		}
+		if perr != nil || time.Now().UTC().Before(t) {
 			Error(w, http.StatusUnauthorized, "账号已锁定，请稍后再试")
 			return
 		}
@@ -207,6 +215,10 @@ func (a *Auth) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if !phoneRE.MatchString(body.Phone) {
 		Error(w, http.StatusBadRequest, "手机号格式不正确（1 开头的 11 位数字）")
+		return
+	}
+	if !validEmail(body.Email) {
+		Error(w, http.StatusBadRequest, "邮箱格式不正确")
 		return
 	}
 	if _, err := a.handle.Exec(`

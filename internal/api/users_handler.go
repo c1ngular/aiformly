@@ -15,6 +15,14 @@ import (
 // 手机号：1 开头的 11 位数字
 var phoneRE = regexp.MustCompile(`^1\d{10}$`)
 
+// 邮箱：宽松格式防呆（一个 @、@ 前后无空白、域部分至少含一个点），非 RFC 级校验。
+var emailRE = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+
+// validEmail 邮箱合法性：选填字段，空值合法；非空须通过宽松格式校验。
+func validEmail(email string) bool {
+	return email == "" || emailRE.MatchString(email)
+}
+
 // Users 用户管理接口（管理员及以上）。
 // 用户无法自助注册，全部由管理员创建。层级委派规则：
 //   - 超级管理员：管理全部账号，可分配任意角色
@@ -120,7 +128,8 @@ func validRole(role string, actor *middleware.User) bool {
 	}
 }
 
-// Create POST /api/users —— 管理员创建用户（可指定密码，缺省生成随机密码）。
+// Create POST /api/users —— 管理员创建用户（密码必填，长度不小于
+// security.password.min_length；前端建号表单同样强制必填）。
 func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	actor := currentUser(r)
 	var body struct {
@@ -147,6 +156,10 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if !phoneRE.MatchString(body.Phone) {
 		Error(w, http.StatusBadRequest, "手机号格式不正确（1 开头的 11 位数字）")
+		return
+	}
+	if !validEmail(body.Email) {
+		Error(w, http.StatusBadRequest, "邮箱格式不正确")
 		return
 	}
 	if body.Role == "" {
@@ -229,12 +242,16 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "手机号格式不正确（1 开头的 11 位数字）")
 		return
 	}
+	if !validEmail(body.Email) {
+		Error(w, http.StatusBadRequest, "邮箱格式不正确")
+		return
+	}
 
 	var isBuiltin bool
-	var oldStatus, oldRole string
+	var oldStatus, oldRole, oldDisplayName, oldEmail, oldPhone string
 	if err := h.handle.QueryRow(
-		`SELECT is_builtin, status, role FROM users WHERE id = ?`, id).
-		Scan(&isBuiltin, &oldStatus, &oldRole); err != nil {
+		`SELECT is_builtin, status, role, display_name, email, phone FROM users WHERE id = ?`, id).
+		Scan(&isBuiltin, &oldStatus, &oldRole, &oldDisplayName, &oldEmail, &oldPhone); err != nil {
 		if err == sql.ErrNoRows {
 			Error(w, http.StatusNotFound, "用户不存在")
 			return
@@ -294,9 +311,19 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
-		actor := currentUser(r)
+		// 审计明细：角色/状态变更 + 个人资料变更（资料仅列出实际变化的字段）
+		parts := []string{"role:" + oldRole + "->" + body.Role, "status:" + oldStatus + "->" + body.Status}
+		if newDisplayName := strings.TrimSpace(body.DisplayName); newDisplayName != oldDisplayName {
+			parts = append(parts, "display_name:"+oldDisplayName+"->"+newDisplayName)
+		}
+		if body.Email != oldEmail {
+			parts = append(parts, "email:"+oldEmail+"->"+body.Email)
+		}
+		if body.Phone != oldPhone {
+			parts = append(parts, "phone:"+oldPhone+"->"+body.Phone)
+		}
 		WriteAudit(h.handle, actor.ID, actor.Username, "user:update", "user", strconvFormatInt(id),
-			"role:"+oldRole+"->"+body.Role+","+oldStatus+"->"+body.Status, clientIP(r), r.UserAgent())
+			strings.Join(parts, ","), clientIP(r), r.UserAgent())
 	}
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
