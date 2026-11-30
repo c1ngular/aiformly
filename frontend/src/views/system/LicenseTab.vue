@@ -53,7 +53,7 @@ onMounted(() => loadLicense(true))
 </script>
 
 <template>
-  <t-card :bordered="false" hover-shadow title="授权管理">
+  <t-card title="授权管理">
     <t-space direction="vertical" size="large" style="width: 100%">
       <t-alert :theme="meta.theme === 'default' ? 'info' : meta.theme" :message="meta.desc" />
 

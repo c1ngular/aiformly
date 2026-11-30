@@ -461,7 +461,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <t-card :title="route.meta.title" hover-shadow>
+  <t-card :title="route.meta.title">
     <template #actions>
       <t-button theme="primary" :disabled="!selectedTypeId" @click="openCreate">
         新增字段
@@ -551,15 +551,17 @@ onMounted(async () => {
           </t-space>
         </template>
         <template #op="{ row }">
-          <t-button variant="text" theme="primary" @click="openEdit(row)">编辑</t-button>
-          <t-popconfirm
-            theme="danger"
-            :content="`确定删除「${row.name}」吗？`"
-            :confirm-btn="{ content: '删除', theme: 'danger' }"
-            @confirm="onDelete(row)"
-          >
-            <t-button variant="text" theme="danger">删除</t-button>
-          </t-popconfirm>
+          <t-space size="small">
+            <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
+            <t-popconfirm
+              theme="danger"
+              :content="`确定删除「${row.name}」吗？`"
+              :confirm-btn="{ content: '删除', theme: 'danger' }"
+              @confirm="onDelete(row)"
+            >
+              <t-link theme="danger">删除</t-link>
+            </t-popconfirm>
+          </t-space>
         </template>
       </t-table>
     </template>
@@ -801,14 +803,10 @@ onMounted(async () => {
 }
 
 .search-input {
-  width: 240px;
+  width: 220px;
 }
 
 .field-key {
   font-family: var(--td-font-family);
-}
-
-:deep(.t-table__cell--op .t-button) {
-  margin-right: var(--td-comp-margin-xs);
 }
 </style>

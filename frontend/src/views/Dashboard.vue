@@ -377,7 +377,7 @@ watch(distFieldId, () => loadDistribution())
 
 <template>
   <div class="page-container">
-    <t-card title="数据概览" hover-shadow>
+    <t-card title="数据概览">
       <template #actions>
         <t-space size="small">
           <t-select
@@ -558,6 +558,16 @@ watch(distFieldId, () => loadDistribution())
 
 .chart-row {
   margin-top: var(--td-comp-margin-m);
+}
+
+/* 窄屏下卡片头放不下标题+操作时整体换行，避免标题被操作区挤压成竖排 */
+.chart-row :deep(.t-card__header) {
+  flex-wrap: wrap;
+  row-gap: var(--td-comp-margin-xs);
+}
+
+.chart-row :deep(.t-card__title) {
+  white-space: nowrap;
 }
 
 .chart {

@@ -82,7 +82,7 @@ onMounted(load)
         v-model="filters.dateRange"
         allow-input
         clearable
-        placeholder="['开始时间', '结束时间']"
+        :placeholder="['开始时间', '结束时间']"
         enable-time-picker
         style="width: 360px"
       />

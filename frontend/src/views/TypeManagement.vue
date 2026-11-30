@@ -158,20 +158,20 @@ const columns = [
   { colKey: 'description', title: '描述', minWidth: 200, ellipsis: true },
   { colKey: 'fields_count', title: '字段数', width: 90 },
   { colKey: 'sort_order', title: '排序', width: 80 },
-  { colKey: 'enabled', title: '菜单显示', width: 110 },
+  { colKey: 'enabled', title: '菜单显示', width: 130 },
   { colKey: 'op', title: '操作', width: 130 },
 ]
 </script>
 
 <template>
-  <t-card :title="$route.meta.title" hover-shadow>
+  <t-card :title="$route.meta.title">
     <template #actions>
       <t-space>
         <t-input
           v-model="keyword"
           placeholder="搜索名称/编码"
           clearable
-          style="width: 200px"
+          style="width: 220px"
         >
           <template #suffixIcon>
             <SearchIcon />
@@ -220,7 +220,7 @@ const columns = [
         </t-space>
       </template>
       <template #empty>
-        <span>暂无类型，点击右上角「新增类型」创建</span>
+        <t-empty description="暂无类型，点击右上角「新增类型」创建" />
       </template>
     </t-table>
 

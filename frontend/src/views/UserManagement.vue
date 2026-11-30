@@ -294,14 +294,14 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
 </script>
 
 <template>
-  <t-card :title="route.meta.title" hover-shadow>
+  <t-card :title="route.meta.title">
     <template #actions>
       <t-space>
         <t-input
           v-model="keyword"
           placeholder="搜索用户名/姓名"
           clearable
-          style="width: 200px"
+          style="width: 220px"
         >
           <template #suffixIcon>
             <SearchIcon />

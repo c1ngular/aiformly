@@ -6,7 +6,6 @@ import LicenseTab from './system/LicenseTab.vue'
 </script>
 
 <template>
-  <t-card :bordered="false" hover-shadow>
-    <LicenseTab />
-  </t-card>
+  <!-- 授权管理页根组件：LicenseTab 自带页面级卡片，不再嵌套外层卡片壳 -->
+  <LicenseTab />
 </template>

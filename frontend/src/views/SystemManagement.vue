@@ -14,7 +14,7 @@ const activeTab = ref('audit')
 </script>
 
 <template>
-  <t-card :bordered="false" hover-shadow>
+  <t-card>
     <t-tabs v-model="activeTab" placement="top">
       <t-tab-panel value="audit" label="审计日志">
         <AuditLogsTab />

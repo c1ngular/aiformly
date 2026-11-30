@@ -1,9 +1,9 @@
 <template>
   <div class="page-container">
-    <t-card title="选项管理" hover-shadow>
+    <t-card title="选项管理">
       <template #actions>
         <t-button theme="primary" @click="openSetCreate">
-          <template #icon><t-icon name="add" /></template>
+          <template #icon><AddIcon /></template>
           新增选项集
         </t-button>
       </template>
@@ -42,7 +42,7 @@
           </t-space>
         </template>
         <template #empty>
-          <span>暂无选项集，点击右上角新增</span>
+          <t-empty description="暂无选项集，点击右上角新增" />
         </template>
       </t-table>
     </t-card>
@@ -147,10 +147,10 @@
             <t-tag size="small" variant="outline">{{ item.value }}</t-tag>
             <t-space size="small" class="option-ops">
               <t-button size="small" variant="text" shape="square" :disabled="!canUp(item)" @click="moveOption(item, -1)">
-                <template #icon><t-icon name="arrow-up" /></template>
+                <template #icon><ArrowUpIcon /></template>
               </t-button>
               <t-button size="small" variant="text" shape="square" :disabled="!canDown(item)" @click="moveOption(item, 1)">
-                <template #icon><t-icon name="arrow-down" /></template>
+                <template #icon><ArrowDownIcon /></template>
               </t-button>
               <t-switch
                 size="small"
@@ -203,6 +203,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
+import { AddIcon, ArrowDownIcon, ArrowUpIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
 
 // ========== 选项集 ==========

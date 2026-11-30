@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <t-card :title="activeTypeName" hover-shadow>
+    <t-card :title="activeTypeName">
       <template #actions>
         <t-space size="small">
           <t-button
@@ -9,11 +9,11 @@
             :disabled="licenseReadonly || !selectedRowKeys.length"
             @click="batchDeleteVisible = true"
           >
-            <template #icon><t-icon name="delete" /></template>
+            <template #icon><DeleteIcon /></template>
             批量删除{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}
           </t-button>
           <t-button variant="outline" :disabled="!activeTypeId" @click="openExport">
-            <template #icon><t-icon name="download" /></template>
+            <template #icon><DownloadIcon /></template>
             导出 Excel
           </t-button>
           <t-tooltip
@@ -21,7 +21,7 @@
             :disabled="!licenseReadonly"
           >
             <t-button theme="primary" :disabled="licenseReadonly || !activeTypeId" @click="openCreate">
-              <template #icon><t-icon name="add" /></template>
+              <template #icon><AddIcon /></template>
               新增填报
             </t-button>
           </t-tooltip>
@@ -128,7 +128,7 @@
           </t-space>
         </template>
         <template #empty>
-          <span>{{ activeTypeId ? '暂无信息记录' : '请先在"信息类型"中创建类型' }}</span>
+          <t-empty :description="activeTypeId ? '暂无信息记录' : '请先在「信息类型」中创建类型'" />
         </template>
       </t-table>
     </t-card>
@@ -408,6 +408,7 @@ import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'v
 import { useRoute, useRouter } from 'vue-router'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
+import { AddIcon, DeleteIcon, DownloadIcon } from 'tdesign-icons-vue-next'
 import api, { getCookie, getFirstDayOfWeek } from '../api/client'
 import { useEntryDisplay } from '../composables/useEntryDisplay'
 import { licenseReadonly } from '../api/license'
@@ -512,7 +513,7 @@ const columns = computed(() => {
     })),
   ]
   cols.push(
-    { colKey: 'created_by_name', title: '提交人', width: 100, fixed: 'right' },
+    { colKey: 'created_by_name', title: '提交人', minWidth: 120, fixed: 'right' },
     { colKey: 'created_at', title: '提交时间', width: 170, fixed: 'right' },
     { colKey: 'op', title: '操作', width: 150, fixed: 'right' },
   )

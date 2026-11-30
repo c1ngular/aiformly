@@ -8,8 +8,10 @@
           <div class="detail-headline">
             <div class="detail-title">{{ typeName }} · 序号 #{{ entry.id }}</div>
             <div class="detail-meta">
-              提交人：{{ entry.created_by_name }}　提交时间：{{ entry.created_at }}
-              　　更新人：{{ entry.updated_by_name }}　更新时间：{{ entry.updated_at }}
+              <span>提交人：{{ entry.created_by_name }}</span>
+              <span>提交时间：{{ entry.created_at }}</span>
+              <span>更新人：{{ entry.updated_by_name }}</span>
+              <span>更新时间：{{ entry.updated_at }}</span>
             </div>
           </div>
         </template>
@@ -318,6 +320,11 @@ onBeforeUnmount(() => {
   margin-top: var(--td-comp-margin-xs);
   font: var(--td-font-body-small);
   color: var(--td-text-color-secondary);
+  /* 分段 flex 排布：窄屏整段换行，不再把「更新时间」等标签折断 */
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--td-comp-margin-l);
+  row-gap: 2px;
 }
 </style>
 
