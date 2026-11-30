@@ -469,7 +469,7 @@ onMounted(async () => {
     </template>
 
     <!-- 无信息类型时提示先创建 -->
-    <t-empty v-if="registryTypes.length === 0" description="请先创建信息类型" />
+    <t-empty v-if="registryTypes.length === 0" title="请先创建信息类型" />
     <template v-else>
       <!-- 工具栏：信息类型选择 + 搜索 -->
       <div class="toolbar">

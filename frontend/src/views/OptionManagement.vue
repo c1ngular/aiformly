@@ -42,7 +42,7 @@
           </t-space>
         </template>
         <template #empty>
-          <t-empty description="暂无选项集，点击右上角新增" />
+          <t-empty title="暂无选项集，点击右上角新增" />
         </template>
       </t-table>
     </t-card>

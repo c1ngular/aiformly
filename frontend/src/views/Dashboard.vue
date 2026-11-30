@@ -491,7 +491,7 @@ watch(distFieldId, () => loadDistribution())
                 </div>
               </t-list-item>
             </t-list>
-            <t-empty v-else description="暂无信息记录" />
+            <t-empty v-else title="暂无信息记录" />
           </t-card>
         </t-col>
       </t-row>

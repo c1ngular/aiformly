@@ -220,7 +220,8 @@ const columns = [
         </t-space>
       </template>
       <template #empty>
-        <t-empty description="暂无类型，点击右上角「新增类型」创建" />
+        <!-- title 而非 description：t-empty 默认 type=empty 会渲染「暂无数据」标题，description 会与之叠加 -->
+        <t-empty title="暂无类型，点击右上角「新增类型」创建" />
       </template>
     </t-table>
 

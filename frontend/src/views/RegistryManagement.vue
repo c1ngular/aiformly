@@ -129,7 +129,7 @@
           </t-space>
         </template>
         <template #empty>
-          <t-empty :description="activeTypeId ? '暂无信息记录' : '请先在「信息类型」中创建类型'" />
+          <t-empty :title="activeTypeId ? '暂无信息记录' : '请先在「信息类型」中创建类型'" />
         </template>
       </t-table>
     </t-card>
@@ -388,7 +388,7 @@
             />
           </div>
         </t-form-item>
-        <t-empty v-if="fields.length === 0" description="该信息类型暂无启用字段，请先在字段管理中配置" />
+        <t-empty v-if="fields.length === 0" title="该信息类型暂无启用字段，请先在字段管理中配置" />
       </t-form>
       <template #footer>
         <t-space>

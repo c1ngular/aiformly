@@ -84,7 +84,7 @@
         </t-descriptions>
         <t-empty
           v-if="!displayItems.length"
-          description="该信息类型暂无启用字段"
+          title="该信息类型暂无启用字段"
         ></t-empty>
       </t-card>
     </t-loading>
