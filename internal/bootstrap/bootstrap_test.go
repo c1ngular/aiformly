@@ -54,7 +54,7 @@ func userRow(t *testing.T, handle *sql.DB) (username, displayName, email, phone,
 	return
 }
 
-// TestRunCreatesDefaultAdmin 空库 + 未配置段：按缺省创建 admin/superadmin，随机密码可验证。
+// TestRunCreatesDefaultAdmin 空库 + 未配置段：按缺省创建 admin/systemadmin，随机密码可验证。
 func TestRunCreatesDefaultAdmin(t *testing.T) {
 	handle := newTestDB(t)
 	cfg := testCfg(config.BootstrapAdminConfig{
@@ -72,8 +72,8 @@ func TestRunCreatesDefaultAdmin(t *testing.T) {
 	if username != "admin" || displayName != "系统管理员" || email != "" || phone != "" {
 		t.Fatalf("用户列不符: %s/%s/%s/%s", username, displayName, email, phone)
 	}
-	if role != "superadmin" || isBuiltin != 1 {
-		t.Fatalf("role=%s is_builtin=%d, want superadmin/1", role, isBuiltin)
+	if role != "systemadmin" || isBuiltin != 1 {
+		t.Fatalf("role=%s is_builtin=%d, want systemadmin/1", role, isBuiltin)
 	}
 	if ok, err := auth.VerifyPassword(initialPassword, hash); err != nil || !ok {
 		t.Fatalf("随机密码验证失败: ok=%v err=%v", ok, err)
@@ -162,7 +162,7 @@ func TestRunExistingAdminNoop(t *testing.T) {
 	handle := newTestDB(t)
 	if _, err := handle.Exec(`
 		INSERT INTO users (username, password_hash, display_name, role)
-		VALUES ('root', 'x', 'R', 'superadmin')`); err != nil {
+		VALUES ('root', 'x', 'R', 'systemadmin')`); err != nil {
 		t.Fatal(err)
 	}
 	cfg := testCfg(config.BootstrapAdminConfig{

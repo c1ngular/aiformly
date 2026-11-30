@@ -17,7 +17,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/version"
 )
 
-// System 系统管理接口（超级管理员专用）：会话、备份、运行配置。
+// System 系统管理接口（系统管理员专用）：会话、备份、运行配置。
 type System struct {
 	cfg    *config.Config
 	handle *sql.DB

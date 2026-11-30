@@ -138,7 +138,7 @@ const myId = (() => {
     return null
   }
 })()
-const canManageAll = computed(() => myRole === 'admin' || myRole === 'superadmin')
+const canManageAll = computed(() => myRole === 'admin' || myRole === 'systemadmin')
 
 const loading = ref(false)
 const entry = ref(null)

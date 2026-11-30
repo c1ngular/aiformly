@@ -38,7 +38,7 @@
 - **不含版本号**：与「版本仅登录后可见」的既定安全决策一致，避免未认证端点泄露部署版本
 - 请求计数中间件豁免本端点（监视器轮询不污染流量统计）
 
-## 4. 状态查看 `GET /api/system/stats`（superadmin，只读不审计）
+## 4. 状态查看 `GET /api/system/stats`（systemadmin，只读不审计）
 
 ### 4.1 应用卡片（完整，纯 stdlib）
 
@@ -67,7 +67,7 @@
 `middleware.RequestMetrics`：原子计数 total/4xx/5xx + 最近 5xx 时间与路径；
 ResponseWriter 包装捕获状态码；`/api/health` 豁免。
 
-## 5. 维护动作 `POST /api/maintenance/*`（superadmin）
+## 5. 维护动作 `POST /api/maintenance/*`（systemadmin）
 
 统一规则：参数服务端钳制（不信任前端）→ 先写审计（参数+结果入 detail）→ 执行 →
 失败诚实返回。诊断类 GET 不审计（与「不审计读」策略一致）。

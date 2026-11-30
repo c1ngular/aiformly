@@ -55,11 +55,12 @@ const year = new Date().getFullYear()
 // 版权后缀：有公司名时 " 公司名."，空则仅年份（模板内联空格会被
 // Vue whitespace condense 吞掉，故用计算属性拼接保证空格稳定）
 const companySuffix = computed(() => (appCompany.value ? ` ${appCompany.value}.` : ''))
-// 角色三分：superadmin（超级管理员）/ admin（管理员）/ normal（普通用户）
-const isSuperAdmin = computed(() => currentUser.role === 'superadmin')
-const isAdmin = computed(() => currentUser.role === 'superadmin' || currentUser.role === 'admin')
+// 角色三分：systemadmin（系统管理员，全权）/ admin（运营管理员，特定权限，
+// 自身也是普通用户）/ normal（普通用户）
+const isSystemAdmin = computed(() => currentUser.role === 'systemadmin')
+const isAdmin = computed(() => currentUser.role === 'systemadmin' || currentUser.role === 'admin')
 const userRole = computed(() =>
-  ({ superadmin: '超级管理员', admin: '管理员', normal: '普通用户' }[currentUser.role] || '普通用户'),
+  ({ systemadmin: '系统管理员', admin: '运营管理员', normal: '普通用户' }[currentUser.role] || '普通用户'),
 )
 
 const profileVisible = ref(false)
@@ -118,7 +119,7 @@ onMounted(async () => {
 //   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）；
 //     授权管理仅当授权校验启用时进入菜单（disabled 隐藏——授权启停由 app.yaml
 //     license.file 配置 + 重启控制，菜单页无法改变，docs/license_design.md §5）
-//   超级管理员：类型管理 / 系统管理
+//   系统管理员（systemadmin）：类型管理 / 系统管理
 const adminMenus = [
   { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
@@ -141,7 +142,7 @@ const menus = computed(() => {
     icon: () => EditIcon,
   }))
   const rest = isAdmin.value
-    ? (isSuperAdmin.value
+    ? (isSystemAdmin.value
         ? [...adminMenus, ...licenseMenus.value, ...superMenus]
         : [...adminMenus, ...licenseMenus.value])
     : []

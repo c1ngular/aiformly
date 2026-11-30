@@ -39,24 +39,24 @@ func TestValidUsername(t *testing.T) {
 	}
 }
 
-// TestValidRole 角色层级：超管可分配任意角色；管理员仅能分配 normal。
+// TestValidRole 角色层级：系统管理员可分配任意角色；运营管理员仅能分配 normal。
 func TestValidRole(t *testing.T) {
-	super := &middleware.User{Role: middleware.RoleSuperAdmin}
+	sys := &middleware.User{Role: middleware.RoleSystemAdmin}
 	admin := &middleware.User{Role: middleware.RoleAdmin}
 	normal := &middleware.User{Role: middleware.RoleNormal}
 
-	if !validRole(middleware.RoleSuperAdmin, super) ||
-		!validRole(middleware.RoleAdmin, super) ||
-		!validRole(middleware.RoleNormal, super) {
-		t.Error("超管可分配任意角色")
+	if !validRole(middleware.RoleSystemAdmin, sys) ||
+		!validRole(middleware.RoleAdmin, sys) ||
+		!validRole(middleware.RoleNormal, sys) {
+		t.Error("系统管理员可分配任意角色")
 	}
 	if !validRole(middleware.RoleNormal, admin) {
-		t.Error("管理员可分配 normal")
+		t.Error("运营管理员可分配 normal")
 	}
-	if validRole(middleware.RoleAdmin, admin) || validRole(middleware.RoleSuperAdmin, admin) {
-		t.Error("管理员不可分配 admin/superadmin")
+	if validRole(middleware.RoleAdmin, admin) || validRole(middleware.RoleSystemAdmin, admin) {
+		t.Error("运营管理员不可分配 admin/systemadmin")
 	}
-	if validRole(middleware.RoleAdmin, normal) || validRole("bogus", super) {
+	if validRole(middleware.RoleAdmin, normal) || validRole("bogus", sys) {
 		t.Error("普通用户不可分配任何角色；未知角色一律拒绝")
 	}
 }

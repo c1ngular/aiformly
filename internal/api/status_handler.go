@@ -14,7 +14,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/version"
 )
 
-// Status 状态查看接口（superadmin）：应用 + 系统两级只读快照。
+// Status 状态查看接口（systemadmin）：应用 + 系统两级只读快照。
 // 设计原则见 docs/maintenance_design.md：读操作不审计；系统指标
 // 尽力而为，取不到返回 null（前端显示 N/A），不伪造数值。
 type Status struct {

@@ -1,5 +1,5 @@
 // Package settings 提供运行时可变的系统设置（存储于 settings 表，
-// 超级管理员经 API 在线修改，无需重启）。
+// 系统管理员经 API 在线修改，无需重启）。
 // 与 app.yaml 的边界：需要重启生效的静态配置放 yaml；
 // 管理员可在线调整的行为开关放这里。
 package settings

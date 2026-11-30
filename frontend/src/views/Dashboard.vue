@@ -15,7 +15,7 @@ const currentUser = (() => {
   }
 })()
 // 管理员（admin 及以上）可见用户排行（后端同步校验）
-const isAdmin = computed(() => currentUser.role === 'admin' || currentUser.role === 'superadmin')
+const isAdmin = computed(() => currentUser.role === 'admin' || currentUser.role === 'systemadmin')
 
 // ========== 信息类型筛选（全部 + 各启用类型，联动全部统计） ==========
 const typeOptions = ref([]) // [{label, value}]

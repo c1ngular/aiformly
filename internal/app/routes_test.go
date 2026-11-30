@@ -51,7 +51,7 @@ func newTestEnv(t *testing.T) (*config.Config, http.Handler, *sql.DB) {
 	return cfg, router, handle
 }
 
-// seedUser 建测试账号（role: superadmin/admin/normal），返回用户 ID。
+// seedUser 建测试账号（role: systemadmin/admin/normal），返回用户 ID。
 func seedUser(t *testing.T, handle *sql.DB, username, role string) int64 {
 	t.Helper()
 	res, err := handle.Exec(`
@@ -156,12 +156,12 @@ func TestRouterAuthRequired(t *testing.T) {
 	}{
 		{"会话接口", http.MethodGet, "/api/auth/me"},
 		{"用户管理（adminOnly）", http.MethodGet, "/api/users"},
-		{"类型创建（superAdminOnly）", http.MethodPost, "/api/registry-types"},
-		{"设置（superAdminOnly）", http.MethodGet, "/api/settings"},
-		{"审计日志（superAdminOnly）", http.MethodGet, "/api/audit-logs"},
-		{"系统状态（superAdminOnly）", http.MethodGet, "/api/system/stats"},
-		{"备份（superAdminOnly）", http.MethodGet, "/api/backups"},
-		{"维护动作（superAdminOnly）", http.MethodPost, "/api/maintenance/db/vacuum"},
+		{"类型创建（systemAdminOnly）", http.MethodPost, "/api/registry-types"},
+		{"设置（systemAdminOnly）", http.MethodGet, "/api/settings"},
+		{"审计日志（systemAdminOnly）", http.MethodGet, "/api/audit-logs"},
+		{"系统状态（systemAdminOnly）", http.MethodGet, "/api/system/stats"},
+		{"备份（systemAdminOnly）", http.MethodGet, "/api/backups"},
+		{"维护动作（systemAdminOnly）", http.MethodPost, "/api/maintenance/db/vacuum"},
 	}
 	for _, c := range cases {
 		if rec := doReq(t, router, cfg, c.method, c.target, "", "", ""); rec.Code != http.StatusUnauthorized {
@@ -170,11 +170,11 @@ func TestRouterAuthRequired(t *testing.T) {
 	}
 }
 
-// TestRouterRBAC 角色权限矩阵：normal < admin < superadmin 逐级校验。
+// TestRouterRBAC 角色权限矩阵：normal < admin < systemadmin 逐级校验。
 func TestRouterRBAC(t *testing.T) {
 	cfg, router, handle := newTestEnv(t)
 
-	sa := seedUser(t, handle, "rbac_sa", middleware.RoleSuperAdmin)
+	sa := seedUser(t, handle, "rbac_sa", middleware.RoleSystemAdmin)
 	ad := seedUser(t, handle, "rbac_admin", middleware.RoleAdmin)
 	nm := seedUser(t, handle, "rbac_normal", middleware.RoleNormal)
 
@@ -195,9 +195,9 @@ func TestRouterRBAC(t *testing.T) {
 		{"admin 访问用户管理", "/api/users", adToken, http.StatusOK},
 		{"admin 访问设置", "/api/settings", adToken, http.StatusForbidden},
 		{"admin 访问审计日志", "/api/audit-logs", adToken, http.StatusForbidden},
-		{"superadmin 访问设置", "/api/settings", saToken, http.StatusOK},
-		{"superadmin 访问审计日志", "/api/audit-logs", saToken, http.StatusOK},
-		{"superadmin 访问系统状态", "/api/system/stats", saToken, http.StatusOK},
+		{"systemadmin 访问设置", "/api/settings", saToken, http.StatusOK},
+		{"systemadmin 访问审计日志", "/api/audit-logs", saToken, http.StatusOK},
+		{"systemadmin 访问系统状态", "/api/system/stats", saToken, http.StatusOK},
 	}
 	for _, c := range cases {
 		rec := doReq(t, router, cfg, http.MethodGet, c.target, c.token, "", "")
@@ -216,7 +216,7 @@ func TestRouterRBAC(t *testing.T) {
 func TestRouterCSRFAndLogout(t *testing.T) {
 	cfg, router, handle := newTestEnv(t)
 
-	id := seedUser(t, handle, "csrf_sa", middleware.RoleSuperAdmin)
+	id := seedUser(t, handle, "csrf_sa", middleware.RoleSystemAdmin)
 	token, csrf := makeSession(t, handle, cfg, id)
 
 	// 缺 CSRF 头 → 403（double-submit 不一致）
@@ -248,7 +248,7 @@ func TestLoginFlow(t *testing.T) {
 	}
 	res, err := handle.Exec(`
 		INSERT INTO users (username, password_hash, display_name, email, phone, role, is_builtin, status)
-		VALUES ('login_sa', ?, '登录测试', '', '', ?, 1, 'active')`, hash, middleware.RoleSuperAdmin)
+		VALUES ('login_sa', ?, '登录测试', '', '', ?, 1, 'active')`, hash, middleware.RoleSystemAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,8 +294,8 @@ func TestLoginFlow(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
 		t.Fatalf("解析 me 响应: %v", err)
 	}
-	if me.Username != "login_sa" || me.Role != middleware.RoleSuperAdmin {
-		t.Errorf("me 返回身份 = %s/%s, want login_sa/superadmin", me.Username, me.Role)
+	if me.Username != "login_sa" || me.Role != middleware.RoleSystemAdmin {
+		t.Errorf("me 返回身份 = %s/%s, want login_sa/systemadmin", me.Username, me.Role)
 	}
 
 	// 登录即可读的应用展示配置
@@ -347,7 +347,7 @@ func TestFaviconBranding(t *testing.T) {
 func TestSessionSlidingExpiry(t *testing.T) {
 	cfg, router, handle := newTestEnv(t)
 
-	id := seedUser(t, handle, "expiry_sa", middleware.RoleSuperAdmin)
+	id := seedUser(t, handle, "expiry_sa", middleware.RoleSystemAdmin)
 	// 直接插入一条已过期的会话（绕过 CreateSession 的当前时间）
 	token := "expired-session-token-for-test"
 	now := time.Now().UTC().Add(-2 * cfg.Security.Session.Timeout)

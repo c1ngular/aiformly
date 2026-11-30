@@ -45,13 +45,13 @@ const me = (() => {
   }
 })()
 const myId = me.id
-// 管理员（非超管）只能管理/分配普通用户；超管可分配全部角色
-const isSuperAdmin = me.role === 'superadmin'
-const roleOptions = isSuperAdmin
+// 系统管理员可管理/分配全部角色；运营管理员（非系统管理员）只能管理/分配普通用户
+const isSystemAdmin = me.role === 'systemadmin'
+const roleOptions = isSystemAdmin
   ? [
       { value: 'normal', label: '普通用户' },
-      { value: 'admin', label: '管理员' },
-      { value: 'superadmin', label: '超级管理员' },
+      { value: 'admin', label: '运营管理员' },
+      { value: 'systemadmin', label: '系统管理员' },
     ]
   : [{ value: 'normal', label: '普通用户' }]
 
@@ -286,9 +286,9 @@ const columns = [
 ]
 
 const roleText = (r) =>
-  ({ superadmin: '超级管理员', admin: '管理员', normal: '普通用户' }[r] || r)
+  ({ systemadmin: '系统管理员', admin: '运营管理员', normal: '普通用户' }[r] || r)
 const roleTheme = (r) =>
-  ({ superadmin: 'danger', admin: 'warning', normal: 'default' }[r] || 'default')
+  ({ systemadmin: 'danger', admin: 'warning', normal: 'default' }[r] || 'default')
 const statusText = (s) => (s === 'active' ? '启用' : '停用')
 const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
 </script>
@@ -444,7 +444,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
         @submit.prevent
       >
         <t-form-item label="角色" name="role" required-mark>
-          <t-select v-model="editForm.role" :disabled="editForm.is_builtin || !isSuperAdmin">
+          <t-select v-model="editForm.role" :disabled="editForm.is_builtin || !isSystemAdmin">
             <t-option v-for="o in roleOptions" :key="o.value" :value="o.value" :label="o.label" />
           </t-select>
         </t-form-item>

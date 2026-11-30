@@ -219,7 +219,7 @@ type BootstrapConfig struct {
 	Admin BootstrapAdminConfig `yaml:"admin"`
 }
 
-// BootstrapAdminConfig 内置管理员初始信息。角色固定 superadmin（角色值不做配置化）。
+// BootstrapAdminConfig 内置管理员初始信息。角色固定 systemadmin（角色值不做配置化）。
 // 初始密码来源优先级：password_file > password > 随机生成（随机时仅启动日志打印一次）。
 type BootstrapAdminConfig struct {
 	// Username 登录名：创建后即为保留用户名（建号接口拒绝同名）。

@@ -459,8 +459,8 @@ const myId = (() => {
     return null
   }
 })()
-// 管理员（admin 及以上）可操作全部记录；普通用户仅本人创建的
-const canManageAll = computed(() => myRole === 'admin' || myRole === 'superadmin')
+// 运营管理员（admin 及以上）可操作全部记录；普通用户仅本人创建的
+const canManageAll = computed(() => myRole === 'admin' || myRole === 'systemadmin')
 
 // ========== 基础数据 ==========
 const registryTypes = ref([])

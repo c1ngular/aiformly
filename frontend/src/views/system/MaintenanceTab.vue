@@ -1,5 +1,5 @@
 <script setup>
-// 维护页签：应用数据层维护动作（superadmin）。
+// 维护页签：应用数据层维护动作（systemadmin）。
 // 统一规则：参数服务端钳制；破坏性动作确认弹窗；随结果写审计。
 import { reactive, ref } from 'vue'
 import { MessagePlugin, DialogPlugin } from 'tdesign-vue-next'

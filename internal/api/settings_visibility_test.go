@@ -33,7 +33,7 @@ func newVisibilityTestDB(t *testing.T) *sql.DB {
 func TestCanViewAllEntries(t *testing.T) {
 	handle := newVisibilityTestDB(t)
 
-	super := &middleware.User{Role: middleware.RoleSuperAdmin}
+	sys := &middleware.User{Role: middleware.RoleSystemAdmin}
 	admin := &middleware.User{Role: middleware.RoleAdmin}
 	normal := &middleware.User{Role: middleware.RoleNormal}
 
@@ -41,7 +41,7 @@ func TestCanViewAllEntries(t *testing.T) {
 	if !canViewAllEntries(handle, normal) {
 		t.Error("缺省 all 模式下普通用户应可见全部")
 	}
-	if !canViewAllEntries(handle, admin) || !canViewAllEntries(handle, super) {
+	if !canViewAllEntries(handle, admin) || !canViewAllEntries(handle, sys) {
 		t.Error("管理员应始终可见全部")
 	}
 
@@ -52,7 +52,7 @@ func TestCanViewAllEntries(t *testing.T) {
 	if canViewAllEntries(handle, normal) {
 		t.Error("own 模式下普通用户不应可见全部")
 	}
-	if !canViewAllEntries(handle, admin) || !canViewAllEntries(handle, super) {
+	if !canViewAllEntries(handle, admin) || !canViewAllEntries(handle, sys) {
 		t.Error("own 模式下管理员仍应可见全部")
 	}
 

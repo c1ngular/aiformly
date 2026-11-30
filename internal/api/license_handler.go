@@ -13,7 +13,7 @@ import (
 )
 
 // LicenseHandler 授权状态查询与续期上传。
-// Get 登录即可（前端横幅/卡片数据源）；Upload 仅超级管理员（路由层 RBAC），
+// Get 登录即可（前端横幅/卡片数据源）；Upload 运营管理员及以上（路由层 RBAC），
 // 且在只读模式下经 WriteExemptPaths 放行——续期通道永不被锁。
 type LicenseHandler struct {
 	mgr *license.Manager
@@ -64,7 +64,7 @@ func (h *LicenseHandler) Get(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, h.status())
 }
 
-// Upload 上传新授权文件（仅超级管理员）：验签 → 写入 license.file 路径 → Reload。
+// Upload 上传新授权文件（运营管理员及以上）：验签 → 写入 license.file 路径 → Reload。
 // 全程不重启；失败时旧授权保持不变（坏文件永不导致停机/降级）。
 func (h *LicenseHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	path := h.mgr.Path()

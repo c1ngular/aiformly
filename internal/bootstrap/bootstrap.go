@@ -46,8 +46,8 @@ func resolveInitialPassword(cfg *config.Config) (password string, random bool, e
 }
 
 // Run 执行引导逻辑，幂等可重复执行。
-// 数据库中不存在任何管理员（role 为 superadmin/admin）时，按 bootstrap.admin
-// 配置创建内置超级管理员账号（角色固定 superadmin，is_builtin=1）；
+// 数据库中不存在任何管理员（role 为 systemadmin/admin）时，按 bootstrap.admin
+// 配置创建内置系统管理员账号（角色固定 systemadmin，is_builtin=1）；
 // initialPassword 仅在密码为随机生成时非空（来自配置/文件时返回空串，不回显）。
 func Run(handle *sql.DB, cfg *config.Config) (createdAdmin bool, initialPassword string, err error) {
 	tx, err := handle.Begin()
@@ -58,7 +58,7 @@ func Run(handle *sql.DB, cfg *config.Config) (createdAdmin bool, initialPassword
 
 	var adminCount int
 	if err = tx.QueryRow(
-		`SELECT COUNT(*) FROM users WHERE role IN ('superadmin', 'admin')`).Scan(&adminCount); err != nil {
+		`SELECT COUNT(*) FROM users WHERE role IN ('systemadmin', 'admin')`).Scan(&adminCount); err != nil {
 		return false, "", fmt.Errorf("统计管理员数量: %w", err)
 	}
 
@@ -78,7 +78,7 @@ func Run(handle *sql.DB, cfg *config.Config) (createdAdmin bool, initialPassword
 		a := cfg.Bootstrap.Admin
 		if _, err = tx.Exec(`
 			INSERT INTO users (username, password_hash, display_name, email, phone, role, is_builtin)
-			VALUES (?, ?, ?, ?, ?, 'superadmin', 1)`,
+			VALUES (?, ?, ?, ?, ?, 'systemadmin', 1)`,
 			a.Username, hash, a.DisplayName, a.Email, a.Phone); err != nil {
 			return false, "", fmt.Errorf("创建内置管理员: %w", err)
 		}

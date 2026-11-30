@@ -8,13 +8,13 @@ const routes = [
   { path: '/users', name: 'users', meta: { title: '用户管理', minRole: 'admin' }, component: () => import('../views/UserManagement.vue') },
   { path: '/fields', name: 'fields', meta: { title: '字段管理', minRole: 'admin' }, component: () => import('../views/FieldManagement.vue') },
   { path: '/options', name: 'options', meta: { title: '选项管理', minRole: 'admin' }, component: () => import('../views/OptionManagement.vue') },
-  { path: '/types', name: 'types', meta: { title: '类型管理', minRole: 'superadmin' }, component: () => import('../views/TypeManagement.vue') },
+  { path: '/types', name: 'types', meta: { title: '类型管理', minRole: 'systemadmin' }, component: () => import('../views/TypeManagement.vue') },
   // 信息数据页按类型路由：/registry/:typeId（动态菜单每类型一项）；
   // /registry 无参数时由页面内部重定向到第一个启用类型
   { path: '/registry/:typeId(\\d+)?', name: 'registry', meta: { title: '数据填报' }, component: () => import('../views/RegistryManagement.vue') },
   // 单条信息详情页：只读展示，查看范围由后端 entries_visibility 接口口径决定
   { path: '/registry/:typeId(\\d+)/entry/:id(\\d+)', name: 'registry-entry', meta: { title: '信息详情' }, component: () => import('../views/EntryDetail.vue') },
-  { path: '/system', name: 'system', meta: { title: '系统管理', minRole: 'superadmin' }, component: () => import('../views/SystemManagement.vue') },
+  { path: '/system', name: 'system', meta: { title: '系统管理', minRole: 'systemadmin' }, component: () => import('../views/SystemManagement.vue') },
   // 授权管理独立菜单项：管理员及以上可见可操作（续期上传），docs/license_design.md §5
   { path: '/license', name: 'license', meta: { title: '授权管理', minRole: 'admin' }, component: () => import('../views/LicenseManagement.vue') },
 ]
@@ -25,7 +25,7 @@ const router = createRouter({
 })
 
 // 角色层级：与后端 RBAC 及 BasicLayout 菜单口径一致
-const ROLE_RANK = { superadmin: 3, admin: 2, normal: 1 }
+const ROLE_RANK = { systemadmin: 3, admin: 2, normal: 1 }
 
 // 从 localStorage 读当前用户角色（登录时写入，登出/401 时清除）
 function currentRoleRank() {

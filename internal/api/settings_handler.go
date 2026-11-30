@@ -10,7 +10,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/settings"
 )
 
-// Settings 运行时设置接口（superadmin）：在线可调的行为开关。
+// Settings 运行时设置接口（systemadmin）：在线可调的行为开关。
 type Settings struct {
 	cfg    *config.Config
 	handle *sql.DB

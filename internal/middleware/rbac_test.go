@@ -27,7 +27,7 @@ func runHandler(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
 	return rec
 }
 
-// TestRequireAdmin 管理员校验：关闭鉴权全放行；开启后 normal 403、admin 放行、无用户 401。
+// TestRequireAdmin 运营管理员校验：关闭鉴权全放行；开启后 normal 403、admin 放行、无用户 401。
 func TestRequireAdmin(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 
@@ -48,9 +48,9 @@ func TestRequireAdmin(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("admin 应放行, got %d", rec.Code)
 	}
-	rec = runHandler(h, requestWithUser(&User{Role: RoleSuperAdmin}))
+	rec = runHandler(h, requestWithUser(&User{Role: RoleSystemAdmin}))
 	if rec.Code != http.StatusOK {
-		t.Errorf("superadmin 应放行（管理员及以上）, got %d", rec.Code)
+		t.Errorf("systemadmin 应放行（运营管理员及以上）, got %d", rec.Code)
 	}
 	rec = runHandler(h, requestWithUser(nil))
 	if rec.Code != http.StatusUnauthorized {
@@ -58,11 +58,11 @@ func TestRequireAdmin(t *testing.T) {
 	}
 }
 
-// TestRequireSuperAdmin 超管校验：admin 与 normal 均 403。
-func TestRequireSuperAdmin(t *testing.T) {
+// TestRequireSystemAdmin 系统管理员校验：admin 与 normal 均 403。
+func TestRequireSystemAdmin(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	cfg := authzCfg(true)
-	h := RequireSuperAdmin(cfg)(next)
+	h := RequireSystemAdmin(cfg)(next)
 
 	if rec := runHandler(h, requestWithUser(&User{Role: RoleAdmin})); rec.Code != http.StatusForbidden {
 		t.Errorf("admin 应 403, got %d", rec.Code)
@@ -70,28 +70,28 @@ func TestRequireSuperAdmin(t *testing.T) {
 	if rec := runHandler(h, requestWithUser(&User{Role: RoleNormal})); rec.Code != http.StatusForbidden {
 		t.Errorf("normal 应 403, got %d", rec.Code)
 	}
-	if rec := runHandler(h, requestWithUser(&User{Role: RoleSuperAdmin})); rec.Code != http.StatusOK {
-		t.Errorf("superadmin 应放行, got %d", rec.Code)
+	if rec := runHandler(h, requestWithUser(&User{Role: RoleSystemAdmin})); rec.Code != http.StatusOK {
+		t.Errorf("systemadmin 应放行, got %d", rec.Code)
 	}
 	// 关闭鉴权时放行
-	if rec := runHandler(RequireSuperAdmin(authzCfg(false))(next), requestWithUser(nil)); rec.Code != http.StatusOK {
+	if rec := runHandler(RequireSystemAdmin(authzCfg(false))(next), requestWithUser(nil)); rec.Code != http.StatusOK {
 		t.Errorf("鉴权关闭时应放行, got %d", rec.Code)
 	}
 }
 
-// TestUserHelpers IsAdmin / IsSuperAdmin 层级语义。
+// TestUserHelpers IsAdmin / IsSystemAdmin 层级语义。
 func TestUserHelpers(t *testing.T) {
-	super := &User{Role: RoleSuperAdmin}
+	sys := &User{Role: RoleSystemAdmin}
 	admin := &User{Role: RoleAdmin}
 	normal := &User{Role: RoleNormal}
 
-	if !super.IsSuperAdmin() || !super.IsAdmin() {
-		t.Error("superadmin 应同时满足 IsSuperAdmin/IsAdmin")
+	if !sys.IsSystemAdmin() || !sys.IsAdmin() {
+		t.Error("systemadmin 应同时满足 IsSystemAdmin/IsAdmin")
 	}
-	if admin.IsSuperAdmin() || !admin.IsAdmin() {
-		t.Error("admin 应满足 IsAdmin 但不满足 IsSuperAdmin")
+	if admin.IsSystemAdmin() || !admin.IsAdmin() {
+		t.Error("admin 应满足 IsAdmin 但不满足 IsSystemAdmin")
 	}
-	if normal.IsAdmin() || normal.IsSuperAdmin() {
+	if normal.IsAdmin() || normal.IsSystemAdmin() {
 		t.Error("normal 不应满足任何管理判定")
 	}
 }
