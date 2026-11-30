@@ -31,6 +31,9 @@
               >编辑</t-button>
             </t-tooltip>
             <t-button variant="outline" @click="printView">打印</t-button>
+            <t-tooltip content="遵循打印可见字段与呈现形态；提交/更新信息、隐藏空字段跟随当前视图开关">
+              <t-button variant="outline" :loading="exporting" @click="exportDoc">导出 Word</t-button>
+            </t-tooltip>
           </t-space>
         </template>
 
@@ -220,6 +223,46 @@ async function printView() {
   await nextTick()
   await new Promise((r) => requestAnimationFrame(r))
   window.print()
+}
+
+// ========== 导出 Word（服务端渲染 .doc，打印口径所见即所得） ==========
+// 字段集/呈现形态由服务端按 print_visible/print_style 决定；
+// 提交/更新信息行与「不显示空字段」跟随当前视图开关（查询参数传入）
+const exporting = ref(false)
+async function exportDoc() {
+  exporting.value = true
+  try {
+    const meta = [
+      showSubmitMeta.value && 'submitted',
+      showUpdateMeta.value && 'updated',
+    ].filter(Boolean).join(',')
+    const params = new URLSearchParams({ meta, empty: hideEmpty.value ? 'hide' : 'show' })
+    const res = await fetch(`/api/entries/${entry.value.id}/export/doc?${params}`, {
+      credentials: 'same-origin',
+    })
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      throw new Error(data.error || '导出失败')
+    }
+    // 文件名以后端 Content-Disposition 为唯一真源
+    const cd = res.headers.get('Content-Disposition') || ''
+    const m = cd.match(/filename\*=UTF-8''([^;\s]+)/)
+    const name = m ? decodeURIComponent(m[1]) : `${typeName.value}_序号${entry.value.id}.doc`
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    MessagePlugin.success('导出成功')
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  } finally {
+    exporting.value = false
+  }
 }
 
 // 展示字段集：打印态仅含 print_visible=1 的字段；「不显示空字段」对 Web/打印统一生效

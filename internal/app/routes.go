@@ -109,6 +109,8 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager) http
 	exportH := api.NewExport(entriesH)
 	authed.HandleFunc("POST /api/registry-types/{id}/entries/export", exportH.Handler)
 	authed.HandleFunc("POST /api/registry-types/{id}/entries/batch-delete", exportH.BatchDelete)
+	// 详情页 Word 导出（打印口径所见即所得；权限与详情查看同口径）
+	authed.HandleFunc("GET /api/entries/{id}/export/doc", exportH.EntryDoc)
 	// 人员选择器数据源（user 类型字段用，登录即可）
 	authed.HandleFunc("GET /api/users/options", entriesH.UserOptions)
 

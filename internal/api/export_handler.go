@@ -282,7 +282,7 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filename := exportFilename(body.Filename,
-		typeName+"_"+time.Now().Format("2006-01-02_15-04-05")+".xlsx")
+		typeName+"_"+time.Now().Format("2006-01-02_15-04-05")+".xlsx", ".xlsx")
 	w.Header().Set("Content-Type",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition",
@@ -724,8 +724,9 @@ var (
 	hexColorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 )
 
-// exportFilename 清洗导出文件名：去路径分隔符/非法字符，限长，统一 .xlsx 后缀。
-func exportFilename(name, fallback string) string {
+// exportFilename 清洗导出文件名：去路径分隔符/非法字符，限长，统一导出后缀。
+// ext 为带点后缀（".xlsx" / ".doc"）。
+func exportFilename(name, fallback, ext string) string {
 	name = strings.TrimSpace(name)
 	name = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]`).ReplaceAllString(name, "")
 	name = strings.TrimSpace(name)
@@ -736,8 +737,8 @@ func exportFilename(name, fallback string) string {
 	if len(r) > 100 {
 		r = r[:100]
 	}
-	name = strings.TrimSuffix(string(r), ".xlsx") // 统一在末尾补后缀，避免「xx.xlsx.xlsx」
-	return name + ".xlsx"
+	name = strings.TrimSuffix(string(r), ext) // 统一在末尾补后缀，避免「xx.doc.doc」
+	return name + ext
 }
 
 // briefFields 将 Field 列表转为导出用的轻量定义（补充类型注册表信息与规范化 config）。
