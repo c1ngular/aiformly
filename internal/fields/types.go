@@ -76,6 +76,25 @@ var presetTokens = func() map[string]bool {
 	return m
 }()
 
+// expandLevelEnum 树形默认展开层级的下拉选项（0-10）：数字型配置项带 Enum
+// 时前端渲染为友好下拉（全部收起 / 展开前 N 层），替代裸数字输入。
+var expandLevelEnum = func() []string {
+	out := make([]string, 11)
+	for i := range out {
+		out[i] = strconv.Itoa(i)
+	}
+	return out
+}()
+
+var expandLevelLabels = func() map[string]string {
+	m := make(map[string]string, len(expandLevelEnum))
+	m["0"] = "全部收起"
+	for i := 1; i < len(expandLevelEnum); i++ {
+		m[strconv.Itoa(i)] = fmt.Sprintf("展开前 %d 层", i)
+	}
+	return m
+}()
+
 // printVisibleParam 公共配置项（print 组）：详情页打印视图的字段级可见开关
 // （0 隐藏 / 1 显示，默认显示）。注册进全部字段类型的 ConfigSchema（buildCatalog 统一追加），
 // 字段编辑抽屉按 schema 自动渲染，NormalizeConfig/ParseConfig 自动校验并补默认值。
@@ -325,7 +344,8 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "layout", Type: "string", Control: "select", Label: "控件布局", Enum: []string{"dropdown", "radio"},
 					EnumLabels: map[string]string{"dropdown": "下拉选择", "radio": "平铺单选按钮"}, Default: "dropdown"},
-				{Key: "expand_level", Type: "number", Label: "树形默认展开层级（0 为收起）", Min: fl(0), Max: fl(10), Default: float64(0)},
+				{Key: "expand_level", Type: "number", Label: "树形默认展开层级", Min: fl(0), Max: fl(10), Default: float64(0),
+					Enum: expandLevelEnum, EnumLabels: expandLevelLabels},
 			},
 		},
 		{
@@ -334,7 +354,8 @@ func buildCatalog() []*FieldTypeDef {
 				{Key: "layout", Type: "string", Control: "select", Label: "控件布局", Enum: []string{"dropdown", "checkbox"},
 					EnumLabels: map[string]string{"dropdown": "下拉选择", "checkbox": "平铺多选框"}, Default: "dropdown"},
 				{Key: "max_selected", Type: "number", Label: "最多可选数（0 为不限）", Min: fl(0), Max: fl(20), Default: float64(0)},
-				{Key: "expand_level", Type: "number", Label: "树形默认展开层级（0 为收起）", Min: fl(0), Max: fl(10), Default: float64(0)},
+				{Key: "expand_level", Type: "number", Label: "树形默认展开层级", Min: fl(0), Max: fl(10), Default: float64(0),
+					Enum: expandLevelEnum, EnumLabels: expandLevelLabels},
 			},
 			validate: validateMultiselect,
 		},
@@ -542,6 +563,26 @@ func (d *FieldTypeDef) NormalizeConfig(raw json.RawMessage) (string, error) {
 			}
 			if p.Max != nil && n > *p.Max {
 				return "", fmt.Errorf("配置项 %q 不能大于 %g", k, *p.Max)
+			}
+			// 数字型配置项可带枚举（如 expand_level 的友好下拉）：校验落在枚举内
+			if len(p.Enum) > 0 {
+				valid := false
+				for _, e := range p.Enum {
+					if en, err := strconv.ParseFloat(e, 64); err == nil && n == en {
+						valid = true
+						break
+					}
+				}
+				if !valid {
+					if p.EnumLabels != nil {
+						labeled := make([]string, 0, len(p.Enum))
+						for _, e := range p.Enum {
+							labeled = append(labeled, p.EnumLabels[e])
+						}
+						return "", fmt.Errorf("配置项 %q 取值须为：%s", k, strings.Join(labeled, " / "))
+					}
+					return "", fmt.Errorf("配置项 %q 取值须为：%s", k, strings.Join(p.Enum, " / "))
+				}
 			}
 			out[k] = n
 		case "string":

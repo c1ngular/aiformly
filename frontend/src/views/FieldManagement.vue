@@ -288,9 +288,13 @@ const listConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p
 const printConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p.group === 'print'))
 const exportConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p.group === 'export'))
 
-// 枚举下拉选项：标签取 schema 的 enum_labels（缺省显示原始值）
+// 枚举下拉选项：标签取 schema 的 enum_labels（缺省显示原始值）；
+// 数字型配置项的枚举值转为 Number，保证 config 存数值而非字符串
 function enumOptions(p) {
-  return p.enum.map((v) => ({ value: v, label: p.enum_labels?.[v] || v }))
+  return p.enum.map((v) => ({
+    value: p.type === 'number' ? Number(v) : v,
+    label: p.enum_labels?.[v] || v,
+  }))
 }
 
 // ========== 设置卡渲染示例（FieldValueView 预览） ==========

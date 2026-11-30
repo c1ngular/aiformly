@@ -209,6 +209,51 @@ func TestExportVisibleConfigAllTypes(t *testing.T) {
 	}
 }
 
+// TestExpandLevelEnumConfig 树形展开层级配置：枚举下拉语义（0-10），
+// 数字型配置项带 Enum 时 NormalizeConfig 须校验取值落在枚举内。
+func TestExpandLevelEnumConfig(t *testing.T) {
+	schema := def(t, "select")
+	for _, p := range schema.ConfigSchema {
+		if p.Key == "expand_level" {
+			if len(p.Enum) != 11 || p.Enum[0] != "0" || p.Enum[10] != "10" {
+				t.Fatalf("expand_level 枚举 = %v, want 0..10 共 11 项", p.Enum)
+			}
+			if p.EnumLabels["0"] != "全部收起" || p.EnumLabels["2"] != "展开前 2 层" {
+				t.Fatalf("expand_level 标签不符: %v", p.EnumLabels)
+			}
+			if p.Label != "树形默认展开层级" {
+				t.Fatalf("expand_level 标签文案 = %q（应去掉括号说明，由下拉选项自解释）", p.Label)
+			}
+		}
+	}
+	// 合法：枚举边界值 0 与 10
+	if _, err := schema.NormalizeConfig(json.RawMessage(`{"expand_level": 0}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := schema.NormalizeConfig(json.RawMessage(`{"expand_level": 10}`)); err != nil {
+		t.Fatal(err)
+	}
+	// 越界：11 在范围内但不在枚举 → 报错
+	if _, err := schema.NormalizeConfig(json.RawMessage(`{"expand_level": 11}`)); err == nil {
+		t.Fatal("expand_level=11 应被枚举校验拒绝")
+	}
+	// 字符串 "2" 不落库（前端下拉发数值）
+	if _, err := schema.NormalizeConfig(json.RawMessage(`{"expand_level": "2"}`)); err == nil {
+		t.Fatal("expand_level 字符串值应报错")
+	}
+	// 多选类型的 expand_level 同样带枚举
+	ms := def(t, "multiselect")
+	found := false
+	for _, p := range ms.ConfigSchema {
+		if p.Key == "expand_level" && len(p.Enum) == 11 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("multiselect 缺少 expand_level 枚举")
+	}
+}
+
 func TestStyleParamsByType(t *testing.T) {
 	// 类型级呈现选项：仅存在呈现分歧的类型注册；枚举与默认值固定
 	want := map[string]map[string]struct {
