@@ -502,6 +502,14 @@ const pagination = computed(() => ({
 const columns = computed(() => {
   const cols = [
     { colKey: 'row-select', type: 'multiple', width: 46, fixed: 'left' },
+    // 序号（记录 ID）：与 Excel 导出「序号列」默认包含、详情页「序号 #N」同口径，可回溯详情
+    {
+      colKey: 'id',
+      title: '序号',
+      width: 72,
+      fixed: 'left',
+      cell: (_h, { row }) => h('span', { class: 'entry-id' }, String(row.id)),
+    },
     ...fields.value.map((f, i) => ({
       colKey: `f${f.id}`,
       title: f.name,
@@ -1172,6 +1180,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* 内容区间距由布局层 page-content 统一提供，页面不再叠加 padding */
+
+/* 序号列（记录 ID）：辅助定位信息，次要色 + 等宽数字 */
+.entry-id {
+  font: var(--td-font-body-small);
+  color: var(--td-text-color-secondary);
+  font-variant-numeric: tabular-nums;
+}
 
 .export-system-hint {
   margin-left: var(--td-comp-margin-s);
