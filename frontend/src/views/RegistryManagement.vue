@@ -161,9 +161,17 @@
           />
           <span class="export-fields-hint">默认按字段导出设置（导出时可见）预选，可手动调整</span>
         </t-form-item>
-        <t-form-item label="系统列">
-          <t-switch v-model="exportForm.include_system" :label="['包含', '不包含']" />
+        <t-form-item label="序号列">
+          <t-switch v-model="exportForm.include_id" :label="['包含', '不包含']" />
+          <span class="export-system-hint">首列输出记录序号，可回溯详情</span>
+        </t-form-item>
+        <t-form-item label="提交信息">
+          <t-switch v-model="exportForm.include_created" :label="['包含', '不包含']" />
           <span class="export-system-hint">提交人、提交时间</span>
+        </t-form-item>
+        <t-form-item label="更新信息">
+          <t-switch v-model="exportForm.include_updated" :label="['包含', '不包含']" />
+          <span class="export-system-hint">更新人、更新时间</span>
         </t-form-item>
         <t-form-item label="文件名">
           <t-input v-model="exportForm.filename" clearable placeholder="默认按类型名 + 时间生成" />
@@ -988,7 +996,14 @@ const selectedRowKeys = ref([])
 
 const exportVisible = ref(false)
 const exporting = ref(false)
-const exportForm = reactive({ scope: 'selected', fields: [], include_system: true, filename: '' })
+const exportForm = reactive({
+  scope: 'selected',
+  fields: [],
+  include_id: true,
+  include_created: true,
+  include_updated: true,
+  filename: '',
+})
 const batchDeleteVisible = ref(false)
 const batchDeleting = ref(false)
 
@@ -1002,7 +1017,9 @@ function openExport() {
   exportForm.fields = fields.value
     .filter((f) => configOf(f).export_visible === 1)
     .map((f) => f.id)
-  exportForm.include_system = true
+  exportForm.include_id = true
+  exportForm.include_created = true
+  exportForm.include_updated = true
   const d = new Date()
   const p = (n) => String(n).padStart(2, '0')
   exportForm.filename = `${activeTypeName.value}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`
@@ -1046,7 +1063,9 @@ async function doExport() {
           mode: exportForm.scope,
           ids: selectedRowKeys.value,
           fields: exportForm.fields,
-          include_system: exportForm.include_system,
+          include_id: exportForm.include_id,
+          include_created: exportForm.include_created,
+          include_updated: exportForm.include_updated,
           filename: exportForm.filename,
         }),
       },

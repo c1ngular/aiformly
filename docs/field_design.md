@@ -118,6 +118,10 @@ type FieldTypeDef struct {
   color `text HEX 文本 / fill 单元格填充色块`（默认 text）。
   固定导出口径（labeler.display）：选项/人员 → 显示文本（顿号连接）、richtext → 去标签
   纯文本、switch → 是/否、区间 → `A ~ B`、rate → 数值单元格。
+- 导出对话框系统列（2026-11-30）：「序号列」（include_id，默认开）= 首列输出记录序号
+  （entry ID，可回溯详情页「序号 #N」）；「提交信息」（include_created，默认开）=
+  提交人/提交时间；「更新信息」（include_updated，默认开）= 更新人/更新时间
+  （entries.updated_by 始终有值，与详情页口径一致；原 include_system 单开关废弃）。
 - 存量数据一致性：迁移 0014 一次性按 schema 补全全部字段 config（公共键 + 类型级键，
   已有键保留），此后前端不做任何缺键兜底——config 键集与 schema 完全一致是前后端的
   共同契约。

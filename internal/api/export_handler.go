@@ -23,7 +23,8 @@ const exportMaxRows = 10000
 // 导出：POST /api/registry-types/{id}/entries/export（登录即可，与查看同权限）
 //
 //	body: {"mode":"selected"|"filtered","ids":[...],"fields":[...],
-//	       "include_system":true,"filename":"xx"}
+//	       "include_id":true,"include_created":true,"include_updated":true,
+//	       "filename":"xx"}
 //
 // 批量删除：POST /api/registry-types/{id}/entries/batch-delete（登录，
 //
@@ -37,11 +38,13 @@ func NewExport(entries *Entries) *Export {
 }
 
 type exportRequest struct {
-	Mode          string  `json:"mode"`           // selected / filtered
-	IDs           []int64 `json:"ids"`            // selected 模式的记录 ID
-	Fields        []int64 `json:"fields"`         // 要导出的字段 ID（空 = 全部字段）
-	IncludeSystem bool    `json:"include_system"` // 是否包含提交人/提交时间
-	Filename      string  `json:"filename"`
+	Mode           string  `json:"mode"`            // selected / filtered
+	IDs            []int64 `json:"ids"`             // selected 模式的记录 ID
+	Fields         []int64 `json:"fields"`          // 要导出的字段 ID（空 = 全部字段）
+	IncludeID      bool    `json:"include_id"`      // 首列「序号」（记录 ID，可回溯详情）
+	IncludeCreated bool    `json:"include_created"` // 提交人/提交时间
+	IncludeUpdated bool    `json:"include_updated"` // 更新人/更新时间
+	Filename       string  `json:"filename"`
 }
 
 // Export POST /api/registry-types/{id}/entries/export
@@ -142,7 +145,7 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "读取字段值失败")
 		return
 	}
-	creatorNames, createdAts, err := h.entryMeta(ids)
+	creatorNames, createdAts, updaterNames, updatedAts, err := h.entryMeta(ids)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "读取记录信息失败")
 		return
@@ -162,12 +165,18 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 	f := excelize.NewFile()
 	sheet := f.GetSheetName(0)
 
-	headers := make([]string, 0, len(exportFields)+2)
+	headers := make([]string, 0, len(exportFields)+5)
+	if body.IncludeID {
+		headers = append(headers, "序号")
+	}
 	for _, f := range exportFields {
 		headers = append(headers, f.Name)
 	}
-	if body.IncludeSystem {
+	if body.IncludeCreated {
 		headers = append(headers, "提交人", "提交时间")
+	}
+	if body.IncludeUpdated {
+		headers = append(headers, "更新人", "更新时间")
 	}
 	if err := f.SetSheetRow(sheet, "A1", &headers); err != nil {
 		Error(w, http.StatusInternalServerError, "生成表格失败")
@@ -191,10 +200,19 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 	})
 	// 色块填充样式按颜色缓存（excelize 样式为全簿共享资源）
 	fillStyles := map[string]int{}
+	// 序号列占首列时，字段与系统列整体右移 1 列
+	sysCol := 0
+	if body.IncludeID {
+		sysCol = 1
+	}
 	for row, id := range ids {
 		vals := values[id]
+		if body.IncludeID {
+			cell, _ := excelize.CoordinatesToCellName(1, row+2)
+			_ = f.SetCellValue(sheet, cell, id)
+		}
 		for col, fd := range exportFields {
-			cell, _ := excelize.CoordinatesToCellName(col+1, row+2)
+			cell, _ := excelize.CoordinatesToCellName(col+1+sysCol, row+2)
 			display := labeler.display(fd, vals[fd.Key])
 			switch {
 			case fd.FieldType == "number" && display != "":
@@ -233,12 +251,19 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 				_ = f.SetCellStyle(sheet, cell, cell, styleID)
 			}
 		}
-		if body.IncludeSystem {
-			sysCol := len(exportFields)
-			c1, _ := excelize.CoordinatesToCellName(sysCol+1, row+2)
-			c2, _ := excelize.CoordinatesToCellName(sysCol+2, row+2)
+		col := sysCol + len(exportFields)
+		if body.IncludeCreated {
+			c1, _ := excelize.CoordinatesToCellName(col+1, row+2)
+			c2, _ := excelize.CoordinatesToCellName(col+2, row+2)
 			_ = f.SetCellValue(sheet, c1, creatorNames[id])
 			_ = f.SetCellValue(sheet, c2, createdAts[id])
+			col += 2
+		}
+		if body.IncludeUpdated {
+			c1, _ := excelize.CoordinatesToCellName(col+1, row+2)
+			c2, _ := excelize.CoordinatesToCellName(col+2, row+2)
+			_ = f.SetCellValue(sheet, c1, updaterNames[id])
+			_ = f.SetCellValue(sheet, c2, updatedAts[id])
 		}
 	}
 	// 列宽：字段名按 8 + 表头 rune 宽度估算，避免内容挤压
@@ -530,11 +555,12 @@ func (h *Export) valuesOf(ids []int64) (map[int64]map[string]string, error) {
 	return out, nil
 }
 
-// entryMeta 批量取提交人与提交时间。
-func (h *Export) entryMeta(ids []int64) (map[int64]string, map[int64]string, error) {
+// entryMeta 批量取提交/更新人与对应时间（updated_by 始终有值，与详情口径一致）。
+func (h *Export) entryMeta(ids []int64) (map[int64]string, map[int64]string, map[int64]string, map[int64]string, error) {
 	names, times := map[int64]string{}, map[int64]string{}
+	unames, utimes := map[int64]string{}, map[int64]string{}
 	if len(ids) == 0 {
-		return names, times, nil
+		return names, times, unames, utimes, nil
 	}
 	ph := strings.Repeat("?,", len(ids))
 	args := make([]any, len(ids))
@@ -542,23 +568,27 @@ func (h *Export) entryMeta(ids []int64) (map[int64]string, map[int64]string, err
 		args[i] = id
 	}
 	rows, err := h.entries.handle.Query(`
-		SELECT e.id, cu.display_name, e.created_at
-		FROM entries e JOIN users cu ON cu.id = e.created_by
+		SELECT e.id, cu.display_name, e.created_at, uu.display_name, e.updated_at
+		FROM entries e
+		JOIN users cu ON cu.id = e.created_by
+		JOIN users uu ON uu.id = e.updated_by
 		WHERE e.id IN (`+ph[:len(ph)-1]+`)`, args...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var name, ts string
-		if err := rows.Scan(&id, &name, &ts); err != nil {
-			return nil, nil, err
+		var cName, cAt, uName, uAt string
+		if err := rows.Scan(&id, &cName, &cAt, &uName, &uAt); err != nil {
+			return nil, nil, nil, nil, err
 		}
-		names[id] = name
-		times[id] = ts
+		names[id] = cName
+		times[id] = cAt
+		unames[id] = uName
+		utimes[id] = uAt
 	}
-	return names, times, rows.Err()
+	return names, times, unames, utimes, rows.Err()
 }
 
 // newLabeler 预加载选项/人员/上传文件的 id → 显示文本映射。
