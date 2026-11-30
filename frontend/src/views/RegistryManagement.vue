@@ -159,6 +159,7 @@
             :min-collapsed-num="4"
             placeholder="选择要导出的字段"
           />
+          <span class="export-fields-hint">默认按字段导出设置（导出时可见）预选，可手动调整</span>
         </t-form-item>
         <t-form-item label="系统列">
           <t-switch v-model="exportForm.include_system" :label="['包含', '不包含']" />
@@ -997,7 +998,10 @@ const activeTypeName = computed(
 
 function openExport() {
   exportForm.scope = selectedRowKeys.value.length ? 'selected' : 'filtered'
-  exportForm.fields = fields.value.map((f) => f.id)
+  // 默认预选「导出时可见」开启的字段（export_visible=1），导出时可手动增删
+  exportForm.fields = fields.value
+    .filter((f) => configOf(f).export_visible === 1)
+    .map((f) => f.id)
   exportForm.include_system = true
   const d = new Date()
   const p = (n) => String(n).padStart(2, '0')
@@ -1150,6 +1154,11 @@ onBeforeUnmount(() => {
 
 .export-system-hint {
   margin-left: var(--td-comp-margin-s);
+  color: var(--td-text-color-placeholder);
+  font-size: var(--td-font-size-body-small);
+}
+.export-fields-hint {
+  width: 100%;
   color: var(--td-text-color-placeholder);
   font-size: var(--td-font-size-body-small);
 }

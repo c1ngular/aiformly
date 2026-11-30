@@ -215,3 +215,101 @@ func TestMigrateUploadKindsSplit(t *testing.T) {
 		t.Fatal("外键自检发现不一致")
 	}
 }
+
+// TestMigrateFieldPrintExportConfig 验证迁移 0014：存量 fields.config 一次性补全
+// 打印/导出公共键与类型级呈现键——已存在的键保留原值，缺键落默认，使 config 与
+// 字段类型 schema 完全一致（此后前端不做任何缺键兜底）。
+func TestMigrateFieldPrintExportConfig(t *testing.T) {
+	// 构造不含 0014 的迁移文件系统（模拟已升级到 0013 的存量库）
+	entries, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, name := range entries {
+		if name == "0014_field_print_export_config.sql" {
+			continue
+		}
+		data, err := fs.ReadFile(migrations.FS, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[name] = &fstest.MapFile{Data: data}
+	}
+
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if err := Migrate(handle, legacy); err != nil {
+		t.Fatalf("迁移至 0013: %v", err)
+	}
+
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('demo', '示例类型')`); err != nil {
+		t.Fatal(err)
+	}
+	// 存量字段：已设键 + 缺键混合（text 缺全部新键；image 已设 print_visible=0；
+	// color 已设 print_style；空 config 列）。key 需互异（(registry_type_id, key) 唯一）。
+	rows := []struct{ ftype, config string }{
+		{"text", `{"max_length":100}`},
+		{"image", `{"print_visible":0}`},
+		{"color", `{"print_style":"text"}`},
+		{"richtext", ``},
+	}
+	for i, r := range rows {
+		if _, err := handle.Exec(
+			`INSERT INTO fields (registry_type_id, key, name, field_type, config) VALUES (1, ?, '字段', ?, ?)`,
+			"k"+string(rune('a'+i)), r.ftype, r.config); err != nil {
+			t.Fatalf("插入存量字段 %s: %v", r.ftype, err)
+		}
+	}
+
+	// 补跑 0014
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("应用 0014: %v", err)
+	}
+
+	assert := func(key, ftype string, want any) {
+		t.Helper()
+		var got any
+		if err := handle.QueryRow(
+			`SELECT json_extract(config, '$.'||?) FROM fields WHERE field_type = ?`, key, ftype,
+		).Scan(&got); err != nil {
+			t.Fatalf("读取 %s(%s).%s: %v", ftype, key, key, err)
+		}
+		gotStr, _ := got.(string)
+		var gotNum float64
+		switch n := got.(type) {
+		case float64:
+			gotNum = n
+		case int64:
+			gotNum = float64(n)
+		}
+		switch w := want.(type) {
+		case string:
+			if gotStr != w {
+				t.Fatalf("%s.%s = %v, want %q", ftype, key, got, w)
+			}
+		case float64:
+			if gotNum != w {
+				t.Fatalf("%s.%s = %v, want %v", ftype, key, got, w)
+			}
+		}
+	}
+
+	// 公共键：缺键落默认、已有键保留、full_width 按类型
+	assert("print_visible", "text", 1.0)
+	assert("export_visible", "text", 1.0)
+	assert("full_width", "text", 0.0)
+	assert("full_width", "richtext", 1.0)
+	assert("print_visible", "image", 0.0) // 已设值保留
+	// 类型级键：仅对应类型注册，默认与既有行为一致，已设值保留
+	assert("print_style", "image", "thumb")
+	assert("export_style", "image", "name")
+	assert("print_style", "richtext", "rich")
+	assert("print_style", "color", "text") // 已设值保留
+	assert("export_style", "color", "text")
+	// 空 config 列也要补全
+	assert("print_visible", "richtext", 1.0)
+}

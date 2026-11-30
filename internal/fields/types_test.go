@@ -3,6 +3,7 @@ package fields
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -64,7 +65,7 @@ func TestNormalizeConfigTypeMismatch(t *testing.T) {
 }
 
 func TestPrintVisibleConfigAllTypes(t *testing.T) {
-	// 公共配置项：所有类型 schema 均含 print_visible，且缺省默认显示
+	// 公共配置项：所有类型 schema 均含 print_visible（print 分组），缺省默认显示
 	for _, d := range catalog {
 		found := false
 		for _, p := range d.ConfigSchema {
@@ -72,6 +73,9 @@ func TestPrintVisibleConfigAllTypes(t *testing.T) {
 				found = true
 				if p.Default == nil || p.Default != float64(1) {
 					t.Fatalf("类型 %s print_visible 默认值 = %v, want 1", d.Code, p.Default)
+				}
+				if p.Group != "print" {
+					t.Fatalf("类型 %s print_visible 分组 = %q, want print", d.Code, p.Group)
 				}
 			}
 		}
@@ -148,6 +152,141 @@ func TestFullWidthConfigDefaultsByType(t *testing.T) {
 		if m["full_width"].(float64) != tc.val {
 			t.Fatalf("类型 %s full_width 显式值被改写: %v", tc.code, m["full_width"])
 		}
+	}
+}
+
+// TestConfigGroups 分组归属：print 组 = print_visible + full_width（+ 类型级 print_style），
+// export 组 = export_visible（+ 类型级 export_style）；基础组不含这些键。
+func TestConfigGroups(t *testing.T) {
+	for _, d := range catalog {
+		groups := map[string][]string{}
+		for _, p := range d.ConfigSchema {
+			groups[p.Group] = append(groups[p.Group], p.Key)
+		}
+		has := func(keys []string, key string) bool {
+			return slices.Contains(keys, key)
+		}
+		if !has(groups["print"], "print_visible") || !has(groups["print"], "full_width") {
+			t.Fatalf("类型 %s print 组缺公共键: %v", d.Code, groups["print"])
+		}
+		if !has(groups["export"], "export_visible") {
+			t.Fatalf("类型 %s export 组缺公共键: %v", d.Code, groups["export"])
+		}
+	}
+}
+
+func TestExportVisibleConfigAllTypes(t *testing.T) {
+	// 公共配置项 export_visible：全部类型注册（export 分组），默认预选
+	for _, d := range catalog {
+		found := false
+		for _, p := range d.ConfigSchema {
+			if p.Key == "export_visible" {
+				found = true
+				if p.Default != float64(1) {
+					t.Fatalf("类型 %s export_visible 默认值 = %v, want 1", d.Code, p.Default)
+				}
+				if p.Group != "export" {
+					t.Fatalf("类型 %s export_visible 分组 = %q, want export", d.Code, p.Group)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("类型 %s 缺少公共配置项 export_visible", d.Code)
+		}
+	}
+	// 显式 0（不预选）合法；2 越界报错
+	out, err := def(t, "text").NormalizeConfig(json.RawMessage(`{"export_visible": 0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	_ = json.Unmarshal([]byte(out), &m)
+	if m["export_visible"].(float64) != 0 {
+		t.Fatalf("export_visible 显式 0 被改写: %v", m["export_visible"])
+	}
+	if _, err := def(t, "text").NormalizeConfig(json.RawMessage(`{"export_visible": 2}`)); err == nil {
+		t.Fatal("export_visible=2 应越界报错")
+	}
+}
+
+func TestStyleParamsByType(t *testing.T) {
+	// 类型级呈现选项：仅存在呈现分歧的类型注册；枚举与默认值固定
+	want := map[string]map[string]struct {
+		enum []string
+		def  string
+	}{
+		"image": {
+			"print_style":  {[]string{"thumb", "link"}, "thumb"},
+			"export_style": {[]string{"name", "link"}, "name"},
+		},
+		"richtext": {
+			"print_style": {[]string{"rich", "plain"}, "rich"},
+		},
+		"rate": {
+			"print_style": {[]string{"text", "stars"}, "text"},
+		},
+		"color": {
+			"print_style":  {[]string{"swatch", "text"}, "swatch"},
+			"export_style": {[]string{"text", "fill"}, "text"},
+		},
+		"url": {
+			"print_style":  {[]string{"link", "text"}, "link"},
+			"export_style": {[]string{"text", "hyperlink"}, "text"},
+		},
+		"video":    {"export_style": {[]string{"name", "link"}, "name"}},
+		"audio":    {"export_style": {[]string{"name", "link"}, "name"}},
+		"document": {"export_style": {[]string{"name", "link"}, "name"}},
+		"archive":  {"export_style": {[]string{"name", "link"}, "name"}},
+	}
+	// 固定形态类型不得注册呈现选项（video 等上传类除外）
+	for _, d := range catalog {
+		styleKeys := map[string]bool{}
+		for _, p := range d.ConfigSchema {
+			if p.Key == "print_style" || p.Key == "export_style" {
+				styleKeys[p.Key] = true
+			}
+		}
+		expect, registered := want[d.Code]
+		if !registered {
+			if len(styleKeys) > 0 {
+				t.Fatalf("类型 %s 不应有呈现选项，实际注册: %v", d.Code, styleKeys)
+			}
+			continue
+		}
+		for key, exp := range expect {
+			if !styleKeys[key] {
+				t.Fatalf("类型 %s 缺少 %s", d.Code, key)
+			}
+			for _, p := range d.ConfigSchema {
+				if p.Key != key {
+					continue
+				}
+				if !slices.Equal(p.Enum, exp.enum) || p.Default != exp.def {
+					t.Fatalf("类型 %s %s = enum:%v def:%v, want enum:%v def:%v",
+						d.Code, key, p.Enum, p.Default, exp.enum, exp.def)
+				}
+				wantGroup := "print"
+				if key == "export_style" {
+					wantGroup = "export"
+				}
+				if p.Group != wantGroup {
+					t.Fatalf("类型 %s %s 分组 = %q, want %q", d.Code, key, p.Group, wantGroup)
+				}
+			}
+		}
+	}
+	// 枚举校验：非法取值保存时拒绝，合法取值保留
+	if _, err := def(t, "image").NormalizeConfig(json.RawMessage(`{"print_style": "bogus"}`)); err == nil {
+		t.Fatal("image print_style=bogus 应拒绝")
+	}
+	out, err := def(t, "image").NormalizeConfig(json.RawMessage(`{"print_style": "link"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	_ = json.Unmarshal([]byte(out), &m)
+	if m["print_style"] != "link" {
+		t.Fatalf("image print_style 显式值被改写: %v", m["print_style"])
 	}
 }
 

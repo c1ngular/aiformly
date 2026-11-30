@@ -91,14 +91,36 @@ type FieldTypeDef struct {
   带 `kind` 格式约束（regex / date / presets），字段保存时即校验配置本身合法性（非法正则/
   非法日期/非法快捷项 token 拒绝）；`layout` 为 enum 约束（`ConfigParam.Enum`），非法取值
   同样保存时拒绝。presets 词表：today/yesterday/this_week/last_week/this_month/last_month。
-- 公共配置项 `print_visible`（所有类型，2026-11-29）：详情页打印视图的字段级可见开关，
+- 配置分组 `ConfigParam.Group`（2026-11-30）：空 = 基础配置（抽屉内联）；`print` = 打印设置卡；
+  `export` = 导出设置卡。前端字段编辑抽屉按分组渲染独立卡片，卡片内嵌渲染示例
+  （共享组件 FieldValueView，`mode: web/print/export` 三态，与详情页/打印/Excel 导出同源口径）。
+- 公共配置项 `print_visible`（所有类型，print 组）：打印/PDF 的字段级可见开关，
   0 隐藏 / 1 显示（默认 1），buildCatalog 统一注册进全部类型 schema；打印时隐藏的字段
-  在 Web 视图不受影响。打印渲染随类型自然退化：rate → 文本 `值 / 满分`、switch → 纯文本
-  是/否、video/audio → 文件名链接（播放器纸面无意义），其余类型与 Web 一致（图片保留缩略图）。
-- 公共配置项 `full_width`（所有类型，2026-11-29）：详情页双列网格独占整行开关，
-  0 共享半行 / 1 独占整行；默认值按类型适配（richtext/textarea/image/video/audio/
-  document/archive 默认 1，其余默认 0），字段编辑抽屉可按字段覆盖；存量字段缺省该键时
-  前端按同规则兜底。
+  在 Web 视图不受影响。
+- 公共配置项 `full_width`（所有类型，print 组）：「独占整行」，卡片式布局统一语义——
+  详情页双列网格、打印/PDF（所见即所得）、未来 .doc 导出中独占整行；Excel 为列式表格，
+  该概念不适用。默认值按类型适配（richtext/textarea/image/video/audio/document/archive
+  默认 1，其余默认 0），字段可按需覆盖。打印/PDF 为 WYSIWYG：列数与独占整行 span
+  与详情页布局一致，不再强制单列。
+- 公共配置项 `export_visible`（所有类型，export 组，2026-11-30）：导出对话框「导出字段」
+  的字段级默认预选开关（默认 1 预选）。软默认语义——用户导出时可手动增删，服务端
+  以对话框提交的字段清单为准。
+- 类型级呈现选项 `print_style`（print 组，仅存在呈现分歧的类型注册，2026-11-30）：
+  image `thumb 缩略图 / link 文件名链接`（默认 thumb）、richtext `rich 富文本 / plain 纯文本`
+  （默认 rich）、rate `text 文本 3/5 / stars 星级`（默认 text）、color `swatch 色块+HEX /
+  text 纯HEX`（默认 swatch）、url `link 可点击 / text 纯文本`（默认 link）。
+  固定退化形态（不设选项）：switch → 是/否文本、video/audio → 文件名链接、
+  document/archive → 文件名链接、select/multiselect → 色点+标签。
+- 类型级呈现选项 `export_style`（export 组，2026-11-30）：
+  上传五类（image/video/audio/document/archive）`name 文件名 / link 文件名+单元格超链接`
+  （默认 name；单值单元格才可点击，链接指向 `<scheme>://<host>/api/uploads/{id}/content`）、
+  url `text 纯文本 / hyperlink 单元格超链接`（默认 text）、
+  color `text HEX 文本 / fill 单元格填充色块`（默认 text）。
+  固定导出口径（labeler.display）：选项/人员 → 显示文本（顿号连接）、richtext → 去标签
+  纯文本、switch → 是/否、区间 → `A ~ B`、rate → 数值单元格。
+- 存量数据一致性：迁移 0014 一次性按 schema 补全全部字段 config（公共键 + 类型级键，
+  已有键保留），此后前端不做任何缺键兜底——config 键集与 schema 完全一致是前后端的
+  共同契约。
 - 字段级 `tips` 说明（迁移 0012）：控件下方说明文字，对所有类型生效，与 required 同层
   （字段属性而非类型 config），≤ 200 字符，前端经 t-form-item help 渲染。
 - 字段级 `default_value` 默认值（迁移 0013）：新建填报时预填（编辑不受影响）；仅单值类型

@@ -94,16 +94,10 @@ export function useEntryDisplay() {
     return uploadNamesMap[id] || `文件#${id}`
   }
 
-  // config 由后端以 json.RawMessage 输出（API 返回即对象；历史数据兼容字符串），
-  // JSON.parse 直接作用于对象会抛错被吞成 {}，导致所有 config 行为失效
+  // config 由后端以 json.RawMessage 输出（API 返回即对象），
+  // 且迁移 0014 + NormalizeConfig 保证与 schema 键集一致，直接严格读值
   function configOf(f) {
-    const c = f.config
-    if (c && typeof c === 'object') return c
-    try {
-      return JSON.parse(c || '{}') || {}
-    } catch {
-      return {}
-    }
+    return f.config || {}
   }
 
   const isTreeSet = (f) => optionsBySet[f.option_set_id]?.kind === 'tree'

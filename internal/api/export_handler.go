@@ -179,6 +179,18 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var plainText = regexp.MustCompile(`<[^>]*>`)
+	// 导出呈现基准 URL：绝对地址（Excel 超链接在异机打开时仍可解析）
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	baseURL := scheme + "://" + r.Host
+	// 链接字体样式（蓝色下划线，缓存一次）
+	linkStyle, _ := f.NewStyle(&excelize.Style{
+		Font: &excelize.Font{Color: "#0052d9", Underline: "single"},
+	})
+	// 色块填充样式按颜色缓存（excelize 样式为全簿共享资源）
+	fillStyles := map[string]int{}
 	for row, id := range ids {
 		vals := values[id]
 		for col, fd := range exportFields {
@@ -196,6 +208,29 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 				_ = f.SetCellValue(sheet, cell, strings.Join(strings.Fields(text), " "))
 			default:
 				_ = f.SetCellValue(sheet, cell, display)
+			}
+			// 导出呈现选项（export_style）：超链接 / 色块填充
+			switch {
+			case fd.FieldType == "url" && fd.exportStyle() == "hyperlink" && isHTTPURL(display):
+				_ = f.SetCellHyperLink(sheet, cell, display, "External")
+				_ = f.SetCellStyle(sheet, cell, cell, linkStyle)
+			case fd.Storage == "file" && fd.exportStyle() == "link":
+				// 单值单元格才可点击（多值一个链接指向不明，保持纯文件名）
+				if raw := vals[fd.Key]; raw != "" && !strings.Contains(raw, ",") {
+					uploadID := strings.TrimSpace(raw)
+					_ = f.SetCellHyperLink(sheet, cell,
+						baseURL+"/api/uploads/"+uploadID+"/content", "External")
+					_ = f.SetCellStyle(sheet, cell, cell, linkStyle)
+				}
+			case fd.FieldType == "color" && fd.exportStyle() == "fill" && isHexColor(display):
+				styleID, ok := fillStyles[display]
+				if !ok {
+					styleID, _ = f.NewStyle(&excelize.Style{
+						Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{strings.TrimPrefix(display, "#")}},
+					})
+					fillStyles[display] = styleID
+				}
+				_ = f.SetCellStyle(sheet, cell, cell, styleID)
 			}
 		}
 		if body.IncludeSystem {
@@ -644,6 +679,21 @@ func (l *labeler) mapJoin(raw string, mapping map[string]string) string {
 	return strings.Join(out, "、")
 }
 
+// isHTTPURL 仅放行 http/https 绝对地址（超链接目标防 javascript: 等注入）。
+func isHTTPURL(s string) bool {
+	return httpURLRE.MatchString(s)
+}
+
+// isHexColor 严格 #RRGGBB（色块填充样式用）。
+func isHexColor(s string) bool {
+	return hexColorRE.MatchString(s)
+}
+
+var (
+	httpURLRE  = regexp.MustCompile(`^https?://\S+$`)
+	hexColorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+)
+
 // exportFilename 清洗导出文件名：去路径分隔符/非法字符，限长，统一 .xlsx 后缀。
 func exportFilename(name, fallback string) string {
 	name = strings.TrimSpace(name)
@@ -660,7 +710,7 @@ func exportFilename(name, fallback string) string {
 	return name + ".xlsx"
 }
 
-// briefFields 将 Field 列表转为导出用的轻量定义（补充类型注册表信息）。
+// briefFields 将 Field 列表转为导出用的轻量定义（补充类型注册表信息与规范化 config）。
 func briefFields(all []Field) []fieldBrief {
 	out := make([]fieldBrief, 0, len(all))
 	for _, f := range all {
@@ -679,13 +729,17 @@ func briefFields(all []Field) []fieldBrief {
 			if def.NeedsOptionSet {
 				b.NeedsOptionSet = true
 			}
+			// config 按类型 schema 规范化（补默认值），呈现选项（export_style）由此读取
+			if cfg, err := fields.ParseConfig(def, string(f.Config)); err == nil {
+				b.Config = cfg
+			}
 		}
 		out = append(out, b)
 	}
 	return out
 }
 
-// fieldBrief 导出列的字段定义（含类型注册表补充的 Storage/NeedsOptionSet）。
+// fieldBrief 导出列的字段定义（含类型注册表补充的 Storage/NeedsOptionSet 与规范化 config）。
 type fieldBrief struct {
 	ID             int64
 	Key            string
@@ -694,4 +748,11 @@ type fieldBrief struct {
 	Storage        string
 	NeedsOptionSet bool
 	OptionSetID    sql.NullInt64
+	Config         map[string]any
+}
+
+// exportStyle 读取导出呈现选项（export_style；缺省按默认口径）。
+func (fd fieldBrief) exportStyle() string {
+	s, _ := fd.Config["export_style"].(string)
+	return s
 }

@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { SearchIcon, ArrowUpIcon, ArrowDownIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
+import FieldValueView from '../components/FieldValueView.vue'
 
 const route = useRoute()
 
@@ -254,15 +255,6 @@ function defaultPlaceholder(code) {
   return ''
 }
 
-// parseConfigSafe 字符串形态的 config 兜底解析（对象形态已在 openEdit 直接展开）
-function parseConfigSafe(c) {
-  try {
-    return JSON.parse(c || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
 // 唯一开关：类型支持（supports_unique）才显示；user 类型还需单选（multiple=0）
 const showUnique = computed(() => uniqueSupported(form.field_type))
 
@@ -287,10 +279,78 @@ watch(
   },
 )
 
-// 当前类型的配置项 schema
+// 当前类型的配置项 schema：Group 分组渲染（空 = 基础配置；print/export = 独立设置卡）。
+// config 由服务端 NormalizeConfig 按 schema 规范化补全（迁移 0014 保证存量一致），
+// 前端不做缺键兜底。
 const activeConfigSchema = computed(() => typeDef(form.field_type)?.config_schema || [])
+const baseConfigSchema = computed(() => activeConfigSchema.value.filter((p) => !p.group))
+const printConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p.group === 'print'))
+const exportConfigSchema = computed(() => activeConfigSchema.value.filter((p) => p.group === 'export'))
 
-// 按 schema 默认值重置 config
+// 枚举下拉选项：标签取 schema 的 enum_labels（缺省显示原始值）
+function enumOptions(p) {
+  return p.enum.map((v) => ({ value: v, label: p.enum_labels?.[v] || v }))
+}
+
+// ========== 设置卡渲染示例（FieldValueView 预览） ==========
+// 各类型的示意存储值（覆盖呈现分支：多值/开关/区间/富文本/颜色）
+const SAMPLE_VALUES = {
+  text: '示例文本',
+  textarea: '第一行\n第二行',
+  richtext: '<p>示例<strong>富文本</strong>内容</p>',
+  number: '88',
+  date: '2026-11-30',
+  datetime: '2026-11-30 09:30:00',
+  time: '09:30',
+  daterange: '2026-11-01,2026-11-30',
+  timerange: '09:00,18:00',
+  select: 'opt1',
+  multiselect: 'opt1,opt2',
+  user: '1,2',
+  url: 'https://example.com/aiformly',
+  email: 'user@example.com',
+  phone: '13800000000',
+  landline: '0571-88888888',
+  idcard: '330102199001010011',
+  color: '#0052d9',
+  switch: '1',
+  rate: '4',
+  image: '1,2',
+  video: '1',
+  audio: '1',
+  document: '1',
+  archive: '1',
+}
+
+// 预览字段：实时绑定当前表单的类型与 config（呈现选项变化时示例即时反映）
+const previewField = computed(() => ({
+  id: 0,
+  field_type: form.field_type,
+  config: form.config,
+  option_set_id: form.option_set_id,
+}))
+
+// 示意解析器：预览不依赖真实选项/人员/上传数据；上传文件用内嵌占位图（不发网络请求）
+const PREVIEW_UPLOAD_NAMES = {
+  image: '示例图片.png',
+  video: '示例视频.mp4',
+  audio: '示例音频.mp3',
+  document: '示例文档.pdf',
+  archive: '示例压缩包.zip',
+}
+const PREVIEW_PLACEHOLDER =
+  "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96'%3E%3Crect width='96' height='96' rx='8' fill='%23e7e7e7'/%3E%3C/svg%3E"
+const previewResolvers = {
+  optionLabel: () => '选项一',
+  optionLabelPath: () => '分类 / 选项一',
+  userName: () => '张三',
+  uploadName: () => PREVIEW_UPLOAD_NAMES[form.field_type] || '示例文件',
+  uploadUrl: () => PREVIEW_PLACEHOLDER,
+  isTreeSet: () => false,
+  optionColor: () => '#0052d9',
+}
+
+// 按 schema 默认值重置 config（类型切换/新建时的初始化）
 function resetConfig(code) {
   const cfg = {}
   for (const p of typeDef(code)?.config_schema || []) {
@@ -336,16 +396,9 @@ function openEdit(row) {
     option_set_id: row.option_set_id,
     enabled: row.enabled,
   })
-  // config 由后端以 json.RawMessage 输出（API 返回即对象；历史数据兼容字符串），
-  // 直接 JSON.parse 对象会抛错被吞成 {}，导致编辑保存时把自定义 config 重置为默认
-  const parsed =
-    row.config && typeof row.config === 'object' ? { ...row.config } : parseConfigSafe(row.config)
-  // 存量字段可能早于新增 schema 配置项（如 print_visible）：补齐带默认值的缺失键，
-  // 避免 v-model 收到 undefined（t-switch custom-value [1,0] 下开关状态异常）
-  for (const p of typeDef(row.field_type)?.config_schema || []) {
-    if (p.default !== undefined && parsed[p.key] === undefined) parsed[p.key] = p.default
-  }
-  form.config = parsed
+  // config 由后端以 json.RawMessage 输出（API 返回即对象），
+  // 且迁移 0014 + NormalizeConfig 保证与 schema 键集一致，直接展开严格读值
+  form.config = { ...row.config }
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
 }
@@ -570,11 +623,15 @@ onMounted(async () => {
             :placeholder="defaultPlaceholder(form.field_type)"
           />
         </t-form-item>
+        <!-- 必填/唯一同行排布；唯一仅支持唯一的类型显示 -->
         <t-form-item label="必填" name="required">
-          <t-switch v-model="form.required" />
-        </t-form-item>
-        <t-form-item v-if="showUnique" label="唯一" name="unique">
-          <t-switch v-model="form.unique" />
+          <t-space size="large" align="center">
+            <t-switch v-model="form.required" />
+            <span v-if="showUnique" class="unique-toggle">
+              <t-switch v-model="form.unique" />
+              <span class="unique-toggle-label">唯一</span>
+            </span>
+          </t-space>
         </t-form-item>
         <t-form-item
           v-if="showOptionSet"
@@ -589,8 +646,9 @@ onMounted(async () => {
             placeholder="选择选项集"
           />
         </t-form-item>
-        <!-- 字段配置：按服务端类型目录的 config schema 动态渲染 -->
-        <template v-for="p in activeConfigSchema" :key="p.key">
+        <!-- 字段配置：按服务端类型目录的 config schema 动态渲染；
+             Group 分组（print/export）渲染为独立设置卡，其余为基础配置 -->
+        <template v-for="p in baseConfigSchema" :key="p.key">
           <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
             <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
           </t-form-item>
@@ -600,7 +658,7 @@ onMounted(async () => {
           <t-form-item v-else-if="p.enum" :label="p.label" name="config">
             <t-select
               v-model="form.config[p.key]"
-              :options="p.enum.map((v) => ({ value: v, label: { dropdown: '下拉选择', radio: '平铺单选按钮', checkbox: '平铺多选框' }[v] || v }))"
+              :options="enumOptions(p)"
             />
           </t-form-item>
           <t-form-item v-else-if="p.type === 'number'" :label="p.label" name="config">
@@ -620,6 +678,56 @@ onMounted(async () => {
             />
           </t-form-item>
         </template>
+
+        <!-- 打印设置卡：可见性/独占整行/类型级呈现形态 + 渲染示例（打印态） -->
+        <div class="config-card">
+          <div class="config-card-title">打印设置</div>
+          <div class="config-card-hint">
+            作用于详情页双列网格与打印/PDF（所见即所得）；「独占整行」为卡片式布局统一语义，Excel 列式表格不适用
+          </div>
+          <template v-for="p in printConfigSchema" :key="p.key">
+            <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
+              <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
+            </t-form-item>
+            <t-form-item v-else-if="p.enum" :label="p.label" name="config">
+              <t-select v-model="form.config[p.key]" :options="enumOptions(p)" />
+            </t-form-item>
+          </template>
+          <div class="config-preview">
+            <span class="config-preview-label">打印呈现示例</span>
+            <FieldValueView
+              :field="previewField"
+              :value="SAMPLE_VALUES[form.field_type]"
+              mode="print"
+              :resolvers="previewResolvers"
+            />
+          </div>
+        </div>
+
+        <!-- 导出设置卡：导出可见性/类型级呈现形态 + 渲染示例（Excel 单元格口径） -->
+        <div class="config-card">
+          <div class="config-card-title">导出设置</div>
+          <div class="config-card-hint">
+            「导出时可见」为导出对话框「导出字段」的默认预选（导出时可手动增删）；呈现示例为 Excel 单元格文本形态
+          </div>
+          <template v-for="p in exportConfigSchema" :key="p.key">
+            <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
+              <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
+            </t-form-item>
+            <t-form-item v-else-if="p.enum" :label="p.label" name="config">
+              <t-select v-model="form.config[p.key]" :options="enumOptions(p)" />
+            </t-form-item>
+          </template>
+          <div class="config-preview">
+            <span class="config-preview-label">导出呈现示例</span>
+            <FieldValueView
+              :field="previewField"
+              :value="SAMPLE_VALUES[form.field_type]"
+              mode="export"
+              :resolvers="previewResolvers"
+            />
+          </div>
+        </div>
         <t-form-item label="启用" name="enabled">
           <t-switch v-model="form.enabled" />
         </t-form-item>
@@ -642,6 +750,50 @@ onMounted(async () => {
   display: flex;
   gap: var(--td-comp-margin-s);
   margin-bottom: var(--td-comp-margin-l);
+}
+.unique-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--td-comp-margin-xs);
+}
+.unique-toggle-label {
+  font: var(--td-font-body-small);
+  color: var(--td-text-color-secondary);
+  user-select: none;
+}
+/* 打印/导出设置卡：区块化排布 */
+.config-card {
+  border: 1px solid var(--td-component-border);
+  border-radius: var(--radius-medium);
+  padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
+  margin-bottom: var(--td-comp-margin-l);
+  background: var(--td-bg-color-secondarycontainer);
+}
+.config-card-title {
+  font: var(--td-font-body-medium);
+  font-weight: 600;
+  color: var(--td-text-color-primary);
+  margin-bottom: var(--td-comp-margin-xs);
+}
+.config-card-hint {
+  font: var(--td-font-body-small);
+  color: var(--td-text-color-secondary);
+  margin-bottom: var(--td-comp-margin-m);
+}
+.config-preview {
+  margin-top: var(--td-comp-margin-s);
+  padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-s);
+  border: 1px dashed var(--td-component-stroke);
+  border-radius: var(--radius-small);
+  background: var(--td-bg-color-container);
+  display: flex;
+  flex-direction: column;
+  gap: var(--td-comp-margin-xs);
+}
+.config-preview-label {
+  font: var(--td-font-body-small);
+  color: var(--td-text-color-secondary);
+  user-select: none;
 }
 
 .type-select {

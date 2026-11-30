@@ -10,6 +10,7 @@ import (
 	"net/mail"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,12 +24,17 @@ type ConfigParam struct {
 	Key     string   `json:"key"`
 	Type    string   `json:"type"`              // number / string
 	Label   string   `json:"label"`             // 前端表单标签
-	Control string   `json:"control,omitempty"` // 控件提示：switch / date（缺省按 Type 推导）
+	Control string   `json:"control,omitempty"` // 控件提示：switch / date / select（缺省按 Type 推导）
 	Kind    string   `json:"kind,omitempty"`    // string 附加格式约束：regex / date（保存时校验）
 	Enum    []string `json:"enum,omitempty"`    // string：可选值枚举（保存时校验，前端渲染下拉）
-	Min     *float64 `json:"min,omitempty"`     // number：取值下限；string：无意义
-	Max     *float64 `json:"max,omitempty"`     // number：取值上限；string：最大长度
-	Default any      `json:"default,omitempty"`
+	// EnumLabels 枚举值 → 显示标签（前端下拉渲染；缺省显示原始值）
+	EnumLabels map[string]string `json:"enum_labels,omitempty"`
+	Min        *float64          `json:"min,omitempty"` // number：取值下限；string：无意义
+	Max        *float64          `json:"max,omitempty"` // number：取值上限；string：最大长度
+	Default    any               `json:"default,omitempty"`
+	// Group 配置分组：空 = 基础配置；"print" = 打印设置卡；"export" = 导出设置卡。
+	// 前端按分组渲染卡片，服务端仅作 schema 组织，不影响校验逻辑。
+	Group string `json:"group,omitempty"`
 }
 
 // FieldTypeDef 字段类型定义。
@@ -70,8 +76,8 @@ var presetTokens = func() map[string]bool {
 	return m
 }()
 
-// printVisibleParam 公共配置项：详情页打印视图的字段级可见开关（0 隐藏 / 1 显示，默认显示）。
-// 注册进全部字段类型的 ConfigSchema（buildCatalog 统一追加），
+// printVisibleParam 公共配置项（print 组）：详情页打印视图的字段级可见开关
+// （0 隐藏 / 1 显示，默认显示）。注册进全部字段类型的 ConfigSchema（buildCatalog 统一追加），
 // 字段编辑抽屉按 schema 自动渲染，NormalizeConfig/ParseConfig 自动校验并补默认值。
 var printVisibleParam = ConfigParam{
 	Key:     "print_visible",
@@ -81,9 +87,12 @@ var printVisibleParam = ConfigParam{
 	Min:     fl(0),
 	Max:     fl(1),
 	Default: float64(1),
+	Group:   "print",
 }
 
-// fullWidthParam 公共配置项：详情页双列网格中独占整行（0 共享半行 / 1 独占整行）。
+// fullWidthParam 公共配置项（print 组）：卡片式布局中独占整行
+// （0 共享半行 / 1 独占整行）。作用域：详情页双列网格、打印/PDF（所见即所得）、
+// 未来 .doc 导出；Excel 为列式表格，该概念不适用。
 // 默认值按类型适配（wideByDefault），字段可按需覆盖。
 var fullWidthParam = ConfigParam{
 	Key:     "full_width",
@@ -93,6 +102,21 @@ var fullWidthParam = ConfigParam{
 	Min:     fl(0),
 	Max:     fl(1),
 	Default: float64(0),
+	Group:   "print",
+}
+
+// exportVisibleParam 公共配置项（export 组）：导出对话框「导出字段」的字段级
+// 默认预选开关（0 不预选 / 1 预选，默认预选）。语义为软默认——用户导出时可手动增删；
+// 未来 .doc 导出同样遵循。
+var exportVisibleParam = ConfigParam{
+	Key:     "export_visible",
+	Type:    "number",
+	Control: "switch",
+	Label:   "导出时可见",
+	Min:     fl(0),
+	Max:     fl(1),
+	Default: float64(1),
+	Group:   "export",
 }
 
 // wideByDefault 默认独占整行的类型：内容宽（长文本/富文本）或媒体/文件展示
@@ -106,6 +130,80 @@ var wideByDefault = map[string]bool{
 	"document": true,
 	"archive":  true,
 }
+
+// printStyleParam 类型级呈现选项（print 组）：该类型字段在打印/PDF 中的呈现形态。
+// 仅存在真实呈现分歧的类型注册（见 printStyleByType）。
+func printStyleParam(key, label string, enum []string, labels map[string]string, def string) ConfigParam {
+	return ConfigParam{
+		Key: key, Type: "string", Control: "select", Label: label,
+		Enum: enum, EnumLabels: labels, Default: def, Group: "print",
+	}
+}
+
+// exportStyleParam 类型级呈现选项（export 组）：该类型字段在 .xlsx 导出中的呈现形态。
+func exportStyleParam(key, label string, enum []string, labels map[string]string, def string) ConfigParam {
+	return ConfigParam{
+		Key: key, Type: "string", Control: "select", Label: label,
+		Enum: enum, EnumLabels: labels, Default: def, Group: "export",
+	}
+}
+
+// printStyleByType 各类型在打印/PDF 中的呈现选项（固定退化形态的类型不注册）。
+// 默认值与既有打印行为一致。
+var printStyleByType = map[string]ConfigParam{
+	// 图片：缩略图（默认）或退化为文件名链接（轻量文本 PDF）
+	"image": printStyleParam("print_style", "打印呈现",
+		[]string{"thumb", "link"},
+		map[string]string{"thumb": "缩略图", "link": "文件名链接"},
+		"thumb"),
+	// 富文本：保留排版（默认）或去样式纯文本
+	"richtext": printStyleParam("print_style", "打印呈现",
+		[]string{"rich", "plain"},
+		map[string]string{"rich": "富文本", "plain": "纯文本"},
+		"rich"),
+	// 评分：文本「3 / 5」（默认，纸面不失真）或星级
+	"rate": printStyleParam("print_style", "打印呈现",
+		[]string{"text", "stars"},
+		map[string]string{"text": "文本（3 / 5）", "stars": "星级"},
+		"text"),
+	// 颜色：色块+HEX（默认）或纯 HEX 文本（省墨）
+	"color": printStyleParam("print_style", "打印呈现",
+		[]string{"swatch", "text"},
+		map[string]string{"swatch": "色块 + HEX", "text": "纯 HEX 文本"},
+		"swatch"),
+	// 链接：可点击（默认，PDF 数字分发可用）或纯文本
+	"url": printStyleParam("print_style", "打印呈现",
+		[]string{"link", "text"},
+		map[string]string{"link": "可点击链接", "text": "纯文本"},
+		"link"),
+}
+
+// exportStyleByType 各类型在 .xlsx 导出中的呈现选项（固定口径的类型不注册）。
+// 默认值与既有 labeler 口径一致。
+var exportStyleByType = map[string]ConfigParam{
+	// 链接：纯文本（默认）或单元格超链接
+	"url": exportStyleParam("export_style", "导出呈现",
+		[]string{"text", "hyperlink"},
+		map[string]string{"text": "纯文本", "hyperlink": "单元格超链接"},
+		"text"),
+	// 颜色：HEX 文本（默认）或单元格填充色块 + HEX 文本
+	"color": exportStyleParam("export_style", "导出呈现",
+		[]string{"text", "fill"},
+		map[string]string{"text": "HEX 文本", "fill": "单元格填充色块"},
+		"text"),
+}
+
+// exportLinkStyleByType 上传类导出选项：文件名（默认）或文件名 + 单元格超链接
+// （多值单元格只显示文本，单值时才可点击）。
+var exportLinkStyleByType = func() ConfigParam {
+	return exportStyleParam("export_style", "导出呈现",
+		[]string{"name", "link"},
+		map[string]string{"name": "文件名", "link": "文件名 + 超链接"},
+		"name")
+}()
+
+// exportLinkTypes 注册「文件名 + 超链接」导出选项的上传类类型。
+var exportLinkTypes = []string{"image", "video", "audio", "document", "archive"}
 
 // buildCatalog 声明全部内置字段类型。
 // 值校验只做纯格式检查；选项集/用户/上传 id 的引用有效性由 ValidateValueFull 查库校验。
@@ -138,7 +236,7 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(10000), Default: float64(200)},
 				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
-				{Key: "pattern", Type: "string", Kind: "regex", Label: "自定义正则校验", Max: fl(200)},
+				{Key: "pattern", Type: "string", Kind: "regex", Label: "正则校验", Max: fl(200)},
 			},
 			validate: func(v string, cfg map[string]any) error {
 				if err := checkMaxLength(v, cfg, "max_length"); err != nil {
@@ -153,7 +251,7 @@ func buildCatalog() []*FieldTypeDef {
 			ConfigSchema: []ConfigParam{
 				{Key: "max_length", Type: "number", Label: "最大长度", Min: fl(1), Max: fl(65535), Default: float64(2000)},
 				{Key: "placeholder", Type: "string", Label: "占位提示", Max: fl(100)},
-				{Key: "pattern", Type: "string", Kind: "regex", Label: "自定义正则校验", Max: fl(200)},
+				{Key: "pattern", Type: "string", Kind: "regex", Label: "正则校验", Max: fl(200)},
 				{Key: "min_rows", Type: "number", Label: "最小行数", Min: fl(1), Max: fl(20), Default: float64(3)},
 				{Key: "max_rows", Type: "number", Label: "最大行数（0 为不限）", Min: fl(0), Max: fl(40), Default: float64(0)},
 			},
@@ -200,14 +298,16 @@ func buildCatalog() []*FieldTypeDef {
 			Code: "select", Name: "单选", Storage: "text", NeedsOptionSet: true,
 			SupportsUnique: true,
 			ConfigSchema: []ConfigParam{
-				{Key: "layout", Type: "string", Label: "控件布局", Enum: []string{"dropdown", "radio"}, Default: "dropdown"},
+				{Key: "layout", Type: "string", Control: "select", Label: "控件布局", Enum: []string{"dropdown", "radio"},
+					EnumLabels: map[string]string{"dropdown": "下拉选择", "radio": "平铺单选按钮"}, Default: "dropdown"},
 				{Key: "expand_level", Type: "number", Label: "树形默认展开层级（0 为收起）", Min: fl(0), Max: fl(10), Default: float64(0)},
 			},
 		},
 		{
 			Code: "multiselect", Name: "多选", Storage: "text", NeedsOptionSet: true,
 			ConfigSchema: []ConfigParam{
-				{Key: "layout", Type: "string", Label: "控件布局", Enum: []string{"dropdown", "checkbox"}, Default: "dropdown"},
+				{Key: "layout", Type: "string", Control: "select", Label: "控件布局", Enum: []string{"dropdown", "checkbox"},
+					EnumLabels: map[string]string{"dropdown": "下拉选择", "checkbox": "平铺多选框"}, Default: "dropdown"},
 				{Key: "max_selected", Type: "number", Label: "最多可选数（0 为不限）", Min: fl(0), Max: fl(20), Default: float64(0)},
 				{Key: "expand_level", Type: "number", Label: "树形默认展开层级（0 为收起）", Min: fl(0), Max: fl(10), Default: float64(0)},
 			},
@@ -332,15 +432,26 @@ func buildCatalog() []*FieldTypeDef {
 			validate:     uploadValidate,
 		},
 	}
-	// 公共配置项统一注册：每类型每字段独立的打印可见开关与整行宽度开关
-	// （full_width 默认值按类型适配，ConfigParam 为值类型，可安全改 Default 后再追加）
+	// 公共配置项统一注册（print 组：打印可见/独占整行；export 组：导出可见）。
+	// full_width 默认值按类型适配，ConfigParam 为值类型，可安全改 Default 后再追加；
+	// 类型级呈现选项（print_style/export_style）仅注册给存在呈现分歧的类型。
 	for _, def := range defs {
 		def.ConfigSchema = append(def.ConfigSchema, printVisibleParam)
 		p := fullWidthParam
 		if wideByDefault[def.Code] {
 			p.Default = float64(1)
 		}
-		def.ConfigSchema = append(def.ConfigSchema, p)
+		def.ConfigSchema = append(def.ConfigSchema, p, exportVisibleParam)
+		if sp, ok := printStyleByType[def.Code]; ok {
+			def.ConfigSchema = append(def.ConfigSchema, sp)
+		}
+		if sp, ok := exportStyleByType[def.Code]; ok {
+			def.ConfigSchema = append(def.ConfigSchema, sp)
+		}
+		if slices.Contains(exportLinkTypes, def.Code) {
+			sp := exportLinkStyleByType
+			def.ConfigSchema = append(def.ConfigSchema, sp)
+		}
 	}
 	return defs
 }
@@ -728,7 +839,7 @@ func checkPattern(v string, cfg map[string]any) error {
 	}
 	re, err := regexp.Compile(p)
 	if err != nil {
-		return fmt.Errorf("自定义正则非法")
+		return fmt.Errorf("正则非法")
 	}
 	if !re.MatchString(v) {
 		return fmt.Errorf("不符合自定义格式规则")
