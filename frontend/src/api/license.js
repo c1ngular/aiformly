@@ -14,6 +14,8 @@ export const licenseReadonly = computed(
 
 export const licenseState = state
 export const licenseInfo = info
+// loaded 标记服务端状态是否已就绪（菜单显隐用它避免以初始 disabled 误判）
+export const licenseLoaded = loaded
 
 // 拉取授权状态：失败静默（未启用时接口返回 disabled，不影响页面使用）
 export async function loadLicense(force = false) {

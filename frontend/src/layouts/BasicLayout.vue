@@ -28,7 +28,7 @@ import api, {
   setPasswordMinLength,
   setFirstDayOfWeek,
 } from '../api/client'
-import { licenseInfo, licenseState, loadLicense } from '../api/license'
+import { licenseInfo, licenseLoaded, licenseState, loadLicense } from '../api/license'
 import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
@@ -115,14 +115,20 @@ onMounted(async () => {
 
 // 菜单按角色分段：
 //   数据类（全员）：数据概览 + 每个启用中的信息类型一个独立菜单项
-//   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）/ 授权管理（续期上传，docs/license_design.md §5）
+//   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）；
+//     授权管理仅当授权校验启用时进入菜单（disabled 隐藏——授权启停由 app.yaml
+//     license.file 配置 + 重启控制，菜单页无法改变，docs/license_design.md §5）
 //   超级管理员：类型管理 / 系统管理
 const adminMenus = [
   { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
   { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
-  { path: '/license', title: '授权管理', icon: () => SecuredIcon },
 ]
+const licenseMenus = computed(() =>
+  licenseLoaded.value && licenseState.value !== 'disabled'
+    ? [{ path: '/license', title: '授权管理', icon: () => SecuredIcon }]
+    : [],
+)
 const superMenus = [
   { path: '/types', title: '类型管理', icon: () => RootListIcon },
   { path: '/system', title: '系统管理', icon: () => SettingIcon },
@@ -135,7 +141,9 @@ const menus = computed(() => {
     icon: () => EditIcon,
   }))
   const rest = isAdmin.value
-    ? (isSuperAdmin.value ? [...adminMenus, ...superMenus] : adminMenus)
+    ? (isSuperAdmin.value
+        ? [...adminMenus, ...licenseMenus.value, ...superMenus]
+        : [...adminMenus, ...licenseMenus.value])
     : []
   return [...common, ...typeMenus, ...rest]
 })
