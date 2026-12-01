@@ -31,7 +31,7 @@
 │   ├── fields/             # 字段类型系统（校验、取值）
 │   ├── license/            # 授权验签（Ed25519）与状态机（valid/grace/expired）
 │   ├── middleware/         # 会话/CSRF/安全头
-│   ├── settings/           # 运行时设置存储（信息数据可见性等在线可调项）
+│   ├── settings/           # 运行时设置存储（周起始日、备份保留天数/间隔等在线可调项）
 │   ├── sysstats/           # 跨平台系统指标（磁盘/内存/负载/运行时长）
 │   ├── version/            # 版本号解析（ldflags 注入 → VCS 烙印 → dev）
 │   └── windowsca/          # Windows 证书信任逻辑
@@ -53,10 +53,12 @@
 | 数据填报 | 全部记录，可按创建者筛选 | 仅本人创建的记录（服务端强制，不可见不可改他人记录） |
 | 类型管理 / 字段管理 / 选项管理 | 增删改（有记录的类型删除受 409 保护） | — |
 | 用户管理 | 增删改、重置密码（手机号必填；删用户即失效其会话） | 修改自己密码/个人信息 |
-| 系统管理 | 系统状态（应用+系统两级快照 + app.yaml 只读运行配置）、系统维护（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置（在线可调：信息数据可见性） | — |
+| 系统管理 | 系统状态（应用+系统两级快照 + app.yaml 只读运行配置）、系统维护（DB 完整性检查/WAL checkpoint/VACUUM/孤儿上传清扫/审计清理）、审计日志、在线会话管理、备份/恢复、运行配置（在线可调：周起始日、备份保留天数/间隔） | — |
+| 权限管理 | 权限矩阵（角色×模块×动作在线编辑，systemadmin 地板不可改）+ 信息类型级填报权限覆盖 | — |
 | 附件 | 上传/下载（按 id，登录即可下载；图片/视频/音频/文档/压缩包五类按字段白名单收口，字段级 `max_size_mb` 生效） | 同左 |
 | 授权管理 | 查看授权状态、上传续期授权文件（admin 及以上可操作；到期自动降级：宽限期提醒 → 只读） | 查看状态（到期横幅提示） |
 | 导出 | Excel 导出 + 批量删除（≤500，归属校验） | 仅本人记录 |
+| 我的填报 | — | 跨信息类型的个人填报聚合（数量/最近条目/直达入口） |
 
 附件生命周期：删除记录（单个/批量）或编辑移除附件后，不再被任何记录引用的上传记录与磁盘文件会被自动清理；引用扫描失败时跳过（宁留孤儿不误删在用文件）。
 
@@ -72,7 +74,7 @@ Go 1.27+、Node.js、go-task（`brew install go-task`）、可选 Docker。
 
 ```sh
 task dev            # 并行起后端(127.0.0.1:8443) 与前端 Vite(5173)
-task test           # go test + 前端构建检查
+task test           # 前端 vitest 单测 + 构建，再全量 go test（串行，路由测试依赖内嵌 dist）
 ```
 
 首次启动若数据库为空会自动引导创建内置管理员：登录名可用 app.yaml `bootstrap.admin.username` 自定义（缺省 `admin`），初始密码优先级 `password_file` > `password` > 随机生成（随机时打印在启动日志，即 `task docker:logs` 或进程 stdout；来自配置/文件时不回显）。该段仅在数据库零管理员时生效一次，登录后请立即修改密码。
@@ -134,7 +136,7 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 5. **Docker 构建网络**：本机构建镜像需代理（Taskfile 已内置 `host.docker.internal:10808`，apk 只认小写环境变量）；容器运行时不需要外网。
 6. **Docker 卷名前缀**：compose 会给卷加项目目录前缀，本仓库实际卷名为 `docker_aiformly-data` / `docker_aiformly-backups` / `docker_aiformly-keys`；手工检查或修数据时勿挂错裸名卷。
 7. **展示配置**：`app.yaml` 的 `app.name`（系统名称）、`app.company`（页脚版权公司名，留空只显示通用文案）与 `app.theme`（界面主题预设：`themes/` 目录下的 CSS 文件名，留空用内置默认）均为部署期配置，修改后需重启服务生效；官方 15 个预设与自定义主题指引见 [docs/theme_design.md](docs/theme_design.md)。
-8. **数据可见性**：普通用户的信息记录列表、导出、批删都在服务端按创建者强制收口；数据概览刻意保持团队全局视角。
+8. **数据可见性**：普通用户对信息记录的可见范围由权限矩阵 `entries.view` 决定（own/all，含类型级覆盖），列表、导出、批删都在服务端强制收口；数据概览刻意保持团队全局视角。
 9. **登录限流**：默认 5 次/分钟/IP，连续失败会触发限流（429），稍候重试。
 10. **手机号必填**：创建用户必须提供合法 11 位手机号（`^1\d{10}$`）。
 
@@ -142,7 +144,7 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 
 - [docs/versioning.md](docs/versioning.md) — 版本号体系（来源/注入点/展示面/发布流程）
 - [docs/theme_design.md](docs/theme_design.md) — 界面主题预设体系（token 标准/预设清单/级联陷阱/新增主题指引）
-- [docs/permission_design.md](docs/permission_design.md) — 权限与角色设计（RBAC/层级校验/数据可见性运行时开关）
+- [docs/permission_design.md](docs/permission_design.md) — 权限体系设计（模块级矩阵/类型级覆盖/快照与前端接入）
 - [docs/maintenance_design.md](docs/maintenance_design.md) — 系统维护与状态设计（两级边界/维护动作/深度健康检查）
 - [docs/deploy_design.md](docs/deploy_design.md) — 部署体系设计（支持矩阵、Bundle 结构、SSH 流程、已知问题）
 - [docs/entry_design.md](docs/entry_design.md) — 填报模块设计
