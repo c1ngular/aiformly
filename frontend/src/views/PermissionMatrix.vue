@@ -139,6 +139,8 @@ onMounted(load)
         :loading="loading"
         :columns="columns"
         size="medium"
+        bordered
+        stripe
       >
         <!-- 模块 + 动作列 -->
         <template #module="{ row }">
@@ -199,6 +201,11 @@ onMounted(load)
   flex-direction: column;
   gap: 6px;
   padding: 6px 0;
+}
+/* 单模块多动作时用分隔线区分行内格子 */
+.action-cell + .action-cell {
+  border-top: 1px dashed var(--td-component-stroke);
+  padding-top: 6px;
 }
 .action-cell {
   display: flex;
