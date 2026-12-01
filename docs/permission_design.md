@@ -42,7 +42,7 @@
 
 | 模块 | 动作 | 取值域 |
 |---|---|---|
-| `entries` 信息填报 | view 查看 / create 填报 / update 编辑 / delete 删除 / export 导出 | view/update/delete：deny-own-all；create/export：allow-deny |
+| `entries` 信息填报 | view 可见范围 / create 填报 / update 编辑 / delete 删除 / export 导出 | view/update/delete：deny-own-all；create/export：allow-deny |
 | `type_admin` 信息类型管理 | admin | allow-deny |
 | `field_admin` 字段管理（字段 CRUD/排序） | admin | allow-deny |
 | `option_admin` 选项管理（选项集/选项 CRUD/排序，0018 由 field_admin 拆分） | admin | allow-deny |
@@ -62,7 +62,7 @@
 | entries.create | allow | allow | 人人可填报 |
 | entries.update | **all** | **own** | 管理员改任意 / 用户改本人 |
 | entries.delete | **all** | **own** | 同上（含批量删除整批校验） |
-| entries.export | allow | allow | 与查看同口径 |
+| entries.export | allow | allow | 与可见范围同口径 |
 | type_admin.admin | deny | deny | 原 systemAdminOnly |
 | field_admin.admin | **allow** | deny | 原 adminOnly |
 | option_admin.admin | **allow** | deny | 原 adminOnly（0018 拆分，种子与 field_admin 同值） |
@@ -84,7 +84,10 @@
 - 编辑入口：类型管理 → 编辑对话框「访问权限（类型级覆盖）」分组；留空 = 继承模块级默认。
 - `admin` 类动作（类型/字段/用户/系统管理等）**不支持类型级**——防止「几十个类型 × 全动作」配置爆炸。
 
-### 3.4 view 作用域解析（信息填报查看范围，0019 起）
+### 3.4 view 可见范围解析（信息填报，0019 起）
+
+> 术语约定：`view` 统一称「**可见范围**」（scope 动作，回答「能不能看 + 能看多少」），
+> 不再使用「可见性」指代权限格子；其余动作（create/update/delete/export）回答「能不能做」。
 
 `entries.view` 与 update/delete **同域**（deny/own/all），解析链统一为两层：
 
@@ -95,7 +98,7 @@ view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
 
 - **`entries_visibility` 运行时设置已废弃（0019）**：其「全局缺省作用域」职责由矩阵
   `entries.view` 格子承担；迁移 0019 将存量设置值转写为矩阵格子（INSERT OR IGNORE
-  尊重已配置值）并删除该键；系统管理 →「运行配置」页签不再提供可见性开关。
+  尊重已配置值）并删除该键；系统管理 →「运行配置」页签不再提供可见范围开关。
 - 示例（模块默认 own 时）：周报未覆盖 → own；公告覆盖 all → all；薪酬覆盖 deny → deny。
 - update/delete 作用域：类型覆盖 > 矩阵取值。
 - 快照（§5）中 view 输出即矩阵解析后的作用域（deny/own/all），前端不再自行推断。
@@ -114,7 +117,7 @@ view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
 2. **矩阵编辑行级层级**：`PUT /api/permissions` 运营管理员仅可提交 `role=normal`（提交 admin 行 → 403）；systemadmin 可写 admin/user 两行；systemadmin 行永远不在矩阵内。被显式授予 `perm_admin` 的用户同样只能写 user 行——地板规则不依赖操作者角色。
 3. **管辖范围（不能授权自己没有的权限）**：运营管理员在矩阵页只能看到/配置**自身非 deny 的模块**（`ControlledModules`：该模块全部动作上 admin 自身均非 deny）；保存越界格子 → 403。systemadmin 全量管辖。例：admin 自身 `system=deny`，看不到也无法给普通用户开系统管理权限。
 4. **用户管理身份规则不变**：受限视角（admin 仅见 normal）、`validRole` 角色分配限制、最后系统管理员保护、内置账号保护——这些是**身份规则**，不在矩阵里。
-5. **数据属主**：entries update/delete 按 own 作用域逐条/整批校验 `created_by`；export 与查看同口径（「能看多少就能导多少」）。
+5. **数据属主**：entries update/delete 按 own 作用域逐条/整批校验 `created_by`；export 与可见范围同口径（「能看多少就能导多少」）。
 6. **授权降级优先级高于矩阵**：license 只读模式下写操作灰化/403，即使矩阵允许。
 7. **Authorization.Enabled=false（关闭鉴权）**：中间件层放行（历史语义）；entries handler 内的属主校验仍按登录用户角色生效（该行为与旧版一致）。
 8. 角色变更/用户增删/密码重置/矩阵保存/类型权限保存全部写审计日志。

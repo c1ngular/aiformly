@@ -31,7 +31,7 @@ normal（普通用户）**，另有内置系统管理员
 | 修改个人信息/改密 | 仅本人 | 仅本人 | 仅本人 |
 
 > 上表为**种子默认值**（= 历史行为，升级零变化）；每个格子均可配置并支持类型级覆盖，
-> 详见 permission_design.md。导出与查看同口径（「能看多少就能导多少」）。
+> 详见 permission_design.md。导出与可见范围同口径（「能看多少就能导多少」）。
 
 - 服务端：路由层按权限矩阵模块动作校验（`RequireModule`，`users.view/admin`、
   `type_admin`、`field_admin`、`option_admin`、`system` 等，种子=历史行为，详见 permission_design.md），

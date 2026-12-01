@@ -61,7 +61,7 @@ var valuesScope = []string{ValueDeny, ValueOwn, ValueAll}
 // 各模块动作的缺省值（Defaults）= 历史行为种子，见 seeds。
 var Catalog = []module{
 	{Name: ModuleEntries, Label: "信息填报", Actions: []action{
-		{Name: "view", Label: "查看", Values: valuesScope},
+		{Name: "view", Label: "可见范围", Values: valuesScope},
 		{Name: "create", Label: "填报", Values: valuesAllowDeny},
 		{Name: "update", Label: "编辑", Values: valuesScope},
 		{Name: "delete", Label: "删除", Values: valuesScope},

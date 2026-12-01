@@ -106,7 +106,7 @@ const editForm = reactive({ id: null, code: '', name: '', description: '', sort_
 // ========== 类型级访问权限（permissions 键；空 = 继承模块级矩阵默认） ==========
 // 取值域与后端 permissions.ConfigurableActions 保持一致（仅填报类动作）
 const TYPE_PERM_ACTIONS = [
-  { action: 'view', label: '查看', values: ['deny', 'own', 'all'] },
+  { action: 'view', label: '可见范围', values: ['deny', 'own', 'all'] },
   { action: 'create', label: '填报', values: ['deny', 'allow'] },
   { action: 'update', label: '编辑', values: ['deny', 'own', 'all'] },
   { action: 'delete', label: '删除', values: ['deny', 'own', 'all'] },
