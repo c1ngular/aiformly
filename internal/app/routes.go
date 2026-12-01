@@ -54,6 +54,8 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	authed.HandleFunc("PUT /api/me/password", authH.ChangeMyPassword)
 	// 有效权限快照（前端路由守卫/菜单/按钮的唯一数据源）
 	authed.HandleFunc("GET /api/me/permissions", authH.MyPermissions)
+	// 我的填报聚合（登录即可：本人数据按类型汇总，类型可见性与列表页同口径）
+	authed.HandleFunc("GET /api/me/entries/summary", api.NewMe(handle, pm).Summary)
 
 	// 用户管理：按矩阵 users.view / users.admin 校验（受限视角与角色分配
 	// 层级仍在 handler 内校验——那是身份规则，不是能力格子）

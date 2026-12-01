@@ -1191,6 +1191,7 @@ async function doBatchDelete() {
 onMounted(async () => {
   try {
     await Promise.all([loadRegistryTypes(), loadUsers()])
+    applyMineFilter()
     if (activeTypeId.value) {
       await loadFields(activeTypeId.value)
       await loadEntries()
@@ -1200,6 +1201,14 @@ onMounted(async () => {
     MessagePlugin.error(err.message)
   }
 })
+
+// 「我的填报」页「查看全部」跳转：/registry/:typeId?mine=1 自动带上
+// 「只看我的」筛选（all 作用域显示创建者下拉；own 作用域后端本就强制本人）
+function applyMineFilter() {
+  if (route.query.mine === '1' && myId) {
+    filters.created_by = myId
+  }
+}
 
 // 从详情页「编辑」跳回：/registry/:typeId?edit=<id> 自动打开编辑抽屉；
 // openEdit 自行拉取 /api/entries/{id} 并做归属校验，无需记录在当前页
@@ -1224,8 +1233,9 @@ watch(
     const id = Number(typeId)
     if (id === activeTypeId.value) return
     activeTypeId.value = id
-    // 切类型后筛选条件与排序失效，重置
+    // 切类型后筛选条件与排序失效，重置；mine=1 深链保持「只看我的」
     Object.assign(filters, { q: '', from: '', to: '', created_by: '', fields: {} })
+    applyMineFilter()
     sortState.value = {}
     page.value = 1
     selectedRowKeys.value = []

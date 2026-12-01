@@ -153,7 +153,10 @@ const superMenus = computed(() => [
   can('system') && { path: '/system', title: '系统管理', icon: () => SettingIcon },
 ].filter(Boolean))
 const menus = computed(() => {
-  const common = [{ path: '/dashboard', title: '数据概览', icon: () => DashboardIcon }]
+  const common = [
+    { path: '/dashboard', title: '数据概览', icon: () => DashboardIcon },
+    { path: '/mine', title: '我的填报', icon: () => UserIcon },
+  ]
   const typeMenus = registryTypes.value.map((t) => ({
     path: `/registry/${t.id}`,
     title: t.name,

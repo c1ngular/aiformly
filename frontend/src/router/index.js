@@ -6,6 +6,8 @@ const routes = [
   { path: '/', redirect: '/dashboard' },
   { path: '/login', name: 'login', meta: { title: '登录' }, component: () => import('../views/Login.vue') },
   { path: '/dashboard', name: 'dashboard', meta: { title: '数据概览' }, component: () => import('../views/Dashboard.vue') },
+  // 我的填报：跨类型的个人填报聚合（登录即可，本人数据天然可查）
+  { path: '/mine', name: 'mine', meta: { title: '我的填报' }, component: () => import('../views/MyPage.vue') },
   { path: '/users', name: 'users', meta: { title: '用户管理', perm: 'users.view' }, component: () => import('../views/UserManagement.vue') },
   { path: '/fields', name: 'fields', meta: { title: '字段管理', perm: 'field_admin' }, component: () => import('../views/FieldManagement.vue') },
   { path: '/options', name: 'options', meta: { title: '选项管理', perm: 'option_admin' }, component: () => import('../views/OptionManagement.vue') },

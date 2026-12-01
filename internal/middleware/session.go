@@ -50,6 +50,12 @@ func FromContextUser(ctx context.Context) *User {
 	return u
 }
 
+// ContextWithUser 注入用户到 context（Session 中间件同样使用该键；
+// 导出供 handler 测试构造登录态请求）。
+func ContextWithUser(ctx context.Context, u *User) context.Context {
+	return context.WithValue(ctx, ctxKeyUser, u)
+}
+
 // FromContextSession 取当前会话，未登录时返回 nil。
 func FromContextSession(ctx context.Context) *SessionInfo {
 	s, _ := ctx.Value(ctxKeySession).(*SessionInfo)
