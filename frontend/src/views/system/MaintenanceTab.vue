@@ -93,8 +93,10 @@ function askConfirm(action) {
     body: t.body,
     confirmBtn: { content: '确认执行', theme: 'danger' },
     cancelBtn: '取消',
-    onConfirm: ({ close }) => {
-      close()
+    // TDesign DialogPlugin 的 onConfirm 上下文不提供 close 函数（直接解构
+    // 会抛 close is not a function）；关闭对话框须调用插件实例的 destroy()
+    onConfirm: () => {
+      confirm.value?.destroy()
       if (action === 'purgeOrphans') purgeOrphans()
       else if (action === 'purgeAudit') purgeAudit()
       else if (action === 'vacuum') vacuum()
