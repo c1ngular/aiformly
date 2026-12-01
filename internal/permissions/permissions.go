@@ -61,7 +61,7 @@ var valuesScope = []string{ValueDeny, ValueOwn, ValueAll}
 // 各模块动作的缺省值（Defaults）= 历史行为种子，见 seeds。
 var Catalog = []module{
 	{Name: ModuleEntries, Label: "信息填报", Actions: []action{
-		{Name: "view", Label: "查看", Values: valuesAllowDeny},
+		{Name: "view", Label: "查看", Values: valuesScope},
 		{Name: "create", Label: "填报", Values: valuesAllowDeny},
 		{Name: "update", Label: "编辑", Values: valuesScope},
 		{Name: "delete", Label: "删除", Values: valuesScope},
@@ -95,11 +95,12 @@ var Catalog = []module{
 }
 
 // seeds 模块级矩阵种子 = 2026-12 前的硬编码行为（升级零行为变化）。
-// systemadmin 不入库（代码地板全量）；admin 行中 type_admin/system/backups
-// 为 deny（原 systemAdminOnly 路由），perm_admin 仅允许编辑 user 行（handler 校验）。
+// view 作用域：历史缺省为「全部可见」（entries_visibility 设置缺省 all，
+// 0019 已折叠进矩阵）。systemadmin 不入库（代码地板全量）；admin 行中
+// type_admin/system/backups 为 deny（原 systemAdminOnly 路由）。
 var seeds = map[string]map[string]string{
 	RoleAdmin: {
-		ModuleEntries + ".view":    ValueAllow,
+		ModuleEntries + ".view":    ValueAll,
 		ModuleEntries + ".create":  ValueAllow,
 		ModuleEntries + ".update":  ValueAll,
 		ModuleEntries + ".delete":  ValueAll,
@@ -115,7 +116,7 @@ var seeds = map[string]map[string]string{
 		ModulePermAdmin + ".admin": ValueAllow,
 	},
 	RoleNormal: {
-		ModuleEntries + ".view":    ValueAllow,
+		ModuleEntries + ".view":    ValueAll,
 		ModuleEntries + ".create":  ValueAllow,
 		ModuleEntries + ".update":  ValueOwn,
 		ModuleEntries + ".delete":  ValueOwn,

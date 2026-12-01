@@ -226,10 +226,9 @@ func (h *System) Config(w http.ResponseWriter, r *http.Request) {
 		schemaVersion = v
 	}
 	JSON(w, http.StatusOK, map[string]any{
-		"version":            version.Current(),
-		"company":            cfg.AppCompany(),
-		"theme":              cfg.AppTheme(),
-		"entries_visibility": settings.EntriesVisibility(h.handle),
+		"version": version.Current(),
+		"company": cfg.AppCompany(),
+		"theme":   cfg.AppTheme(),
 		"session": map[string]any{
 			"sliding_timeout":  dur(cfg.Security.Session.Timeout),
 			"absolute_timeout": dur(cfg.Security.Session.AbsoluteTimeout),

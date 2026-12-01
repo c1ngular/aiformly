@@ -14,16 +14,13 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
-	"github.com/c1ngular/aiformly/internal/settings"
 )
 
 // Entries 信息记录接口：动态字段的增删改查 + 按字段筛选。
 // 权限模型（权限矩阵，docs 与 internal/permissions）：
 //   - 模块级矩阵（entries.view/create/update/delete/export）+ 类型级覆盖
 //     （registry_types.config permissions 键）合并生效；
-//   - update/delete 的 own 作用域 = 仅本人创建的记录；all = 全部；
-//   - view 的作用域：矩阵 allow 后，admin 全量；普通用户回落运行时设置
-//     entries_visibility（all 缺省 / own 仅本人），类型级 view 覆盖优先。
+//   - view/update/delete 的 own 作用域 = 仅本人创建的记录；all = 全部。
 type Entries struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -543,18 +540,17 @@ func (h *Entries) typePerms(typeID int64) permissions.TypePerms {
 	return permissions.ParseTypeConfig(config)
 }
 
-// viewScope 当前用户在该类型上的查看作用域（all/own/deny）。
+// viewScope 当前用户在该类型上的查看作用域（deny/own/all）。
 func (h *Entries) viewScope(r *http.Request, typeID int64) string {
 	u := currentUser(r)
-	return h.pm.EntryScope(u.Role, h.typePerms(typeID), "view",
-		settings.EntriesVisibility(h.handle))
+	return h.pm.EntryScope(u.Role, h.typePerms(typeID), "view")
 }
 
 // entryScope 当前用户在该类型上的填报动作生效值（create/export 为
-// allow/deny；update/delete 为 deny/own/all）。
+// allow/deny；view/update/delete 为 deny/own/all）。
 func (h *Entries) entryScope(r *http.Request, typeID int64, action string) string {
 	u := currentUser(r)
-	return h.pm.EntryScope(u.Role, h.typePerms(typeID), action, "")
+	return h.pm.EntryScope(u.Role, h.typePerms(typeID), action)
 }
 
 // entryByID 取条目（不做归属校验，查看用）。

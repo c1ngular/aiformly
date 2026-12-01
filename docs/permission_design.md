@@ -1,8 +1,10 @@
 # AIFormly 权限设计（角色三分 + 可配置权限矩阵）
 
-> 状态：设计定稿（2026-12-01），已实施（迁移 0017、0018）。
-> 演进：0007 角色三分引入；0009 信息数据可见性运行时开关；0015 角色改名 `superadmin` → `systemadmin`；
-> 0017 权限矩阵（模块级「角色×模块×动作」+ 类型级填报动作覆盖）；0018 字段/选项管理拆分为两个独立模块。
+> 状态：设计定稿（2026-12-01），已实施（迁移 0017、0018、0019）。
+> 演进：0007 角色三分引入；0009 信息数据可见性运行时开关（0019 废弃，折叠进矩阵）；
+> 0015 角色改名 `superadmin` → `systemadmin`；
+> 0017 权限矩阵（模块级「角色×模块×动作」+ 类型级填报动作覆盖）；0018 字段/选项管理拆分为两个独立模块；
+> 0019 entries.view 同域化（deny/own/all），可见性设置折叠进矩阵。
 > 关联：entry_design.md（信息数据）、field_design.md（字段）、license_design.md（授权降级）。
 
 ## 1. 目标与原则
@@ -40,7 +42,7 @@
 
 | 模块 | 动作 | 取值域 |
 |---|---|---|
-| `entries` 信息填报 | view 查看 / create 填报 / update 编辑 / delete 删除 / export 导出 | view/create/export：allow-deny；update/delete：deny-own-all |
+| `entries` 信息填报 | view 查看 / create 填报 / update 编辑 / delete 删除 / export 导出 | view/update/delete：deny-own-all；create/export：allow-deny |
 | `type_admin` 信息类型管理 | admin | allow-deny |
 | `field_admin` 字段管理（字段 CRUD/排序） | admin | allow-deny |
 | `option_admin` 选项管理（选项集/选项 CRUD/排序，0018 由 field_admin 拆分） | admin | allow-deny |
@@ -56,7 +58,7 @@
 
 | 模块.动作 | 运营管理员 admin | 普通用户 user | 历史语义 |
 |---|:-:|:-:|---|
-| entries.view | allow | allow | 登录即可看（作用域由 §3.4 决定） |
+| entries.view | all | all | 登录即可看全部（原 entries_visibility 缺省；0019 同域化） |
 | entries.create | allow | allow | 人人可填报 |
 | entries.update | **all** | **own** | 管理员改任意 / 用户改本人 |
 | entries.delete | **all** | **own** | 同上（含批量删除整批校验） |
@@ -82,18 +84,21 @@
 - 编辑入口：类型管理 → 编辑对话框「访问权限（类型级覆盖）」分组；留空 = 继承模块级默认。
 - `admin` 类动作（类型/字段/用户/系统管理等）**不支持类型级**——防止「几十个类型 × 全动作」配置爆炸。
 
-### 3.4 view 作用域解析（信息填报查看范围）
+### 3.4 view 作用域解析（信息填报查看范围，0019 起）
+
+`entries.view` 与 update/delete **同域**（deny/own/all），解析链统一为两层：
 
 ```
-类型级 view 覆盖（deny/own/all，优先）
-  → 矩阵 entries.view=deny → deny
-  → admin → all（管理员始终全部，历史行为）
-  → 普通用户 → 运行时设置 entries_visibility（settings 表，all 缺省 / own）
+view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
+                > 模块级矩阵 entries.view（deny/own/all，种子 all）
 ```
 
-- `entries_visibility` 运行时开关保留（系统管理 → 运行配置），作为普通用户 view 的模块级回落；类型级覆盖优先于它。
-- update/delete 的作用域：类型覆盖 > 矩阵取值（own/all）> 缺省。
-- 快照（§5）中 view 输出**解析后的作用域**（deny/own/all），前端不再自行推断。
+- **`entries_visibility` 运行时设置已废弃（0019）**：其「全局缺省作用域」职责由矩阵
+  `entries.view` 格子承担；迁移 0019 将存量设置值转写为矩阵格子（INSERT OR IGNORE
+  尊重已配置值）并删除该键；系统管理 →「运行配置」页签不再提供可见性开关。
+- 示例（模块默认 own 时）：周报未覆盖 → own；公告覆盖 all → all；薪酬覆盖 deny → deny。
+- update/delete 作用域：类型覆盖 > 矩阵取值。
+- 快照（§5）中 view 输出即矩阵解析后的作用域（deny/own/all），前端不再自行推断。
 
 ## 4. 执行链与硬边界
 
@@ -137,7 +142,7 @@
 ```
 
 - 单动作模块输出字符串；多动作模块（entries/users）输出对象。
-- `entries.view` 与 `types.*.view` 是**作用域**（deny/own/all，含设置回落）；其余为矩阵取值。
+- view 是作用域（deny/own/all）；其余动作按矩阵取值（update/delete 同域，create/export 开关）。
 - `types` 段仅含对该角色有覆盖的类型；无覆盖类型前端回落模块级。
 
 ## 6. 前端接入（`frontend/src/composables/usePermissions.js`）
@@ -164,5 +169,5 @@
 | 快照注入 | `internal/api/auth_handler.go`（login/me 内联 + `MyPermissions` 兜底端点） |
 | 类型 config | `internal/api/registry_handler.go`（config 列读写 + permissions 校验） |
 | 前端权限源 | `frontend/src/composables/usePermissions.js`（唯一 store） |
-| 迁移 | `migrations/0017_permission_matrix.sql`（矩阵表+种子、registry_types.config 列）；`migrations/0018_option_admin_module.sql`（option_admin 模块拆分种子） |
+| 迁移 | `migrations/0017_permission_matrix.sql`（矩阵表+种子、registry_types.config 列）；`migrations/0018_option_admin_module.sql`（option_admin 模块拆分种子）；`migrations/0019_view_scope_matrix.sql`（view 同域化 + 废弃 entries_visibility） |
 | 历史迁移 | 0007 角色三分、0009 可见性开关、0015 角色改名 |

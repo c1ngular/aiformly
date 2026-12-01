@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/c1ngular/aiformly/internal/permissions"
-	"github.com/c1ngular/aiformly/internal/settings"
 )
 
 // Stats 概览统计接口。
@@ -452,12 +451,12 @@ func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 	}
 	u := currentUser(r)
 	// 最近动态含记录内容摘要：矩阵 entries.view deny 的用户返回空列表；
-	// own 作用域（无类型级上下文，回落运行时设置）仅见本人记录
+	// own 作用域（无类型级上下文，取模块级矩阵）仅见本人记录
 	if h.pm.Access(u.Role, permissions.ModuleEntries, "view") == permissions.ValueDeny {
 		JSON(w, http.StatusOK, []recentRow{})
 		return
 	}
-	if h.pm.EntryScope(u.Role, nil, "view", settings.EntriesVisibility(h.handle)) == permissions.ValueOwn {
+	if h.pm.EntryScope(u.Role, nil, "view") == permissions.ValueOwn {
 		where += " AND e.created_by = ?"
 		args = append(args, u.ID)
 	}

@@ -4,8 +4,6 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/c1ngular/aiformly/internal/settings"
-
 	_ "modernc.org/sqlite"
 )
 
@@ -220,37 +218,40 @@ func TestSnapshot(t *testing.T) {
 	if s.Modules[ModuleSystem] != ValueDeny {
 		t.Errorf("system 快照 = %v, want deny", s.Modules[ModuleSystem])
 	}
-	// view 输出解析后的作用域：缺省设置（all）→ all
+	// view 取值即作用域：种子 all；t1 类型覆盖 view=own 合并生效
 	if entries["view"] != ValueAll {
-		t.Errorf("缺省设置下 view 作用域 = %s, want all", entries["view"])
+		t.Errorf("种子 view 作用域 = %s, want all", entries["view"])
 	}
-	// own 设置下：模块级 view 作用域回落为 own
-	if err := settings.Set(handle, settings.KeyEntriesVisibility, settings.VisibilityOwn); err != nil {
-		t.Fatalf("Set: %v", err)
+	if got := s.Types["1"]["view"]; got != ValueOwn {
+		t.Errorf("t1 view = %s, want own（类型覆盖优先）", got)
 	}
-	s2, err := pm.Snapshot(handle, RoleNormal)
-	if err != nil {
-		t.Fatalf("Snapshot(own): %v", err)
-	}
-	entries2 := s2.Modules[ModuleEntries].(map[string]string)
-	if entries2["view"] != ValueOwn {
-		t.Errorf("own 设置下 view 作用域 = %s, want own", entries2["view"])
-	}
-	// admin 不受设置影响
-	s3, err := pm.Snapshot(handle, RoleAdmin)
-	if err != nil {
-		t.Fatalf("Snapshot(admin): %v", err)
-	}
-	if got := s3.Modules[ModuleEntries].(map[string]string)["view"]; got != ValueAll {
-		t.Errorf("admin view 作用域 = %s, want all（设置不影响管理员）", got)
-	} // t1 的类型覆盖已合并（view own 覆盖模块 allow），t2 无覆盖不出现
 	if got := s.Types["1"]["export"]; got != ValueDeny {
 		t.Errorf("t1 export = %s, want deny", got)
 	}
-	if got := s.Types["1"]["view"]; got != ValueOwn {
-		t.Errorf("t1 view = %s, want own", got)
-	}
 	if _, ok := s.Types["2"]; ok {
 		t.Error("无覆盖的类型不应出现在快照中")
+	}
+}
+
+// TestSnapshotMatrixViewScope 模块矩阵 view=own 时快照作用域随之变化
+// （0019：view 与 update/delete 同域，无独立可见性设置）。
+func TestSnapshotMatrixViewScope(t *testing.T) {
+	handle := newTestDB(t)
+	if _, err := handle.Exec(
+		`INSERT INTO role_module_permissions (role, module, action, value)
+		 VALUES ('normal', 'entries', 'view', 'own')`); err != nil {
+		t.Fatalf("写入矩阵: %v", err)
+	}
+	pm, err := NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载: %v", err)
+	}
+	s, err := pm.Snapshot(handle, RoleNormal)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	entries := s.Modules[ModuleEntries].(map[string]string)
+	if entries["view"] != ValueOwn {
+		t.Errorf("矩阵 view=own 时快照 = %s, want own", entries["view"])
 	}
 }

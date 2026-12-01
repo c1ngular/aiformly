@@ -304,7 +304,7 @@ async function load() {
     entry.value = detail
     await loadUploadNames([detail])
   } catch (err) {
-    // 404（记录不存在）/ 403（entries_visibility=own 非本人记录）→ 提示后回列表
+    // 404（记录不存在）/ 403（view 作用域 own 且非本人记录）→ 提示后回列表
     MessagePlugin.error(err.message)
     router.replace(`/registry/${typeId}`)
   } finally {

@@ -97,14 +97,11 @@ func MergeTypeConfig(existingConfig string, perms map[string]map[string]string) 
 }
 
 // EntryScope 信息记录动作的生效作用域：类型覆盖 > 模块矩阵 > 缺省。
-//   - update/delete：模块层取值即作用域（deny/own/all）；
-//   - view：模块层为开关（allow/deny），allow 时作用域回落——admin 全量，
-//     普通用户由运行时设置 entries_visibility 决定（own/all）；
-//   - create/export：开关语义，返回 allow/deny。
-//
-// settingVisibility 为普通用户 view 的回落作用域（"all"|"own"，来自
-// settings 表）。systemadmin 地板全量。
-func (m *Manager) EntryScope(role string, tp TypePerms, action, settingVisibility string) string {
+// view/update/delete 矩阵取值即作用域（deny/own/all；0019 起 view 与
+// update/delete 同域，entries_visibility 设置已废弃折叠进矩阵）；
+// create/export 为开关语义，返回 allow/deny。
+// systemadmin 地板全量。
+func (m *Manager) EntryScope(role string, tp TypePerms, action string) string {
 	if role == RoleSystemAdmin {
 		return ValueAll
 	}
@@ -112,18 +109,5 @@ func (m *Manager) EntryScope(role string, tp TypePerms, action, settingVisibilit
 	if tv, ok := tp[role][action]; ok {
 		return tv
 	}
-	mv := m.Access(role, ModuleEntries, action)
-	if action == "view" {
-		if mv == ValueDeny {
-			return ValueDeny
-		}
-		if role == RoleAdmin {
-			return ValueAll // 管理员始终可见全部（历史行为）
-		}
-		if settingVisibility == ValueOwn {
-			return ValueOwn
-		}
-		return ValueAll
-	}
-	return mv
+	return m.Access(role, ModuleEntries, action)
 }
