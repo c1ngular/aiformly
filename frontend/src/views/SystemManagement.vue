@@ -8,6 +8,7 @@ import AuditLogsTab from './system/AuditLogsTab.vue'
 import SessionsTab from './system/SessionsTab.vue'
 import BackupsTab from './system/BackupsTab.vue'
 import ConfigTab from './system/ConfigTab.vue'
+import RuntimeConfigTab from './system/RuntimeConfigTab.vue'
 
 const activeTab = ref('audit')
 </script>
@@ -34,9 +35,8 @@ const activeTab = ref('audit')
       </t-tab-panel>
       <t-tab-panel value="config" label="运行配置">
         <!-- 运行时设置（在线可调、即时生效）。信息数据可见性已于 0019
-             折叠进权限矩阵（权限管理页 entries.view 格子）；本页签预留
-             扩展位，暂无在线可调项 -->
-        <t-empty title="暂无可在线调整的运行配置项" description="如需调整请编辑 config/app.yaml 后重启服务" />
+             折叠进权限矩阵（权限管理页 entries.view 格子） -->
+        <RuntimeConfigTab />
       </t-tab-panel>
       <t-tab-panel value="maintenance" label="系统维护">
         <MaintenanceTab />

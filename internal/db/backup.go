@@ -25,6 +25,10 @@ import (
 // backupPrefix 备份文件名前缀，保留期清理只处理该前缀的产物。
 const backupPrefix = "backup-"
 
+// BackupDefaultRetentionDays 保留天数未配置时的内置默认（app.yaml 与
+// 运行设置均未覆盖时生效）。
+const BackupDefaultRetentionDays = 30
+
 // ErrBackupInProgress 已有一个备份正在执行（防并发）。
 var ErrBackupInProgress = errors.New("已有备份正在执行，请稍后再试")
 
@@ -213,7 +217,7 @@ func RunBackup(handle *sql.DB, cfg config.BackupConfig) error {
 func cleanExpired(cfg config.BackupConfig) {
 	retention := cfg.RetentionDays
 	if retention <= 0 {
-		retention = 30
+		retention = BackupDefaultRetentionDays
 	}
 	cutoff := time.Now().AddDate(0, 0, -retention)
 

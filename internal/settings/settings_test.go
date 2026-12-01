@@ -3,6 +3,7 @@ package settings
 import (
 	"database/sql"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -75,5 +76,50 @@ func TestFirstDayOfWeekDefault(t *testing.T) {
 	defer handle.Close()
 	if v := FirstDayOfWeek(handle); v != 1 {
 		t.Errorf("无表回退 = %d, want 1", v)
+	}
+}
+
+// TestBackupGetters 备份保留天数/间隔：未设置回落 base，合法值覆盖，
+// 非法值（非数字/≤0）与读取失败均回落 base；Delete 后恢复回落。
+func TestBackupGetters(t *testing.T) {
+	handle := newTestDB(t)
+	if got := BackupRetentionDays(handle, 30); got != 30 {
+		t.Errorf("未设置保留天数 = %d, want 30", got)
+	}
+	if got := BackupInterval(handle, 24*time.Hour); got != 24*time.Hour {
+		t.Errorf("未设置间隔 = %v, want 24h", got)
+	}
+
+	if err := Set(handle, KeyBackupRetentionDays, "7"); err != nil {
+		t.Fatalf("Set retention: %v", err)
+	}
+	if err := Set(handle, KeyBackupIntervalHours, "6"); err != nil {
+		t.Fatalf("Set interval: %v", err)
+	}
+	if got := BackupRetentionDays(handle, 30); got != 7 {
+		t.Errorf("覆盖后保留天数 = %d, want 7", got)
+	}
+	if got := BackupInterval(handle, 24*time.Hour); got != 6*time.Hour {
+		t.Errorf("覆盖后间隔 = %v, want 6h", got)
+	}
+
+	for _, bad := range []string{"bogus", "0", "-3"} {
+		if err := Set(handle, KeyBackupRetentionDays, bad); err != nil {
+			t.Fatalf("Set bad %q: %v", bad, err)
+		}
+		if got := BackupRetentionDays(handle, 30); got != 30 {
+			t.Errorf("非法值 %q 回落 = %d, want 30", bad, got)
+		}
+	}
+
+	if err := Delete(handle, KeyBackupRetentionDays); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if got := BackupRetentionDays(handle, 30); got != 30 {
+		t.Errorf("删除后保留天数 = %d, want 30", got)
+	}
+	// 删除不存在的键不报错
+	if err := Delete(handle, KeyBackupRetentionDays); err != nil {
+		t.Errorf("重复 Delete: %v", err)
 	}
 }

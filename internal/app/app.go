@@ -22,6 +22,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/license"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/settings"
 	"github.com/c1ngular/aiformly/internal/version"
 	"github.com/c1ngular/aiformly/migrations"
 )
@@ -205,12 +206,15 @@ func cleanupLoop(ctx context.Context, handle *sql.DB) {
 const backupInterval = 24 * time.Hour
 
 // backupLoop 启动时立即备份一次，之后按间隔周期备份。
+// 间隔与保留天数每次触发时从运行设置在线读取（改动无需重启，
+// 间隔变化即刻重置计时器），未设置时回落 yaml 配置。
 func backupLoop(ctx context.Context, handle *sql.DB, cfg config.BackupConfig) {
-	interval := cfg.Interval
-	if interval <= 0 {
-		interval = backupInterval
+	base := cfg.Interval
+	if base <= 0 {
+		base = backupInterval
 	}
-	if err := db.TryRunBackup(handle, cfg); err != nil && !errors.Is(err, db.ErrBackupInProgress) {
+	interval := settings.BackupInterval(handle, base)
+	if err := db.TryRunBackup(handle, effectiveBackupCfg(handle, cfg)); err != nil && !errors.Is(err, db.ErrBackupInProgress) {
 		log.Printf("数据库备份失败: %v", err)
 	}
 	ticker := time.NewTicker(interval)
@@ -220,11 +224,21 @@ func backupLoop(ctx context.Context, handle *sql.DB, cfg config.BackupConfig) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := db.TryRunBackup(handle, cfg); err != nil && !errors.Is(err, db.ErrBackupInProgress) {
+			if next := settings.BackupInterval(handle, base); next != interval {
+				interval = next
+				ticker.Reset(interval)
+			}
+			if err := db.TryRunBackup(handle, effectiveBackupCfg(handle, cfg)); err != nil && !errors.Is(err, db.ErrBackupInProgress) {
 				log.Printf("数据库备份失败: %v", err)
 			}
 		}
 	}
+}
+
+// effectiveBackupCfg 返回叠加运行设置后的备份配置（当前仅保留天数）。
+func effectiveBackupCfg(handle *sql.DB, cfg config.BackupConfig) config.BackupConfig {
+	cfg.RetentionDays = settings.BackupRetentionDays(handle, cfg.RetentionDays)
+	return cfg
 }
 
 // runRedirectServer 把 HTTP 请求 308 重定向到 HTTPS。

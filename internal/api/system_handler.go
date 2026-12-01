@@ -129,7 +129,10 @@ func (h *System) CreateBackup(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "备份功能未启用（app.yaml backup.enabled）")
 		return
 	}
-	if err := db.TryRunBackup(h.handle, h.cfg.Backup); err != nil {
+	// 保留天数在线生效：运行设置优先，未设置回落 yaml
+	bcfg := h.cfg.Backup
+	bcfg.RetentionDays = settings.BackupRetentionDays(h.handle, bcfg.RetentionDays)
+	if err := db.TryRunBackup(h.handle, bcfg); err != nil {
 		if errors.Is(err, db.ErrBackupInProgress) {
 			Error(w, http.StatusConflict, err.Error())
 			return

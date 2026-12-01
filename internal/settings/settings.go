@@ -7,12 +7,18 @@ package settings
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
+	"time"
 )
 
 // 已知设置键与取值。
 const (
 	// KeyFirstDayOfWeek 日期选择器周起始日：0=周日，1=周一（缺省 1）。
 	KeyFirstDayOfWeek = "first_day_of_week"
+	// KeyBackupRetentionDays 数据库备份保留天数（正整数；未设置回落 yaml/内置默认）。
+	KeyBackupRetentionDays = "backup_retention_days"
+	// KeyBackupIntervalHours 自动备份间隔小时数（正整数；未设置回落 yaml/内置默认）。
+	KeyBackupIntervalHours = "backup_interval_hours"
 )
 
 // Get 读取设置值；键不存在时返回 def。
@@ -41,6 +47,15 @@ func Set(handle *sql.DB, key, value string) error {
 	return nil
 }
 
+// Delete 删除设置（恢复回落默认值）；键不存在时不报错。
+func Delete(handle *sql.DB, key string) error {
+	_, err := handle.Exec(`DELETE FROM settings WHERE key = ?`, key)
+	if err != nil {
+		return fmt.Errorf("删除设置 %s: %w", key, err)
+	}
+	return nil
+}
+
 // FirstDayOfWeek 返回日期选择器周起始日（0=周日，1=周一，缺省 1；
 // 值非法或读取失败时回退 1，保证行为可预期）。
 func FirstDayOfWeek(handle *sql.DB) int {
@@ -52,4 +67,30 @@ func FirstDayOfWeek(handle *sql.DB) int {
 		return 0
 	}
 	return 1
+}
+
+// BackupRetentionDays 返回备份保留天数：settings 值（正整数）优先，
+// 未设置/非法/读取失败回落 base（yaml 值，≤0 时由调用方再兜内置默认）。
+func BackupRetentionDays(handle *sql.DB, base int) int {
+	v, err := Get(handle, KeyBackupRetentionDays, "")
+	if err != nil {
+		return base
+	}
+	if n, perr := strconv.Atoi(v); perr == nil && n > 0 {
+		return n
+	}
+	return base
+}
+
+// BackupInterval 返回自动备份间隔：settings 值（正整数小时）优先，
+// 未设置/非法/读取失败回落 base（yaml 值，≤0 时由调用方再兜内置默认）。
+func BackupInterval(handle *sql.DB, base time.Duration) time.Duration {
+	v, err := Get(handle, KeyBackupIntervalHours, "")
+	if err != nil {
+		return base
+	}
+	if n, perr := strconv.Atoi(v); perr == nil && n > 0 {
+		return time.Duration(n) * time.Hour
+	}
+	return base
 }
