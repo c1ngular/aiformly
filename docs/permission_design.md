@@ -112,11 +112,12 @@ view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
 
 1. **systemadmin 地板**：`Access()` 对 systemadmin 直接返回全量（作用域型动作=all，开关型=allow）；`RequireModule` 永远放行。
 2. **矩阵编辑行级层级**：`PUT /api/permissions` 运营管理员仅可提交 `role=normal`（提交 admin 行 → 403）；systemadmin 可写 admin/user 两行；systemadmin 行永远不在矩阵内。被显式授予 `perm_admin` 的用户同样只能写 user 行——地板规则不依赖操作者角色。
-3. **用户管理身份规则不变**：受限视角（admin 仅见 normal）、`validRole` 角色分配限制、最后系统管理员保护、内置账号保护——这些是**身份规则**，不在矩阵里。
-4. **数据属主**：entries update/delete 按 own 作用域逐条/整批校验 `created_by`；export 与查看同口径（「能看多少就能导多少」）。
-5. **授权降级优先级高于矩阵**：license 只读模式下写操作灰化/403，即使矩阵允许。
-6. **Authorization.Enabled=false（关闭鉴权）**：中间件层放行（历史语义）；entries handler 内的属主校验仍按登录用户角色生效（该行为与旧版一致）。
-7. 角色变更/用户增删/密码重置/矩阵保存/类型权限保存全部写审计日志。
+3. **管辖范围（不能授权自己没有的权限）**：运营管理员在矩阵页只能看到/配置**自身非 deny 的模块**（`ControlledModules`：该模块全部动作上 admin 自身均非 deny）；保存越界格子 → 403。systemadmin 全量管辖。例：admin 自身 `system=deny`，看不到也无法给普通用户开系统管理权限。
+4. **用户管理身份规则不变**：受限视角（admin 仅见 normal）、`validRole` 角色分配限制、最后系统管理员保护、内置账号保护——这些是**身份规则**，不在矩阵里。
+5. **数据属主**：entries update/delete 按 own 作用域逐条/整批校验 `created_by`；export 与查看同口径（「能看多少就能导多少」）。
+6. **授权降级优先级高于矩阵**：license 只读模式下写操作灰化/403，即使矩阵允许。
+7. **Authorization.Enabled=false（关闭鉴权）**：中间件层放行（历史语义）；entries handler 内的属主校验仍按登录用户角色生效（该行为与旧版一致）。
+8. 角色变更/用户增删/密码重置/矩阵保存/类型权限保存全部写审计日志。
 
 ## 5. API 与快照
 

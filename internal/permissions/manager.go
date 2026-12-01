@@ -79,6 +79,30 @@ func (m *Manager) Access(role, module, action string) string {
 	return DefaultValue(role, module, action)
 }
 
+// ControlledModules 当前角色可管辖的模块（矩阵页可见/可配置下级角色行的模块）：
+// systemadmin 全量；其余角色 = 自身在该模块全部动作上均非 deny 的模块——
+// 不能授权自己没有的权限（矩阵页仅显示管辖范围内的模块，保存越界 403）。
+func (m *Manager) ControlledModules(role string) []string {
+	out := make([]string, 0, len(Catalog))
+	for _, mod := range Catalog {
+		if role == RoleSystemAdmin {
+			out = append(out, mod.Name)
+			continue
+		}
+		controlled := true
+		for _, a := range mod.Actions {
+			if m.Access(role, mod.Name, a.Name) == ValueDeny {
+				controlled = false
+				break
+			}
+		}
+		if controlled {
+			out = append(out, mod.Name)
+		}
+	}
+	return out
+}
+
 // Matrix 返回矩阵快照的深拷贝（含种子缺省补全，供矩阵编辑页整页渲染）。
 func (m *Manager) Matrix() Matrix {
 	m.mu.RLock()

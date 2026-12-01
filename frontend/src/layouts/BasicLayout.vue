@@ -128,12 +128,14 @@ onMounted(async () => {
 
 // 菜单按权限快照分段（每个菜单项声明所需权限格子）：
 //   数据类（全员）：数据概览 + 每个启用中的信息类型一个独立菜单项
-//   运营管理员（种子）：字段管理 / 选项管理 / 用户管理（受限视角）/ 授权管理
-//     （授权管理仅当授权校验启用时进入菜单——disabled 隐藏，授权启停由
-//     app.yaml license.file 配置 + 重启控制，docs/license_design.md §5）
-//   系统管理员（地板）：类型管理 / 系统管理 / 权限管理
+//   运营管理员（种子）：用户管理（受限视角）/ 权限管理 / 字段管理 /
+//     选项管理 / 授权管理（授权管理仅当授权校验启用时进入菜单——disabled
+//     隐藏，授权启停由 app.yaml license.file 配置 + 重启控制，
+//     docs/license_design.md §5）
+//   系统管理员（地板）：类型管理 / 系统管理
 const adminMenus = computed(() => [
   can('users', 'view') && { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
+  can('perm_admin') && { path: '/permissions', title: '权限管理', icon: () => LockOnIcon },
   can('field_admin') && { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
   can('option_admin') && { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
 ].filter(Boolean))
@@ -145,7 +147,6 @@ const licenseMenus = computed(() =>
 const superMenus = computed(() => [
   can('type_admin') && { path: '/types', title: '类型管理', icon: () => RootListIcon },
   can('system') && { path: '/system', title: '系统管理', icon: () => SettingIcon },
-  can('perm_admin') && { path: '/permissions', title: '权限管理', icon: () => LockOnIcon },
 ].filter(Boolean))
 const menus = computed(() => {
   const common = [{ path: '/dashboard', title: '数据概览', icon: () => DashboardIcon }]

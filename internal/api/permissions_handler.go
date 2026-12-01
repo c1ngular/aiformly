@@ -36,6 +36,8 @@ type permAction struct {
 }
 
 // Get GET /api/permissions —— 全量矩阵（含种子缺省补全）+ 目录。
+// controlled = 当前调用者可管辖的模块（矩阵页据此过滤行；admin 只能看到
+// 自身非 deny 的模块——不能授权自己没有的权限）。
 func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 	catalog := []permCatalogItem{}
 	for _, m := range permissions.Catalog {
@@ -47,9 +49,11 @@ func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 		}
 		catalog = append(catalog, item)
 	}
+	u := currentUser(r)
 	JSON(w, http.StatusOK, map[string]any{
-		"catalog": catalog,
-		"matrix":  h.pm.Matrix(),
+		"catalog":    catalog,
+		"matrix":     h.pm.Matrix(),
+		"controlled": h.pm.ControlledModules(u.Role),
 	})
 }
 
@@ -77,6 +81,20 @@ func (h *Permissions) Update(w http.ResponseWriter, r *http.Request) {
 	if body.Cells == nil {
 		Error(w, http.StatusBadRequest, "cells 不能为空")
 		return
+	}
+	// 管辖范围保护：运营管理员只能配置自己非 deny 的模块（不能授权自己没有的权限）
+	if !u.IsSystemAdmin() {
+		controlled := map[string]bool{}
+		for _, mod := range h.pm.ControlledModules(u.Role) {
+			controlled[mod] = true
+		}
+		for key := range body.Cells {
+			mod, _, ok := permissions.ModuleAction(key)
+			if ok && !controlled[mod] {
+				Error(w, http.StatusForbidden, "无权配置模块 "+mod+"：不能授权自身没有的权限")
+				return
+			}
+		}
 	}
 
 	reload, err := h.pm.SaveRole(body.Role, body.Cells)

@@ -72,6 +72,35 @@ func TestSeedDefaultsMatchLegacy(t *testing.T) {
 	}
 }
 
+// TestControlledModules 管辖范围：admin 只能看到自身非 deny 的模块
+// （不能授权自己没有的权限）；systemadmin 全量。
+func TestControlledModules(t *testing.T) {
+	handle := newTestDB(t)
+	pm, err := NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载: %v", err)
+	}
+	got := map[string]bool{}
+	for _, mod := range pm.ControlledModules(RoleAdmin) {
+		got[mod] = true
+	}
+	for _, want := range []string{ModuleEntries, ModuleFields, ModuleOptions, ModuleUsers, "license", "perm_admin"} {
+		if !got[want] {
+			t.Errorf("admin 应管辖 %s（自身 allow/all），未包含", want)
+		}
+	}
+	for _, denied := range []string{ModuleTypeAdmin, ModuleSystem, "backups"} {
+		if got[denied] {
+			t.Errorf("admin 不应管辖 %s（自身 deny）", denied)
+		}
+	}
+	// systemadmin 地板全量
+	all := pm.ControlledModules(RoleSystemAdmin)
+	if len(all) != len(Catalog) {
+		t.Errorf("systemadmin 管辖 %d 个模块, want %d", len(all), len(Catalog))
+	}
+}
+
 // TestManagerRoundTrip 保存→重载→查表闭环，以及非法输入拒绝。
 func TestManagerRoundTrip(t *testing.T) {
 	handle := newTestDB(t)
