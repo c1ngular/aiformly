@@ -193,11 +193,16 @@ func (h *Export) optionPathMaps(briefs []fieldBrief) (map[int64]map[string]strin
 		for _, o := range opts {
 			parts := []string{o.label}
 			cur := o
+			visited := map[int64]bool{o.id: true} // 已访问集合：parent_id 成环时停止上溯
 			for cur.parentID.Valid {
 				parent, ok := byID[cur.parentID.Int64]
 				if !ok {
 					break // 引用异常兜底：已有部分路径仍可展示
 				}
+				if visited[parent.id] {
+					break // 环路兜底：A↔B 互指等脏数据停已知路径，不挂死导出
+				}
+				visited[parent.id] = true
 				parts = append([]string{parent.label}, parts...)
 				cur = parent
 			}

@@ -278,17 +278,18 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusForbidden, "内置管理员不可停用或降级")
 		return
 	}
-	// 最后一个系统管理员不可降级/停用
+	// 最后一个系统管理员不可降级/停用（统计排除目标本人：目标已停用时不再
+	// 计入，降级/停用已停用超管不会被误拦；活跃超管仅剩目标本人时仍拒绝）
 	if oldRole == middleware.RoleSystemAdmin &&
 		(body.Role != middleware.RoleSystemAdmin || body.Status != "active") {
 		var n int
 		if err := h.handle.QueryRow(
-			`SELECT COUNT(*) FROM users WHERE role = ? AND status = 'active'`,
-			middleware.RoleSystemAdmin).Scan(&n); err != nil {
+			`SELECT COUNT(*) FROM users WHERE role = ? AND status = 'active' AND id <> ?`,
+			middleware.RoleSystemAdmin, id).Scan(&n); err != nil {
 			Error(w, http.StatusInternalServerError, "统计系统管理员失败")
 			return
 		}
-		if n <= 1 {
+		if n == 0 {
 			Error(w, http.StatusConflict, "至少需要保留一个系统管理员")
 			return
 		}
@@ -409,16 +410,17 @@ func (h *Users) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusForbidden, "内置管理员不可删除")
 		return
 	}
-	// 最后一个系统管理员不可删除
+	// 最后一个系统管理员不可删除（统计排除目标本人：已停用超管删除不误拦，
+	// 活跃超管仅剩目标本人时仍拒绝）
 	if role == middleware.RoleSystemAdmin {
 		var n int
 		if err := h.handle.QueryRow(
-			`SELECT COUNT(*) FROM users WHERE role = ? AND status = 'active'`,
-			middleware.RoleSystemAdmin).Scan(&n); err != nil {
+			`SELECT COUNT(*) FROM users WHERE role = ? AND status = 'active' AND id <> ?`,
+			middleware.RoleSystemAdmin, id).Scan(&n); err != nil {
 			Error(w, http.StatusInternalServerError, "统计系统管理员失败")
 			return
 		}
-		if n <= 1 {
+		if n == 0 {
 			Error(w, http.StatusConflict, "至少需要保留一个系统管理员")
 			return
 		}

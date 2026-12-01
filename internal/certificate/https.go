@@ -116,11 +116,17 @@ func SignServerCert(cfg *Config, loc Locations) error {
 		return err
 	}
 	now := time.Now()
+	// 服务端有效期取请求有效期与 CA 有效期的较小值：临近 CA 过期签发的证书
+	// 不得比 CA 更长寿，否则 CA 过期后链式验证会失败。
+	notAfter := now.AddDate(c.HTTPS.ValidityYears, 0, 0)
+	if notAfter.After(caCert.NotAfter) {
+		notAfter = caCert.NotAfter
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               csr.Subject,
 		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.AddDate(c.HTTPS.ValidityYears, 0, 0),
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,

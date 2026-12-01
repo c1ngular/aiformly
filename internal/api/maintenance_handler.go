@@ -119,11 +119,19 @@ func (h *Maintenance) PurgeOrphanUploads(w http.ResponseWriter, r *http.Request)
 	}
 	candidates := map[int64]bool{}
 	for rows.Next() {
+		// SELECT 了三列（id/stored_name/size），Scan 必须逐列传指针一一
+		// 对应。此前只传两个参数且 name 漏取址，Scan 恒失败被静默忽略，
+		// 候选集恒空、清理从未生效。stored_name 列为 NOT NULL，直接扫
+		// string 安全（size 另有 COALESCE 兜底）。
 		var id int64
 		var name string
-		if rows.Scan(&id, &name) == nil {
-			candidates[id] = true
+		var size int64
+		if err := rows.Scan(&id, &name, &size); err != nil {
+			// Scan 失败（列数/类型不符或 NULL 落入非空目标）：跳过该行，
+			// 避免半读数据进入候选集。
+			continue
 		}
+		candidates[id] = true
 	}
 	rows.Close()
 

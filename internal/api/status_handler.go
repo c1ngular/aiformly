@@ -39,9 +39,16 @@ func (h *Status) Stats(w http.ResponseWriter, r *http.Request) {
 	failedLogins24h := h.count(`
 		SELECT COUNT(*) FROM audit_logs
 		WHERE action = 'login_failed' AND created_at >= datetime('now', '-1 day')`)
+	// 会话过期时间由 auth 包统一以 UTC RFC3339 字符串写入（形如
+	// 2026-01-02T15:04:05Z），不能用 SQLite 的 datetime('now')（格式为
+	// "YYYY-MM-DD HH:MM:SS"）直接比较：同日内 'T' > ' ' 会让当天早些
+	// 时候已过期的会话仍被误判为活跃。strftime 产出与写入完全一致的
+	// 格式，同格式字符串可安全做字典序比较（同 system_handler.Sessions
+	// 的取参比较方式）。
 	sessionsActive := h.count(`
 		SELECT COUNT(*) FROM sessions
-		WHERE expires_at > datetime('now') AND absolute_expires_at > datetime('now')`)
+		WHERE expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		  AND absolute_expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`)
 
 	// ---- 应用：备份新鲜度（备份目录最新文件 mtime） ----
 	var lastBackupAgeSec any

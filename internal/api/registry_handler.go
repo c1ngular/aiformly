@@ -176,7 +176,7 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		Name        string                        `json:"name"`
 		Description string                        `json:"description"`
 		SortOrder   int                           `json:"sort_order"`
-		Enabled     bool                          `json:"enabled"`
+		Enabled     *bool                         `json:"enabled"`
 		Permissions *map[string]map[string]string `json:"permissions"`
 	}
 	if err := Decode(r, &body); err != nil {
@@ -188,8 +188,18 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// permissions 未提供（nil）= 保持存量；提供（含空对象）= 整体替换
-	config := h.typeConfigOrDefault(id)
+	// 先读存量：不存在即 404；permissions/enabled 未提供（nil）= 保持存量
+	var oldEnabled int
+	var config string
+	if err := h.handle.QueryRow(
+		`SELECT enabled, COALESCE(NULLIF(config, ''), '{}') FROM registry_types WHERE id = ?`, id).
+		Scan(&oldEnabled, &config); err == sql.ErrNoRows {
+		Error(w, http.StatusNotFound, "信息类型不存在")
+		return
+	} else if err != nil {
+		Error(w, http.StatusInternalServerError, "查询信息类型失败")
+		return
+	}
 	if body.Permissions != nil {
 		if err := permissions.ValidateTypePerms(*body.Permissions); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
@@ -203,11 +213,17 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		config = merged
 	}
 
+	// enabled 未提供（nil）= 保持存量值（部分更新语义；前端始终显式携带，行为兼容）
+	enabled := oldEnabled == 1
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+
 	res, err := h.handle.Exec(`
 		UPDATE registry_types SET name = ?, description = ?, sort_order = ?, enabled = ?,
 		                          config = ?, updated_at = datetime('now')
 		WHERE id = ?`,
-		strings.TrimSpace(body.Name), body.Description, body.SortOrder, boolToInt(body.Enabled), config, id)
+		strings.TrimSpace(body.Name), body.Description, body.SortOrder, boolToInt(enabled), config, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "更新信息类型失败")
 		return

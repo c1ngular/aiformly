@@ -90,8 +90,9 @@ func ListBackups(cfg config.BackupConfig) ([]BackupInfo, error) {
 }
 
 // RestoreBackup 用指定备份文件恢复主库：
-//  1. 先对当前库做一次安全备份（backup-<ts>-pre-restore.db）；
-//  2. 加密备份先解密校验（密钥不匹配即失败，不会动主库）；
+//  1. 加密备份先解密校验（密钥不匹配/文件损坏即失败，此时主库与备份
+//     目录均未改动，不产生任何残留）；
+//  2. 再对当前库做一次安全备份（backup-<ts>-pre-restore.db）；
 //  3. 以"临时文件 + rename"原子替换主库文件，并清除 WAL/SHM 残留。
 //
 // 注意：恢复只替换磁盘文件，运行中的服务仍持有旧文件句柄，
@@ -108,17 +109,9 @@ func RestoreBackup(handle *sql.DB, cfg config.BackupConfig, dbPath, name string)
 		return "", errors.New("未配置主库路径（database.path）")
 	}
 
-	// 1. 当前库安全备份（VACUUM INTO，要求目标不存在）
-	safetyBackup = backupPrefix + time.Now().Format("20060102T150405") + "-pre-restore.db"
-	safetyPath := filepath.Join(cfg.Directory, safetyBackup)
-	if err := os.Remove(safetyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("清理安全备份目标: %w", err)
-	}
-	if _, err := handle.Exec("VACUUM INTO ?", safetyPath); err != nil {
-		return "", fmt.Errorf("恢复前安全备份失败: %w", err)
-	}
-
-	// 2. 准备明文库文件（.enc 先解密到临时文件，密钥不匹配在此失败）
+	// 1. 先校验备份可用（.enc 解密到临时文件，密钥不匹配在此失败）：
+	//    必须先于安全备份执行，否则密钥错误的恢复尝试每次都会留下
+	//    一个无用的 *-pre-restore.db 残留。
 	plainPath := src
 	if strings.HasSuffix(name, ".enc") {
 		plain, err := decryptFile(src, cfg.EncryptionKeyFile)
@@ -141,6 +134,17 @@ func RestoreBackup(handle *sql.DB, cfg config.BackupConfig, dbPath, name string)
 		}
 		plainPath = tmp.Name()
 		defer os.Remove(plainPath)
+	}
+
+	// 2. 备份校验通过后，再对当前库做安全备份（VACUUM INTO 要求目标
+	//    不存在；同秒撞名时生成唯一名而非删除旧安全备份）。
+	safetyPath := uniqueBackupTarget(cfg.Directory,
+		backupPrefix+time.Now().Format("20060102T150405")+"-pre-restore")
+	safetyBackup = filepath.Base(safetyPath)
+	if _, err := handle.Exec("VACUUM INTO ?", safetyPath); err != nil {
+		// 清理可能残留的半成品，失败路径不留残留
+		_ = os.Remove(safetyPath)
+		return "", fmt.Errorf("恢复前安全备份失败: %w", err)
 	}
 
 	// 3. 原子替换主库：复制到同目录临时文件后 rename（避免跨设备 rename 失败）
@@ -179,6 +183,24 @@ func copyFile(src, dst string) error {
 	return out.Sync()
 }
 
+// uniqueBackupTarget 生成备份目标路径（stem 形如 backup-<时间戳>[标识]）。
+// VACUUM INTO 要求目标不存在，而时间戳只精确到秒——同秒内再次备份会撞名，
+// 此前直接 os.Remove 先删旧产物会导致快照被静默覆盖。改为目标已存在时
+// 附加短随机 hex 后缀生成唯一名（仍满足 backupNameRE），绝不删除旧产物；
+// 随机源异常时退回原名，由 VACUUM INTO 的"目标已存在"报错兜底（宁可
+// 失败也不覆盖）。
+func uniqueBackupTarget(dir, stem string) string {
+	target := filepath.Join(dir, stem+".db")
+	if _, err := os.Stat(target); err != nil {
+		return target
+	}
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return target
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s-%s.db", stem, hex.EncodeToString(buf)))
+}
+
 // RunBackup 执行一次数据库备份；cfg.Enabled 为 false 时直接返回。
 // 产物为 directory/backup-<时间戳>.db，启用加密时为 .db.enc（nonce||密文）。
 // 完成后按 retention_days（缺省 30 天）清理过期备份。
@@ -190,11 +212,8 @@ func RunBackup(handle *sql.DB, cfg config.BackupConfig) error {
 		return fmt.Errorf("创建备份目录: %w", err)
 	}
 
-	target := filepath.Join(cfg.Directory, backupPrefix+time.Now().Format("20060102T150405")+".db")
-	// VACUUM INTO 要求目标文件不存在
-	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("清理旧备份目标: %w", err)
-	}
+	// 同秒撞名时生成唯一名，不删除旧快照（防静默覆盖）
+	target := uniqueBackupTarget(cfg.Directory, backupPrefix+time.Now().Format("20060102T150405"))
 	if _, err := handle.Exec("VACUUM INTO ?", target); err != nil {
 		return fmt.Errorf("在线备份(VACUUM INTO): %w", err)
 	}

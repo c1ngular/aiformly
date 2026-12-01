@@ -246,7 +246,7 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		OptionSetID  *int64          `json:"option_set_id"`
 		Config       json.RawMessage `json:"config"`
 		SortOrder    int             `json:"sort_order"`
-		Enabled      bool            `json:"enabled"`
+		Enabled      *bool           `json:"enabled"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -288,9 +288,10 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 	var oldType string
 	var oldOptionSetID sql.NullInt64
 	var oldUniqueFlag int
+	var oldEnabled int
 	if err := h.handle.QueryRow(
-		`SELECT field_type, option_set_id, unique_flag FROM fields WHERE id = ?`, id).
-		Scan(&oldType, &oldOptionSetID, &oldUniqueFlag); err == sql.ErrNoRows {
+		`SELECT field_type, option_set_id, unique_flag, enabled FROM fields WHERE id = ?`, id).
+		Scan(&oldType, &oldOptionSetID, &oldUniqueFlag, &oldEnabled); err == sql.ErrNoRows {
 		Error(w, http.StatusNotFound, "字段不存在")
 		return
 	} else if err != nil {
@@ -368,6 +369,12 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// enabled 未提供（nil）= 保持存量值（部分更新语义；前端始终显式携带，行为兼容）
+	enabled := oldEnabled == 1
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+
 	// UPDATE 与唯一索引建/删同事务（SQLite DDL 事务性），保证开关与索引一致；
 	// 类型变更时索引 collation 可能变化（如 text→email），重建
 	tx, err := h.handle.Begin()
@@ -382,7 +389,7 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		                  updated_at = datetime('now')
 		WHERE id = ?`,
 		body.Key, body.Name, body.Tips, body.DefaultValue, body.FieldType, boolToInt(body.Required), boolToInt(body.Unique),
-		optionSetID, configJSON, body.SortOrder, boolToInt(body.Enabled), id)
+		optionSetID, configJSON, body.SortOrder, boolToInt(enabled), id)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "该信息类型下字段 key 已存在")
 		return

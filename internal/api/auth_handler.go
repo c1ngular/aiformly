@@ -316,6 +316,11 @@ func (a *Auth) ChangeMyPassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "修改密码失败")
 		return
 	}
+	// 自改密成功后踢出本人其他会话：旧凭据即时失效；当前发起请求的会话豁免
+	//（与管理员重置密码踢出目标用户全部会话不同，避免用户改密后自己被登出）
+	if sess := middleware.FromContextSession(r.Context()); sess != nil {
+		_, _ = a.handle.Exec(`DELETE FROM sessions WHERE user_id = ? AND id <> ?`, u.ID, sess.ID)
+	}
 	if a.cfg.Audit.Enabled && a.cfg.Audit.RecordDataChanges {
 		WriteAudit(a.handle, u.ID, u.Username, "me:change_password", "user",
 			strconvFormatInt(u.ID), "", clientIP(r), r.UserAgent())

@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -76,13 +77,21 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 查看作用域与 List/Get/EntryDoc 同口径：deny 直接 403，own 仅导出本人
+	// 创建的记录。只校验导出动作会让「类型级 view=deny + 矩阵 export=allow」
+	// 的类型泄漏不可见类型的全部记录，与「导出与查看同权限」矛盾。
+	viewScope := h.entries.viewScope(r, typeID)
+	if viewScope == permissions.ValueDeny {
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
+		return
+	}
 	// 导出权限：矩阵 entries.export 允许且类型级未覆盖 deny
 	if h.entries.entryScope(r, typeID, "export") == permissions.ValueDeny {
 		Error(w, http.StatusForbidden, "没有导出该类型信息数据的权限")
 		return
 	}
-	// 目标记录 ID 集合（own 查看作用域下仅能导出可见范围内的记录，与查看同口径）
-	scopedOwn := h.entries.viewScope(r, typeID) == permissions.ValueOwn
+	// 目标记录 ID 集合（own 查看作用域下仅能导出本人创建的记录，与查看同口径）
+	scopedOwn := viewScope == permissions.ValueOwn
 	var ids []int64
 	switch body.Mode {
 	case "selected":
@@ -111,7 +120,15 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "filtered":
-		if ids, err = h.idsByFilter(r, typeID, scopedOwn, currentUser(r).ID); err != nil {
+		ids, err = h.idsByFilter(r, typeID, scopedOwn, currentUser(r).ID)
+		if err != nil {
+			// 筛选参数无效（无效 created_by / f_* 字段等）与 List 同口径映射
+			// 400 并透出原因；其余（数据库故障等）仍按 500。
+			var fpe filterParamError
+			if errors.As(err, &fpe) {
+				Error(w, http.StatusBadRequest, fpe.Error())
+				return
+			}
 			Error(w, http.StatusInternalServerError, "查询导出记录失败")
 			return
 		}
@@ -323,6 +340,9 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u := currentUser(r)
+	// 重复 id 保序去重：filterIDsInType 会对入参去重，这里先收敛请求里的
+	// 重复 id，避免误报「存在无效记录」，并保证 deleted 计数等于实际删除数
+	body.IDs = dedupeInt64(body.IDs)
 	// 校验：记录存在、属于该类型
 	valid, err := h.filterIDsInType(r, typeID, body.IDs)
 	if err != nil {
@@ -404,7 +424,8 @@ func (h *Export) idsByFilter(r *http.Request, typeID int64, scopedOwn bool, owne
 	}
 	whereSQL, args, err := h.entries.entryFilterQuery(r, typeID, scope)
 	if err != nil {
-		return nil, err
+		// 筛选参数无效属用户可修正错误，标记后由调用方与 List 同口径映射 400
+		return nil, filterParamError{err}
 	}
 	// 与列表同口径的排序（sort/order 白名单），使导出行序与列表视图一致
 	sortJoin, sortOrder, sortArgs, err := h.entries.entrySortClause(r, typeID)
@@ -443,8 +464,29 @@ func (h *Export) idsByFilter(r *http.Request, typeID int64, scopedOwn bool, owne
 	return ids, nil
 }
 
-// filterIDsInType 过滤出属于指定类型的现存记录 ID（保持入参顺序）。
+// filterParamError 筛选参数无效（用户可修正）错误标记：导出链路据此与
+// List 同口径映射 400，其余错误仍按 500。
+type filterParamError struct{ err error }
+
+func (e filterParamError) Error() string { return e.err.Error() }
+func (e filterParamError) Unwrap() error { return e.err }
+
+// dedupeInt64 保序去重（重复 id 只保留首次出现）。
+func dedupeInt64(ids []int64) []int64 {
+	seen := make(map[int64]bool, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// filterIDsInType 过滤出属于指定类型的现存记录 ID（保持入参顺序，重复 id 去重）。
 func (h *Export) filterIDsInType(r *http.Request, typeID int64, ids []int64) ([]int64, error) {
+	ids = dedupeInt64(ids) // 去重：重复 id 只导出/删除一次，deleted 计数不虚高
 	if len(ids) == 0 {
 		return nil, nil
 	}

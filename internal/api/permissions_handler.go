@@ -58,7 +58,7 @@ func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // Update PUT /api/permissions，body: {"role": "admin"|"user", "cells": {"entries.view": "allow", ...}}
-// 整角色整页替换；调用者为 admin 时仅允许 role=user（不可改自身角色行）。
+// 整角色整页替换；调用者为 admin 时仅允许 role=normal（不可改自身角色行）。
 func (h *Permissions) Update(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Role  string            `json:"role"`
@@ -70,12 +70,12 @@ func (h *Permissions) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	u := currentUser(r)
 	if body.Role != permissions.RoleAdmin && body.Role != permissions.RoleNormal {
-		Error(w, http.StatusBadRequest, "role 只能是 admin 或 user")
+		Error(w, http.StatusBadRequest, "role 只能是 admin 或 normal")
 		return
 	}
 	// 层级保护：运营管理员不可改自身角色行（systemadmin 行不在矩阵内）
 	if !u.IsSystemAdmin() && body.Role != permissions.RoleNormal {
-		Error(w, http.StatusForbidden, "运营管理员只能修改普通用户（user）的权限行")
+		Error(w, http.StatusForbidden, "运营管理员只能修改普通用户（normal）的权限行")
 		return
 	}
 	if body.Cells == nil {

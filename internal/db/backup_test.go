@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/c1ngular/aiformly/internal/config"
 )
@@ -155,5 +156,70 @@ func TestValidBackupName(t *testing.T) {
 		if ValidBackupName(bad) {
 			t.Fatalf("%q 应非法", bad)
 		}
+	}
+}
+
+// TestUniqueBackupTarget 同秒撞名时生成唯一名而非复用已存在路径：
+// 时间戳精确到秒，旧实现直接 os.Remove 先删旧产物会造成静默覆盖。
+func TestUniqueBackupTarget(t *testing.T) {
+	dir := t.TempDir()
+	stem := backupPrefix + "20260101T000000"
+
+	// 目标不存在：直接返回原名
+	first := uniqueBackupTarget(dir, stem)
+	if first != filepath.Join(dir, stem+".db") {
+		t.Fatalf("无撞名时应返回原名, got %s", first)
+	}
+	// 占住目标：第二次必须返回带后缀的唯一名，且仍满足命名规则
+	if err := os.WriteFile(first, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := uniqueBackupTarget(dir, stem)
+	if second == first {
+		t.Fatal("目标已存在时应生成唯一名")
+	}
+	if !ValidBackupName(filepath.Base(second)) {
+		t.Errorf("唯一名应满足备份命名规则: %s", second)
+	}
+	// 第三个同样唯一
+	if err := os.WriteFile(second, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third := uniqueBackupTarget(dir, stem)
+	if third == first || third == second {
+		t.Fatalf("第三次撞名仍应唯一: %s", third)
+	}
+	if !ValidBackupName(filepath.Base(third)) {
+		t.Errorf("唯一名应满足备份命名规则: %s", third)
+	}
+}
+
+// TestRunBackupSameSecondNoOverwrite 同秒撞名时 RunBackup 不删除/覆盖
+// 旧快照：预置与当前秒同名的目标文件，备份后旧内容原样保留、新快照
+// 另落唯一名（修复前 os.Remove(target) 会先删旧产物再静默覆盖）。
+func TestRunBackupSameSecondNoOverwrite(t *testing.T) {
+	handle := testHandle(t)
+	if _, err := handle.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	stem := backupPrefix + time.Now().Format("20060102T150405")
+	oldPath := filepath.Join(dir, stem+".db")
+	if err := os.WriteFile(oldPath, []byte("old-snapshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.BackupConfig{Enabled: true, Directory: dir, RetentionDays: 30}
+	if err := RunBackup(handle, cfg); err != nil {
+		t.Fatalf("RunBackup: %v", err)
+	}
+
+	data, err := os.ReadFile(oldPath)
+	if err != nil || string(data) != "old-snapshot" {
+		t.Fatalf("同名旧快照被覆盖或删除: %v (%q)", err, data)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("新旧备份应共存 2 个产物: %v", err)
 	}
 }
