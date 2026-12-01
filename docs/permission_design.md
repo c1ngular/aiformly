@@ -1,114 +1,166 @@
-# AIFormly 权限设计（角色三分）
+# AIFormly 权限设计（角色三分 + 可配置权限矩阵）
 
-> 状态：设计定稿（2026-11-26，迁移 0007）；2026-11-27 增补信息数据可见性运行时开关（迁移 0009）；
-> 2026-11-30 角色语义澄清与改名（迁移 0015）：`superadmin` → `systemadmin`（仅改名，权限矩阵不变）。
-> 关联：entry_design.md（信息数据）、option_design.md（选项集合）、system-management-design.md（系统管理）。
+> 状态：设计定稿（2026-12-01），已实施（迁移 0017）。
+> 演进：0007 角色三分引入；0009 信息数据可见性运行时开关；0015 角色改名 `superadmin` → `systemadmin`；
+> 0017 权限矩阵（模块级「角色×模块×动作」+ 类型级填报动作覆盖）。
+> 关联：entry_design.md（信息数据）、field_design.md（字段）、license_design.md（授权降级）。
 
-## 1. 角色定义
+## 1. 目标与原则
 
-三个角色是**层级包含关系**：normal ⊂ admin ⊂ systemadmin。
+三个角色固定不变，权限内容**可配置**：部署现场按需调整每个角色对每个功能模块的能力，默认行为与历史版本完全一致（升级零变化）。
+
+- **角色 fixed、权限可配**：角色改动牵扯用户数据迁移；权限只是配置。不引入自定义角色/policy 引擎。
+- **服务端唯一真相**：前端菜单/按钮显隐只是 UX 软约束，拦截永远在后端（中间件 + handler 403 兜底）。
+- **Deny by default**：未声明的格子一律拒绝；未来新增模块/动作时老部署自动拿到代码里的合理缺省，不会「漏配全员不可用」。
+- **地板不可配置**：systemadmin 全量是代码常量，不进数据库——任何部署永远不会被配置错误锁死在门外。
+- **覆盖式配置**：数据库只存部署做过的改动，未配置的格子回退代码种子；配置面最小（模块级 ~13 格 + 类型级按需）。
+- **变更可审计**：矩阵/类型权限变更写审计日志，保存即时生效（内存快照 Reload，无需重启）。
+
+## 2. 角色定义（不变）
 
 | 角色 | `users.role` | 定位 | 一句话 |
 |---|---|---|---|
-| 系统管理员 | `systemadmin` | 系统负责人（全权） | 建模（表单/字段/选项结构）+ 钥匙（用户/系统）+ 一切数据操作 |
-| 运营管理员 | `admin` | 数据运营主管（特定权限） | 全部信息数据运营 + 字段/选项日常维护 + 管理普通用户账号；**自身也是普通用户**（可填报、维护本人数据） |
+| 系统管理员 | `systemadmin` | 系统负责人（全权） | 建模 + 钥匙（用户/系统）+ 一切数据操作；**代码地板** |
+| 运营管理员 | `admin` | 数据运营主管 | 全部信息数据运营 + 字段/选项维护 + 管理普通用户；自身也是普通用户 |
 | 普通用户 | `normal` | 填报人 | 填报、维护自己的数据 |
 
-- 语义要点：systemadmin 是**系统管理员**而非"更大的管理员"——它与 admin 是两种性质
-  （系统面全权 vs 特定运营权限），只是恰好层级更高；admin 的权限是**叠加**在普通用户
-  能力之上的，永不失去填报等参与者身份。
-- 角色存 `users.role` 单列（CHECK 约束；0007 重建表引入三分，0015 重建表改名
-  `superadmin` → `systemadmin`，存量值自动改写）；无 RBAC 关联表（0004 已删）。
-- 内置系统管理员：登录名由 app.yaml `bootstrap.admin.username` 配置（缺省 `admin`，
-  创建后即为保留用户名，建号接口拒绝同名），`is_builtin=1`，不可删除/停用/降级，
-  由 bootstrap 在无任何管理员时自动创建一次（display_name/email/phone 同段可配；
-  初始密码优先级 password_file > password > 随机生成，随机时仅启动日志打印一次）；
-  存量 admin 账号在 0007 自动升级 superadmin（0015 改写为 systemadmin）。
-  引导完成后调整配置不影响既有账号；此时配置用户名与真实内置用户名可能不一致，
-  重名防护由 username 唯一索引兜底。
-- 登录响应与 `/api/auth/me` 携带 `role` 字段（值 `systemadmin/admin/normal`），
-  前端按角色渲染菜单与按钮（软隐藏），服务端中间件/handler 强制校验（硬边界）。
+- 层级包含：normal ⊂ admin ⊂ systemadmin；admin 永不失去填报等参与者身份。
+- 角色存 `users.role` 单列（0015 改名）；`is_builtin=1` 内置系统管理员不可删除/停用/降级。
+- **role 仅保留身份语义**（顶栏标签、用户管理角色分配规则）；**能力判断一律走权限快照**。
 
-## 2. 权限矩阵
+## 3. 权限模型：两层矩阵
 
-### 2.1 业务数据（信息记录）
+```
+有效权限 = systemadmin 地板（代码全量）
+         > 类型级覆盖（registry_types.config permissions，仅填报类动作）
+         > 模块级矩阵（role_module_permissions 表）
+```
 
-| 操作 | 系统管理员 | 运营管理员 | 普通用户 |
-|---|:-:|:-:|:-:|
-| 查看信息记录列表/详情 | 全部 | 全部 | 由「数据可见性」设置决定：`all`（缺省）= 全部；`own` = 仅本人创建 |
-| 新增填报 / 上传附件 | ✓ | ✓ | ✓ |
-| 编辑记录 | 全部 | 全部 | 仅本人创建（不受可见性设置影响） |
-| 删除记录 | 全部 | 全部 | 仅本人创建（不受可见性设置影响） |
-| 批量删除 | 全部 | 全部 | 仅本人勾选的（整批校验，混入他人记录 → 403） |
-| 导出 Excel（selected/filtered） | 全部 | 全部 | 与查看范围同口径（own 模式下 selected 剔除他人、filtered 按创建者过滤） |
-| 筛选/搜索 | ✓ | ✓ | ✓（own 模式下仅命中本人记录） |
+### 3.1 模块目录与动作（`internal/permissions` Catalog）
 
-### 2.2 配置与系统
+| 模块 | 动作 | 取值域 |
+|---|---|---|
+| `entries` 信息填报 | view 查看 / create 填报 / update 编辑 / delete 删除 / export 导出 | view/create/export：allow-deny；update/delete：deny-own-all |
+| `type_admin` 信息类型管理 | admin | allow-deny |
+| `field_admin` 字段与选项管理 | admin | allow-deny |
+| `users` 用户管理 | view 查看 / admin 管理 | allow-deny |
+| `system` 系统管理（审计/会话/备份/设置/状态/维护） | admin | allow-deny |
+| `license` 授权管理（续期上传） | admin | allow-deny |
+| `backups` 备份恢复 | admin | allow-deny |
+| `perm_admin` 权限矩阵编辑 | admin | allow-deny |
 
-| 模块 | 系统管理员 | 运营管理员 | 普通用户 |
-|---|:-:|:-:|:-:|
-| 类型管理（信息类型 CRUD/启停/排序，`/types`） | ✓ | ✗ 403 | ✗ 403 |
-| 字段管理（字段 CRUD/排序，写接口） | ✓ | ✓ | ✗ 403 |
-| 选项管理（选项集/条目 CRUD/排序） | ✓ | ✓ | ✗ 403 |
-| 用户管理 | 全部账号，可分配任意角色 | 仅普通用户账号，仅可分配 normal | ✗ 403 |
-| 系统管理（审计/会话/备份/运行配置） | ✓ | ✗ 403 | ✗ 403 |
-| 概览统计-用户排行（`/api/stats/by-user`） | ✓ | ✓ | ✗ 403 |
+取值语义：`allow/deny` 能力开关；`own/all` 作用域（仅本人记录 / 全部记录），用于 entries 的 update/delete；entries.view 在矩阵层是开关，作用域解析见 §3.4。
 
-> 读取类端点（类型列表、字段列表、选项读取、字段类型目录、人员选择器数据源、
-> 汇总/趋势/分布/最近动态）为登录即可——填报表单渲染与数据展示依赖。
+### 3.2 种子 = 历史行为（迁移 0017 自动写入；`DefaultValue` 缺省回退同值）
 
-### 2.3 菜单可见性（前端软隐藏）
+| 模块.动作 | 运营管理员 admin | 普通用户 user | 历史语义 |
+|---|:-:|:-:|---|
+| entries.view | allow | allow | 登录即可看（作用域由 §3.4 决定） |
+| entries.create | allow | allow | 人人可填报 |
+| entries.update | **all** | **own** | 管理员改任意 / 用户改本人 |
+| entries.delete | **all** | **own** | 同上（含批量删除整批校验） |
+| entries.export | allow | allow | 与查看同口径 |
+| type_admin.admin | deny | deny | 原 systemAdminOnly |
+| field_admin.admin | **allow** | deny | 原 adminOnly |
+| users.view / users.admin | **allow / allow** | deny / deny | 原 adminOnly |
+| system.admin | deny | deny | 原 systemAdminOnly |
+| license.admin | **allow** | deny | 原 adminOnly（续期通道） |
+| backups.admin | deny | deny | 原 systemAdminOnly |
+| perm_admin.admin | **allow（仅可写 user 行）** | deny | 矩阵页入口 |
 
-| 菜单 | 系统管理员 | 运营管理员 | 普通用户 |
-|---|:-:|:-:|:-:|
-| 数据概览 | ✓ | ✓ | ✓ |
-| 各启用类型（独立菜单项，`/registry/:typeId`） | ✓ | ✓ | ✓ |
-| 用户管理 | ✓（全账号） | ✓（受限视角：仅普通用户） | ✗ |
-| 字段管理 / 选项管理 | ✓ | ✓ | ✗ |
-| 类型管理 | ✓ | ✗ | ✗ |
-| 系统管理 | ✓ | ✗ | ✗ |
+- 表结构：`role_module_permissions(role, module, action, value)`，主键 (role, module, action)；role 仅 `admin`/`normal`（systemadmin 不入库；表名带 module 以区分 0004 已删的旧 RBAC 表）。
+- 管理员的 type_admin/system/backups 为 deny：与原「类型/系统类接口仅系统管理员」一致；需要时可在矩阵页为 admin 放开（如让运营管理员管理类型）。
+- 未知格子（未来新模块未配种子）按 deny 兜底。
 
-### 2.4 信息数据可见性（运行时设置）
+### 3.3 类型级覆盖（registry_types.config 的 `permissions` 键）
 
-- 设置键 `entries_visibility`（`settings` 表，迁移 0009）：`all`（缺省）/ `own`。
-- 仅系统管理员可改：`GET/PUT /api/settings`（系统管理 →「运行配置」页签，2026-11-27
-  由原「数据可见性」页签更名），
-  保存即时生效（无需重启），写入审计（`settings:update`）。
-- **统一口径**：List、按 ID 查看详情、最近动态（`/api/stats/recent`）、
-  Excel 导出（selected/filtered）全部以 `canViewAllEntries` 为准——
-  「能看多少就能导多少」，own 模式下普通用户访问他人记录详情 → 403。
-- **不受影响的口径**：编辑/删除仍按属主校验（本人或管理员）；
-  汇总类统计（summary/trend/distribution）保持全局聚合，不泄漏记录内容；
-  own 模式下仅「最近动态」列表过滤为本人记录。
-- 缺省 `all` 与历史行为一致（升级无感知）；键缺失/值非法/读取失败均回退 `all`。
+- 仅开放填报类 5 动作：view/update/delete ∈ deny-own-all；create/export ∈ deny-allow；角色仅 admin/normal。严格校验，未知键报错。
+- 存储：`registry_types.config`（0017 新增 JSON 列，`{"permissions": {...}}`，保留其余扩展键）；类型不存在/配置非法 → 无覆盖，回退模块级。
+- 类型覆盖**双向生效**（可更宽或更窄）：例如某类型 `user.view=own` 收窄、`admin.view=deny` 拒绝管理员。
+- 编辑入口：类型管理 → 编辑对话框「访问权限（类型级覆盖）」分组；留空 = 继承模块级默认。
+- `admin` 类动作（类型/字段/用户/系统管理等）**不支持类型级**——防止「几十个类型 × 全动作」配置爆炸。
 
-## 3. 硬边界规则
+### 3.4 view 作用域解析（信息填报查看范围）
 
-1. **最后一个系统管理员不可降级/停用/删除**（Update/Delete 时统计 active 系统管理员数量，≤1 → 409）。
-2. **运营管理员触达不了系统管理员/其他运营管理员账号**：List 受限视角（仅返回 normal）、
-   Update/ResetPassword/Delete 目标非 normal → 403（`actorManagesTarget`）。
-3. **运营管理员只能分配 normal 角色**（`validRole`：systemadmin/admin 分配仅限系统管理员）。
-4. **配置类接口服务端强制**：`RequireSystemAdmin`（类型 CRUD、系统管理、审计）、
-   `RequireAdmin`（用户管理、字段/选项写、用户排行）。
-5. **数据属主服务端强制**：entries PUT/DELETE 逐条校验 owner 或管理员；
-   batch-delete 整批属主校验；export 按 `canViewAllEntries` 注入 owner 条件
-   （own 模式下 filtered SQL 注入 `created_by = ?`、selected 剔除他人记录）。
-6. 角色变更/用户增删/密码重置全部写审计日志（`user:create/update/delete/reset_password`）。
-7. **可见性切换全部读路径一致**：List/Get/Recent/导出统一走 `canViewAllEntries`
-   （`internal/api/settings_handler.go`），新增读取端点必须接入同一判定，防止口径漂移。
+```
+类型级 view 覆盖（deny/own/all，优先）
+  → 矩阵 entries.view=deny → deny
+  → admin → all（管理员始终全部，历史行为）
+  → 普通用户 → 运行时设置 entries_visibility（settings 表，all 缺省 / own）
+```
 
-## 4. 实现映射
+- `entries_visibility` 运行时开关保留（系统管理 → 运行配置），作为普通用户 view 的模块级回落；类型级覆盖优先于它。
+- update/delete 的作用域：类型覆盖 > 矩阵取值（own/all）> 缺省。
+- 快照（§5）中 view 输出**解析后的作用域**（deny/own/all），前端不再自行推断。
+
+## 4. 执行链与硬边界
+
+```
+请求 → ① Session（认证）→ ② RequireModule 矩阵查表（路由层）
+     → ③ handler 作用域/归属校验（entries viewScope/entryWithScope；users 层级规则）
+     → ④ 字段级展示配置（print/export_visible 等，非安全层）
+```
+
+硬边界规则（全部服务端强制）：
+
+1. **systemadmin 地板**：`Access()` 对 systemadmin 直接返回全量（作用域型动作=all，开关型=allow）；`RequireModule` 永远放行。
+2. **矩阵编辑行级层级**：`PUT /api/permissions` 运营管理员仅可提交 `role=normal`（提交 admin 行 → 403）；systemadmin 可写 admin/user 两行；systemadmin 行永远不在矩阵内。被显式授予 `perm_admin` 的用户同样只能写 user 行——地板规则不依赖操作者角色。
+3. **用户管理身份规则不变**：受限视角（admin 仅见 normal）、`validRole` 角色分配限制、最后系统管理员保护、内置账号保护——这些是**身份规则**，不在矩阵里。
+4. **数据属主**：entries update/delete 按 own 作用域逐条/整批校验 `created_by`；export 与查看同口径（「能看多少就能导多少」）。
+5. **授权降级优先级高于矩阵**：license 只读模式下写操作灰化/403，即使矩阵允许。
+6. **Authorization.Enabled=false（关闭鉴权）**：中间件层放行（历史语义）；entries handler 内的属主校验仍按登录用户角色生效（该行为与旧版一致）。
+7. 角色变更/用户增删/密码重置/矩阵保存/类型权限保存全部写审计日志。
+
+## 5. API 与快照
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/me/permissions` | 当前用户有效权限快照（登录响应与 `/api/auth/me` 已内联同构数据，此为兜底/刷新路径） |
+| `GET /api/permissions` | 矩阵全量（含种子缺省补全）+ 动作目录；需 `perm_admin` |
+| `PUT /api/permissions` | `{"role","cells"}` 整行替换 + 校验 + 审计 + Reload；需 `perm_admin` + 行级层级规则 |
+| 类型级 | 随类型 Create/Update（`permissions` 字段；Update 未提供 = 保持存量） |
+
+快照形态（后端已合并两层，前端只查不做优先级运算）：
+
+```json
+{
+  "modules": {
+    "entries": {"view": "own", "create": "allow", "update": "own", "delete": "own", "export": "allow"},
+    "users": {"view": "deny", "admin": "deny"},
+    "type_admin": "deny", "field_admin": "deny", "system": "deny",
+    "license": "deny", "backups": "deny", "perm_admin": "deny"
+  },
+  "types": {"3": {"view": "own", "export": "deny"}}
+}
+```
+
+- 单动作模块输出字符串；多动作模块（entries/users）输出对象。
+- `entries.view` 与 `types.*.view` 是**作用域**（deny/own/all，含设置回落）；其余为矩阵取值。
+- `types` 段仅含对该角色有覆盖的类型；无覆盖类型前端回落模块级。
+
+## 6. 前端接入（`frontend/src/composables/usePermissions.js`）
+
+- 数据流：登录响应/`me` 内联快照 → `setPermissions` 写入模块级 reactive 单例；缺失时 `refreshPermissions()` 兜底拉取；登出/401 清空。路由守卫首次导航 `ensurePermissions()`（深链直开不闪跳）。
+- 判断 API：`can(module, action?)` 模块能力；`canOnType(typeId, action)` / `scopeOnType` 类型维度；`isOwnAction(typeId, action, createdBy, myId)` 记录级编辑/删除显隐。
+- 路由：`meta.perm`（`"module"` 或 `"module.action"`，如 `users.view`）→ 守卫查快照，不满足回数据概览。
+- 菜单：BasicLayout 每个管理菜单声明权限格子，按快照过滤（授权管理菜单仍受 license 启停约束）。
+- 按钮灰化：新增填报/导出/批量删除/编辑/删除按 `canOnType`/`isOwnAction`，与 license 只读灰化叠加（tooltip 区分原因）。
+- 失效传播：矩阵保存/类型权限保存后 `window.dispatchEvent('aiformly:permissions-change')` → BasicLayout 重拉快照重算菜单；其他用户下次刷新页面/重新登录生效（服务端即时，前端滞后一个刷新周期，可接受）。
+- 实现映射：`PermissionMatrix.vue`（矩阵编辑页，systemadmin 双列可编辑 / admin 仅 user 列）、`TypeManagement.vue`（访问权限分组）、`router/index.js`（meta.perm）、`BasicLayout.vue`（菜单）、`RegistryManagement.vue`/`EntryDetail.vue`/`Dashboard.vue`（记录级显隐）。
+
+## 7. 实现映射
 
 | 层 | 位置 |
 |---|---|
-| 角色常量 | `internal/middleware/session.go`（`RoleSystemAdmin/RoleAdmin/RoleNormal`、`IsSystemAdmin/IsAdmin`） |
-| 中间件 | `internal/middleware/rbac.go`（`RequireAdmin`、`RequireSystemAdmin`） |
-| 路由挂载 | `internal/app/routes.go`（`adminOnly`/`systemAdminOnly`） |
-| 用户层级校验 | `internal/api/users_handler.go`（`validRole`、`actorManagesTarget`、最后系统管理员保护） |
-| 数据属主校验 | `internal/api/entries_handler.go`（`canManageAll`/`entryOr403`）、`export_handler.go`（`filterIDsOwned`、`idsByFilter` owner 条件） |
-| 数据可见性设置 | `internal/settings/settings.go`（存取/回退）、`internal/api/settings_handler.go`（`canViewAllEntries`、GET/PUT `/api/settings`） |
-| 可见性接入点 | `entries_handler.go`（List/Get）、`export_handler.go`（`scopedOwn`）、`stats_handler.go`（Recent）、前端 `VisibilityTab.vue` |
-| 内置账号引导 | `internal/bootstrap/bootstrap.go`（无管理员时创建 systemadmin 内置账号） |
-| 前端菜单分段 | `frontend/src/layouts/BasicLayout.vue`（`adminMenus`/`superMenus`/类型动态菜单） |
-| 前端角色适配 | `UserManagement.vue`（角色下拉按角色限制）、`RegistryManagement.vue`（`canManageAll`）、`Dashboard.vue`（用户排行） |
-| 迁移 | `migrations/0007_superadmin_role.sql`（users 重建 + 存量升级）；`migrations/0015_systemadmin_role.sql`（角色值改名 superadmin → systemadmin） |
+| 目录/种子/取值域 | `internal/permissions/permissions.go`（Catalog、seeds、DefaultValue、ValidValue） |
+| 矩阵存取 | `internal/permissions/manager.go`（SaveRole 事务替换、Reload 内存快照、Access、地板） |
+| 类型级覆盖 | `internal/permissions/typeperms.go`（ParseTypeConfig/ValidateTypePerms/MergeTypeConfig/EntryScope） |
+| 快照 | `internal/permissions/snapshot.go`（Snapshot：模块级 + 类型覆盖合并 + view 作用域解析） |
+| 中间件 | `internal/middleware/rbac.go`（`RequireModule`）；路由挂载 `internal/app/routes.go`（`moduleOnly`） |
+| 数据作用域 | `internal/api/entries_handler.go`（`viewScope`/`entryScope`/`entryWithScope`/`typePerms`）、`export_handler.go`、`stats_handler.go`（Recent） |
+| 矩阵 API | `internal/api/permissions_handler.go`（GET/PUT + 行级层级 + 审计） |
+| 快照注入 | `internal/api/auth_handler.go`（login/me 内联 + `MyPermissions` 兜底端点） |
+| 类型 config | `internal/api/registry_handler.go`（config 列读写 + permissions 校验） |
+| 前端权限源 | `frontend/src/composables/usePermissions.js`（唯一 store） |
+| 迁移 | `migrations/0017_permission_matrix.sql`（矩阵表+种子、registry_types.config 列） |
+| 历史迁移 | 0007 角色三分、0009 可见性开关、0015 角色改名 |

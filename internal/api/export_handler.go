@@ -14,6 +14,7 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/internal/permissions"
 )
 
 // 导出记录数上限：防止无限制的全量导出拖垮内存。
@@ -75,8 +76,13 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 目标记录 ID 集合（普通用户仅能导出可见范围内的记录，与查看权限同口径）
-	scopedOwn := !canViewAllEntries(h.entries.handle, currentUser(r))
+	// 导出权限：矩阵 entries.export 允许且类型级未覆盖 deny
+	if h.entries.entryScope(r, typeID, "export") == permissions.ValueDeny {
+		Error(w, http.StatusForbidden, "没有导出该类型信息数据的权限")
+		return
+	}
+	// 目标记录 ID 集合（own 查看作用域下仅能导出可见范围内的记录，与查看同口径）
+	scopedOwn := h.entries.viewScope(r, typeID) == permissions.ValueOwn
 	var ids []int64
 	switch body.Mode {
 	case "selected":
@@ -317,7 +323,7 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u := currentUser(r)
-	// 校验：记录存在、属于该类型；普通用户必须全部为本人创建
+	// 校验：记录存在、属于该类型
 	valid, err := h.filterIDsInType(r, typeID, body.IDs)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "读取记录失败")
@@ -327,7 +333,13 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "存在无效或已删除的记录，请刷新后重试")
 		return
 	}
-	if !h.entries.canManageAll(u) {
+	// 删除作用域：deny 403；own 要求全部为本人创建；all 放行
+	switch h.entries.entryScope(r, typeID, "delete") {
+	case permissions.ValueDeny:
+		Error(w, http.StatusForbidden, "没有删除该类型信息数据的权限")
+		return
+	case permissions.ValueOwn:
+		// 校验：记录存在、属于该类型；own 作用域必须全部为本人创建
 		owners, err := h.ownersOf(valid)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "读取记录失败")
@@ -386,7 +398,11 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 // idsByFilter 按查询串筛选条件取全量记录 ID（无分页），带上限保护。
 // scopedOwn 为 true 时仅取创建人为 ownerID 的记录（普通用户导出范围）。
 func (h *Export) idsByFilter(r *http.Request, typeID int64, scopedOwn bool, ownerID int64) ([]int64, error) {
-	whereSQL, args, err := h.entries.entryFilterQuery(r, typeID)
+	scope := permissions.ValueAll
+	if scopedOwn {
+		scope = permissions.ValueOwn
+	}
+	whereSQL, args, err := h.entries.entryFilterQuery(r, typeID, scope)
 	if err != nil {
 		return nil, err
 	}

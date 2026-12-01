@@ -13,20 +13,25 @@ import (
 
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
-	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/settings"
 )
 
 // Entries 信息记录接口：动态字段的增删改查 + 按字段筛选。
-// 权限模型：编辑/删除仅限本人创建的记录或管理员（不受可见性开关影响）；
-// 查看范围（List/Get/最近动态/导出）由运行时设置 entries_visibility 决定：
-// all（缺省）= 登录即可查看全部记录；own = 普通用户仅限本人记录。
+// 权限模型（权限矩阵，docs 与 internal/permissions）：
+//   - 模块级矩阵（entries.view/create/update/delete/export）+ 类型级覆盖
+//     （registry_types.config permissions 键）合并生效；
+//   - update/delete 的 own 作用域 = 仅本人创建的记录；all = 全部；
+//   - view 的作用域：矩阵 allow 后，admin 全量；普通用户回落运行时设置
+//     entries_visibility（all 缺省 / own 仅本人），类型级 view 覆盖优先。
 type Entries struct {
 	cfg    *config.Config
 	handle *sql.DB
+	pm     *permissions.Manager
 }
 
-func NewEntries(cfg *config.Config, handle *sql.DB) *Entries {
-	return &Entries{cfg: cfg, handle: handle}
+func NewEntries(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Entries {
+	return &Entries{cfg: cfg, handle: handle, pm: pm}
 }
 
 // richtextPolicy 富文本入库净化白名单（UGC 级：段落/标题/加粗/斜体/列表/
@@ -52,8 +57,9 @@ const entrySelect = `
 	JOIN users uu ON uu.id = e.updated_by`
 
 // entryFilterQuery 构造 List/Export 共用的筛选条件（类型、时间、创建者、
-// 字段值、关键字）。返回 WHERE 子句与参数。
-func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any, error) {
+// 字段值、关键字）。返回 WHERE 子句与参数。viewScope 为调用方解析好的
+// 查看作用域（all/own；deny 由调用方先行 403）。
+func (h *Entries) entryFilterQuery(r *http.Request, typeID int64, viewScope string) (string, []any, error) {
 	where := []string{"e.registry_type_id = ?"}
 	args := []any{typeID}
 	if from := r.URL.Query().Get("from"); from != "" {
@@ -64,11 +70,10 @@ func (h *Entries) entryFilterQuery(r *http.Request, typeID int64) (string, []any
 		where = append(where, "e.created_at <= ?")
 		args = append(args, to+" 23:59:59")
 	}
-	// 数据可见性：普通用户仅能看到本人创建的记录（强制按本人过滤，
-	// 忽略请求里的 created_by 参数），范围由 entries_visibility 设置决定；
-	// 管理员可按任意创建者筛选。
+	// 数据可见性：own 作用域强制按本人过滤（忽略请求里的 created_by 参数）；
+	// all 作用域可按任意创建者筛选。
 	u := currentUser(r)
-	if !canViewAllEntries(h.handle, u) {
+	if viewScope == permissions.ValueOwn {
 		where = append(where, "e.created_by = ?")
 		args = append(args, u.ID)
 	} else if createdBy := r.URL.Query().Get("created_by"); createdBy != "" {
@@ -197,7 +202,14 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 		pageSize = 20
 	}
 
-	whereSQL, args, err := h.entryFilterQuery(r, typeID)
+	// 查看作用域：deny 直接 403（矩阵 deny 或类型级 view 覆盖 deny）
+	viewScope := h.viewScope(r, typeID)
+	if viewScope == permissions.ValueDeny {
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
+		return
+	}
+
+	whereSQL, args, err := h.entryFilterQuery(r, typeID, viewScope)
 	if err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -257,17 +269,22 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Get GET /api/entries/{id}（查看范围由 entries_visibility 设置决定）
+// Get GET /api/entries/{id}（查看范围按矩阵/类型覆盖解析的 view 作用域）
 func (h *Entries) Get(w http.ResponseWriter, r *http.Request) {
 	e, ok := h.entryByID(w, r)
 	if !ok {
 		return
 	}
-	// own 模式下普通用户只能查看本人创建的记录（与 List/导出同口径）
-	u := currentUser(r)
-	if !canViewAllEntries(h.handle, u) && e.CreatedBy != u.ID {
-		Error(w, http.StatusForbidden, "只能查看本人创建的信息记录")
+	// own 作用域下只能查看本人创建的记录（与 List/导出同口径）
+	switch h.viewScope(r, e.RegistryTypeID) {
+	case permissions.ValueDeny:
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
 		return
+	case permissions.ValueOwn:
+		if u := currentUser(r); e.CreatedBy != u.ID {
+			Error(w, http.StatusForbidden, "只能查看本人创建的信息记录")
+			return
+		}
 	}
 	valueMaps, err := h.loadValues([]int64{e.ID})
 	if err != nil {
@@ -290,6 +307,11 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 填报权限：矩阵 entries.create 允许且类型级未覆盖 deny 方可创建
+	if h.entryScope(r, typeID, "create") == permissions.ValueDeny {
+		Error(w, http.StatusForbidden, "没有填报该类型信息数据的权限")
 		return
 	}
 	// 信息类型的启用字段 + 校验
@@ -346,7 +368,7 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 
 // Update PUT /api/entries/{id}（全量替换 values）
 func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
-	e, ok := h.entryOr403(w, r)
+	e, ok := h.entryWithScope(w, r, "update")
 	if !ok {
 		return
 	}
@@ -452,7 +474,7 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete DELETE /api/entries/{id}
 func (h *Entries) Delete(w http.ResponseWriter, r *http.Request) {
-	e, ok := h.entryOr403(w, r)
+	e, ok := h.entryWithScope(w, r, "delete")
 	if !ok {
 		return
 	}
@@ -511,8 +533,28 @@ type entryWithMeta struct {
 	entryRow
 }
 
-func (h *Entries) canManageAll(u *middleware.User) bool {
-	return u.IsAdmin()
+// typePerms 读取信息类型的类型级权限覆盖（类型不存在/配置非法 → 无覆盖）。
+func (h *Entries) typePerms(typeID int64) permissions.TypePerms {
+	var config string
+	if err := h.handle.QueryRow(
+		`SELECT config FROM registry_types WHERE id = ?`, typeID).Scan(&config); err != nil {
+		return nil
+	}
+	return permissions.ParseTypeConfig(config)
+}
+
+// viewScope 当前用户在该类型上的查看作用域（all/own/deny）。
+func (h *Entries) viewScope(r *http.Request, typeID int64) string {
+	u := currentUser(r)
+	return h.pm.EntryScope(u.Role, h.typePerms(typeID), "view",
+		settings.EntriesVisibility(h.handle))
+}
+
+// entryScope 当前用户在该类型上的填报动作生效值（create/export 为
+// allow/deny；update/delete 为 deny/own/all）。
+func (h *Entries) entryScope(r *http.Request, typeID int64, action string) string {
+	u := currentUser(r)
+	return h.pm.EntryScope(u.Role, h.typePerms(typeID), action, "")
 }
 
 // entryByID 取条目（不做归属校验，查看用）。
@@ -542,16 +584,23 @@ func (h *Entries) entryByID(w http.ResponseWriter, r *http.Request) (*entryWithM
 	return &e, true
 }
 
-// entryOr403 取条目并做归属校验：管理员或本人创建方可操作。
-func (h *Entries) entryOr403(w http.ResponseWriter, r *http.Request) (*entryWithMeta, bool) {
+// entryWithScope 取条目并按动作作用域校验：deny 403；own 仅本人创建；
+// all 放行。矩阵取值：类型级覆盖 > 模块级 entries.update/delete。
+func (h *Entries) entryWithScope(w http.ResponseWriter, r *http.Request, action string) (*entryWithMeta, bool) {
 	e, ok := h.entryByID(w, r)
 	if !ok {
 		return nil, false
 	}
-	u := currentUser(r)
-	if !h.canManageAll(u) && e.CreatedBy != u.ID {
-		Error(w, http.StatusForbidden, "只能操作本人创建的信息记录")
+	switch h.entryScope(r, e.RegistryTypeID, action) {
+	case permissions.ValueDeny:
+		Error(w, http.StatusForbidden, "没有执行此操作的权限")
 		return nil, false
+	case permissions.ValueOwn:
+		u := currentUser(r)
+		if e.CreatedBy != u.ID {
+			Error(w, http.StatusForbidden, "只能操作本人创建的信息记录")
+			return nil, false
+		}
 	}
 	return e, true
 }

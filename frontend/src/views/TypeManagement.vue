@@ -103,6 +103,22 @@ const editing = ref(false)
 const editFormRef = ref(null)
 const editForm = reactive({ id: null, code: '', name: '', description: '', sort_order: 0, enabled: true })
 
+// ========== 类型级访问权限（permissions 键；空 = 继承模块级矩阵默认） ==========
+// 取值域与后端 permissions.ConfigurableActions 保持一致（仅填报类动作）
+const TYPE_PERM_ACTIONS = [
+  { action: 'view', label: '查看', values: ['deny', 'own', 'all'] },
+  { action: 'create', label: '填报', values: ['deny', 'allow'] },
+  { action: 'update', label: '编辑', values: ['deny', 'own', 'all'] },
+  { action: 'delete', label: '删除', values: ['deny', 'own', 'all'] },
+  { action: 'export', label: '导出', values: ['deny', 'allow'] },
+]
+const permValueLabels = { allow: '允许', deny: '禁止', own: '仅本人', all: '全部' }
+const permRoles = [
+  { role: 'admin', label: '运营管理员' },
+  { role: 'normal', label: '普通用户' },
+]
+const editPermissions = reactive({ admin: {}, normal: {} })
+
 const editRules = {
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
 }
@@ -114,6 +130,13 @@ function openEdit(row) {
   editForm.description = row.description
   editForm.sort_order = row.sort_order
   editForm.enabled = row.enabled
+  // config.permissions 直出对象（后端 json.RawMessage），不 JSON.parse
+  const saved = row.config?.permissions || {}
+  for (const r of permRoles) {
+    for (const a of TYPE_PERM_ACTIONS) {
+      editPermissions[r.role][a.action] = saved[r.role]?.[a.action] || ''
+    }
+  }
   editVisible.value = true
 }
 
@@ -121,16 +144,30 @@ async function submitEdit() {
   if ((await editFormRef.value.validate()) !== true) return
   editing.value = true
   try {
+    // 仅提交显式设置的覆盖项（空 = 继承模块级矩阵默认）
+    const permissions = {}
+    for (const r of permRoles) {
+      for (const a of TYPE_PERM_ACTIONS) {
+        const v = editPermissions[r.role][a.action]
+        if (v) {
+          if (!permissions[r.role]) permissions[r.role] = {}
+          permissions[r.role][a.action] = v
+        }
+      }
+    }
     await api.put(`/api/registry-types/${editForm.id}`, {
       name: editForm.name,
       description: editForm.description,
       sort_order: editForm.sort_order,
       enabled: editForm.enabled,
+      permissions,
     })
     editVisible.value = false
     MessagePlugin.success('保存成功')
     loadTypes()
     notifyTypesChanged()
+    // 类型级权限影响权限快照（/api/me/permissions 的 types 段）
+    window.dispatchEvent(new CustomEvent('aiformly:permissions-change'))
   } catch (err) {
     MessagePlugin.error(err.message)
   } finally {
@@ -264,7 +301,7 @@ const columns = [
       v-model:visible="editVisible"
       :header="`编辑类型：${editForm.name}`"
       mode="modal"
-      width="520px"
+      width="680px"
       :confirm-btn="{ content: '保存', theme: 'primary', loading: editing }"
       @confirm="submitEdit"
     >
@@ -290,7 +327,78 @@ const columns = [
         <t-form-item label="菜单显示" name="enabled">
           <t-switch v-model="editForm.enabled" :label="['显示', '隐藏']" />
         </t-form-item>
+
+        <!-- 访问权限（类型级覆盖；空 = 继承权限矩阵的模块级默认） -->
+        <div class="perm-group">
+          <div class="perm-group-title">访问权限（类型级覆盖）</div>
+          <p class="perm-group-hint">
+            仅对该信息类型生效，优先于「权限管理」中的模块级默认；留空表示继承默认
+          </p>
+          <table class="perm-table">
+            <thead>
+              <tr>
+                <th>动作</th>
+                <th v-for="r in permRoles" :key="r.role">{{ r.label }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="a in TYPE_PERM_ACTIONS" :key="a.action">
+                <td class="perm-action-label">{{ a.label }}</td>
+                <td v-for="r in permRoles" :key="r.role">
+                  <t-select
+                    v-model="editPermissions[r.role][a.action]"
+                    size="small"
+                    clearable
+                    style="width: 120px"
+                  >
+                    <t-option
+                      v-for="v in a.values"
+                      :key="v"
+                      :value="v"
+                      :label="permValueLabels[v] || v"
+                    />
+                  </t-select>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </t-form>
     </t-dialog>
   </t-card>
 </template>
+
+<style scoped>
+.perm-group {
+  margin-top: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--td-component-border);
+  border-radius: 6px;
+}
+.perm-group-title {
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.perm-group-hint {
+  font-size: 12px;
+  color: var(--td-text-color-placeholder);
+  margin-bottom: 10px;
+}
+.perm-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.perm-table th {
+  text-align: left;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+  padding: 6px 8px;
+}
+.perm-table td {
+  padding: 4px 8px;
+}
+.perm-action-label {
+  font-size: 13px;
+  color: var(--td-text-color-secondary);
+}
+</style>

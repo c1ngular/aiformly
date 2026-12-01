@@ -2,12 +2,14 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/internal/permissions"
 )
 
 // Registry 信息类型接口。
@@ -21,22 +23,33 @@ func NewRegistry(cfg *config.Config, handle *sql.DB) *Registry {
 }
 
 type RegistryType struct {
-	ID          int64  `json:"id"`
-	Code        string `json:"code"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	SortOrder   int    `json:"sort_order"`
-	Enabled     bool   `json:"enabled"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
-	FieldsCount int    `json:"fields_count"`
+	ID          int64           `json:"id"`
+	Code        string          `json:"code"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	SortOrder   int             `json:"sort_order"`
+	Enabled     bool            `json:"enabled"`
+	Config      json.RawMessage `json:"config"` // 含 permissions（类型级权限覆盖）等扩展键
+	CreatedAt   string          `json:"created_at"`
+	UpdatedAt   string          `json:"updated_at"`
+	FieldsCount int             `json:"fields_count"`
+}
+
+// typeConfigOrDefault 读类型 config（缺失/空 → "{}"）。
+func (h *Registry) typeConfigOrDefault(typeID int64) string {
+	var config string
+	if err := h.handle.QueryRow(
+		`SELECT config FROM registry_types WHERE id = ?`, typeID).Scan(&config); err != nil || config == "" {
+		return "{}"
+	}
+	return config
 }
 
 // List GET /api/registry-types
 func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.handle.Query(`
 		SELECT rt.id, rt.code, rt.name, rt.description, rt.sort_order, rt.enabled,
-		       rt.created_at, rt.updated_at, COUNT(f.id)
+		       COALESCE(NULLIF(rt.config, ''), '{}'), rt.created_at, rt.updated_at, COUNT(f.id)
 		FROM registry_types rt
 		LEFT JOIN fields f ON f.registry_type_id = rt.id
 		GROUP BY rt.id
@@ -51,12 +64,14 @@ func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var t RegistryType
 		var enabled int
+		var config string
 		if err := rows.Scan(&t.ID, &t.Code, &t.Name, &t.Description,
-			&t.SortOrder, &enabled, &t.CreatedAt, &t.UpdatedAt, &t.FieldsCount); err != nil {
+			&t.SortOrder, &enabled, &config, &t.CreatedAt, &t.UpdatedAt, &t.FieldsCount); err != nil {
 			Error(w, http.StatusInternalServerError, "读取信息类型失败")
 			return
 		}
 		t.Enabled = enabled == 1
+		t.Config = json.RawMessage(config)
 		list = append(list, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -69,11 +84,12 @@ func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 // Create POST /api/registry-types
 func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Code        string `json:"code"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		SortOrder   *int   `json:"sort_order"`
-		Enabled     *bool  `json:"enabled"`
+		Code        string                       `json:"code"`
+		Name        string                       `json:"name"`
+		Description string                       `json:"description"`
+		SortOrder   *int                         `json:"sort_order"`
+		Enabled     *bool                        `json:"enabled"`
+		Permissions map[string]map[string]string `json:"permissions"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -83,6 +99,15 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 	body.Name = strings.TrimSpace(body.Name)
 	if body.Code == "" || body.Name == "" {
 		Error(w, http.StatusBadRequest, "编码和名称不能为空")
+		return
+	}
+	if err := permissions.ValidateTypePerms(body.Permissions); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	config, err := permissions.MergeTypeConfig("{}", body.Permissions)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "序列化类型配置失败")
 		return
 	}
 
@@ -99,9 +124,9 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.handle.Exec(`
-		INSERT INTO registry_types (code, name, description, sort_order, enabled)
-		VALUES (?, ?, ?, ?, ?)`,
-		body.Code, body.Name, body.Description, sortOrder, boolToInt(enabled))
+		INSERT INTO registry_types (code, name, description, sort_order, enabled, config)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		body.Code, body.Name, body.Description, sortOrder, boolToInt(enabled), config)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "信息类型编码已存在")
 		return
@@ -120,7 +145,8 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 	h.audit(r, "registry_type:create", strconv.FormatInt(id, 10), body.Code)
 	JSON(w, http.StatusOK, RegistryType{
 		ID: id, Code: body.Code, Name: body.Name, Description: body.Description,
-		SortOrder: sortOrder, Enabled: enabled, CreatedAt: created, UpdatedAt: updated,
+		SortOrder: sortOrder, Enabled: enabled, Config: json.RawMessage(config),
+		CreatedAt: created, UpdatedAt: updated,
 	})
 }
 
@@ -132,10 +158,11 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		SortOrder   int    `json:"sort_order"`
-		Enabled     bool   `json:"enabled"`
+		Name        string                        `json:"name"`
+		Description string                        `json:"description"`
+		SortOrder   int                           `json:"sort_order"`
+		Enabled     bool                          `json:"enabled"`
+		Permissions *map[string]map[string]string `json:"permissions"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -146,11 +173,26 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// permissions 未提供（nil）= 保持存量；提供（含空对象）= 整体替换
+	config := h.typeConfigOrDefault(id)
+	if body.Permissions != nil {
+		if err := permissions.ValidateTypePerms(*body.Permissions); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		merged, err := permissions.MergeTypeConfig(config, *body.Permissions)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "序列化类型配置失败")
+			return
+		}
+		config = merged
+	}
+
 	res, err := h.handle.Exec(`
 		UPDATE registry_types SET name = ?, description = ?, sort_order = ?, enabled = ?,
-		                          updated_at = datetime('now')
+		                          config = ?, updated_at = datetime('now')
 		WHERE id = ?`,
-		strings.TrimSpace(body.Name), body.Description, body.SortOrder, boolToInt(body.Enabled), id)
+		strings.TrimSpace(body.Name), body.Description, body.SortOrder, boolToInt(body.Enabled), config, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "更新信息类型失败")
 		return

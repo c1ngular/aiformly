@@ -104,6 +104,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import api from '../api/client'
 import { licenseReadonly } from '../api/license'
 import { useEntryDisplay } from '../composables/useEntryDisplay'
+import { usePermissions } from '../composables/usePermissions'
 import FieldValueView from '../components/FieldValueView.vue'
 
 const route = useRoute()
@@ -123,14 +124,8 @@ const {
   isTreeSet,
 } = useEntryDisplay()
 
-// 当前登录用户（与列表页同口径；仅用于编辑按钮显隐，查看范围由服务端强制）
-const myRole = (() => {
-  try {
-    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').role || 'normal'
-  } catch {
-    return 'normal'
-  }
-})()
+// 当前登录用户 ID（与列表页同口径；编辑按钮按 update 作用域+归属判定，
+// 查看范围由服务端强制）
 const myId = (() => {
   try {
     return JSON.parse(localStorage.getItem('aiformly_user') || '{}').id
@@ -138,14 +133,15 @@ const myId = (() => {
     return null
   }
 })()
-const canManageAll = computed(() => myRole === 'admin' || myRole === 'systemadmin')
+const { isOwnAction } = usePermissions()
 
 const loading = ref(false)
 const entry = ref(null)
 const typeName = ref('')
 let loadedTypeId = null
 
-const canEdit = computed(() => !!entry.value && (canManageAll.value || entry.value.created_by === myId))
+const canEdit = computed(() =>
+  !!entry.value && isOwnAction(entry.value.registry_type_id, 'update', entry.value.created_by, myId))
 
 // ========== 取值辅助 ==========
 const rawVal = (f) => (entry.value?.values || {})[String(f.id)]

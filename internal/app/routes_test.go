@@ -19,6 +19,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/license"
 	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
 	"github.com/c1ngular/aiformly/migrations"
 
 	_ "modernc.org/sqlite"
@@ -47,7 +48,11 @@ func newTestEnv(t *testing.T) (*config.Config, http.Handler, *sql.DB) {
 		t.Fatalf("迁移: %v", err)
 	}
 
-	router := newRouter(cfg, handle, license.NewManager(nil, cfg.License.File, nil))
+	pm, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载权限矩阵: %v", err)
+	}
+	router := newRouter(cfg, handle, license.NewManager(nil, cfg.License.File, nil), pm)
 	return cfg, router, handle
 }
 
@@ -212,6 +217,66 @@ func TestRouterRBAC(t *testing.T) {
 	}
 }
 
+// TestPermissionMatrixAPI 权限矩阵端点：读取按 perm_admin 校验；保存的行级
+// 层级（admin 仅可写 user 行）与保存→快照生效闭环。
+func TestPermissionMatrixAPI(t *testing.T) {
+	cfg, router, handle := newTestEnv(t)
+
+	sa := seedUser(t, handle, "perm_sa", middleware.RoleSystemAdmin)
+	ad := seedUser(t, handle, "perm_ad", middleware.RoleAdmin)
+	nm := seedUser(t, handle, "perm_nm", middleware.RoleNormal)
+	saToken, saCSRF := makeSession(t, handle, cfg, sa)
+	adToken, adCSRF := makeSession(t, handle, cfg, ad)
+	nmToken, _ := makeSession(t, handle, cfg, nm)
+
+	// normal 无 perm_admin → 读取/保存均 403
+	if rec := doReq(t, router, cfg, http.MethodGet, "/api/permissions", nmToken, "", ""); rec.Code != http.StatusForbidden {
+		t.Errorf("normal GET /api/permissions = %d, want 403", rec.Code)
+	}
+
+	// admin 可读；可写 user 行；不可写自身（admin）行
+	if rec := doReq(t, router, cfg, http.MethodGet, "/api/permissions", adToken, "", ""); rec.Code != http.StatusOK {
+		t.Errorf("admin GET /api/permissions = %d, want 200", rec.Code)
+	}
+	if rec := doReq(t, router, cfg, http.MethodPut, "/api/permissions", adToken, adCSRF,
+		`{"role":"admin","cells":{"users.view":"deny"}}`); rec.Code != http.StatusForbidden {
+		t.Errorf("admin 写 admin 行 = %d, want 403（不可改自身角色行）", rec.Code)
+	}
+	if rec := doReq(t, router, cfg, http.MethodPut, "/api/permissions", adToken, adCSRF,
+		`{"role":"normal","cells":{"users.view":"allow"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("admin 写 user 行 = %d, want 200", rec.Code)
+	}
+
+	// 保存即时生效：normal 现在可读用户管理（快照 Reload）
+	if rec := doReq(t, router, cfg, http.MethodGet, "/api/users", nmToken, "", ""); rec.Code != http.StatusOK {
+		t.Errorf("授权后 normal GET /api/users = %d, want 200", rec.Code)
+	}
+	// 快照接口反映变更
+	rec := doReq(t, router, cfg, http.MethodGet, "/api/me/permissions", nmToken, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/me/permissions = %d, want 200", rec.Code)
+	}
+	var snap struct {
+		Modules map[string]any `json:"modules"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("解析快照: %v", err)
+	}
+	users, ok := snap.Modules["users"].(map[string]any)
+	if !ok || users["view"] != "allow" || users["admin"] != "deny" {
+		t.Errorf("快照 users = %v, want view=allow/admin=deny", snap.Modules["users"])
+	}
+
+	// systemadmin 写 admin 行放行，保存后 admin 的用户管理被收走
+	if rec := doReq(t, router, cfg, http.MethodPut, "/api/permissions", saToken, saCSRF,
+		`{"role":"admin","cells":{"users.view":"deny"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("systemadmin 写 admin 行 = %d, want 200", rec.Code)
+	}
+	if rec := doReq(t, router, cfg, http.MethodGet, "/api/users", adToken, "", ""); rec.Code != http.StatusForbidden {
+		t.Errorf("收权后 admin GET /api/users = %d, want 403", rec.Code)
+	}
+}
+
 // TestRouterCSRFAndLogout 写操作 CSRF double-submit 校验与会话注销闭环。
 func TestRouterCSRFAndLogout(t *testing.T) {
 	cfg, router, handle := newTestEnv(t)
@@ -325,9 +390,13 @@ func TestFaviconBranding(t *testing.T) {
 	if err := os.WriteFile(custom, []byte(customSVG), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	pmLocal, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
 	branded := *cfg
 	branded.App.FaviconFile = custom
-	brandedRouter := newRouter(&branded, handle, license.NewManager(nil, "", nil))
+	brandedRouter := newRouter(&branded, handle, license.NewManager(nil, "", nil), pmLocal)
 	rec = doReq(t, brandedRouter, &branded, http.MethodGet, "/favicon.svg", "", "", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != customSVG {
 		t.Errorf("自定义 favicon = %d %q, want 200 %q", rec.Code, rec.Body.String(), customSVG)
@@ -336,7 +405,7 @@ func TestFaviconBranding(t *testing.T) {
 	// 配置指向的文件缺失：回退内嵌缺省图标
 	missing := *cfg
 	missing.App.FaviconFile = filepath.Join(t.TempDir(), "nope.svg")
-	missingRouter := newRouter(&missing, handle, license.NewManager(nil, "", nil))
+	missingRouter := newRouter(&missing, handle, license.NewManager(nil, "", nil), pmLocal)
 	rec = doReq(t, missingRouter, &missing, http.MethodGet, "/favicon.svg", "", "", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != defaultBody {
 		t.Errorf("文件缺失回退 = %d, want 200 内嵌缺省内容", rec.Code)

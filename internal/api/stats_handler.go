@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/settings"
 )
 
 // Stats 概览统计接口。
@@ -18,10 +21,11 @@ import (
 // 保证「今日」等口径与用户直觉一致。
 type Stats struct {
 	handle *sql.DB
+	pm     *permissions.Manager
 }
 
-func NewStats(handle *sql.DB) *Stats {
-	return &Stats{handle: handle}
+func NewStats(handle *sql.DB, pm *permissions.Manager) *Stats {
+	return &Stats{handle: handle, pm: pm}
 }
 
 const layoutSec = "2006-01-02 15:04:05"
@@ -437,9 +441,25 @@ func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 		where += " " + tw
 	}
 	args := append([]any{}, ta...)
-	if !canViewAllEntries(h.handle, currentUser(r)) {
+	type recentRow struct {
+		ID            int64  `json:"id"`
+		CreatedAt     string `json:"created_at"`
+		CreatedBy     int64  `json:"-"`
+		CreatedByName string `json:"created_by_name"`
+		TypeID        int64  `json:"type_id"`
+		TypeName      string `json:"type_name"`
+		Summary       string `json:"summary"`
+	}
+	u := currentUser(r)
+	// 最近动态含记录内容摘要：矩阵 entries.view deny 的用户返回空列表；
+	// own 作用域（无类型级上下文，回落运行时设置）仅见本人记录
+	if h.pm.Access(u.Role, permissions.ModuleEntries, "view") == permissions.ValueDeny {
+		JSON(w, http.StatusOK, []recentRow{})
+		return
+	}
+	if h.pm.EntryScope(u.Role, nil, "view", settings.EntriesVisibility(h.handle)) == permissions.ValueOwn {
 		where += " AND e.created_by = ?"
-		args = append(args, currentUser(r).ID)
+		args = append(args, u.ID)
 	}
 	rows, err := h.handle.Query(`
 		SELECT e.id, e.created_at, e.created_by, cu.display_name, rt.id, rt.name
@@ -455,15 +475,6 @@ func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	type recentRow struct {
-		ID            int64  `json:"id"`
-		CreatedAt     string `json:"created_at"`
-		CreatedBy     int64  `json:"-"`
-		CreatedByName string `json:"created_by_name"`
-		TypeID        int64  `json:"type_id"`
-		TypeName      string `json:"type_name"`
-		Summary       string `json:"summary"`
-	}
 	items := []recentRow{}
 	ids := []int64{}
 	for rows.Next() {

@@ -21,6 +21,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/license"
+	"github.com/c1ngular/aiformly/internal/permissions"
 	"github.com/c1ngular/aiformly/internal/version"
 	"github.com/c1ngular/aiformly/migrations"
 )
@@ -47,6 +48,12 @@ func Run(cfg *config.Config) error {
 		return fmt.Errorf("执行数据库迁移: %w", err)
 	}
 	db.PostMigrate(handle)
+
+	// 权限矩阵：迁移已建表与种子，加载失败即数据异常，fail-fast 拒绝启动
+	permMgr, err := permissions.NewManager(handle)
+	if err != nil {
+		return fmt.Errorf("加载权限矩阵: %w", err)
+	}
 
 	created, initialPassword, err := bootstrap.Run(handle, cfg)
 	if err != nil {
@@ -88,7 +95,7 @@ func Run(cfg *config.Config) error {
 		go licenseLoop(ctx, licMgr)
 	}
 
-	handler := newRouter(cfg, handle, licMgr)
+	handler := newRouter(cfg, handle, licMgr, permMgr)
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)),

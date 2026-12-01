@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/c1ngular/aiformly/internal/permissions"
 )
 
 // docImageMaxBytes 缩略图形态内嵌图片的体积上限（base64 膨胀约 1.33 倍，
@@ -32,16 +34,21 @@ const docImageMaxBytes = 8 << 20
 
 // EntryDoc GET /api/entries/{id}/export/doc
 // 查询参数：meta=submitted,updated（缺省两者都含）；empty=show|hide（缺省 show）。
-// 权限与详情查看同口径：登录即可，own 模式下普通用户仅限本人记录。
+// 权限与详情查看同口径：按 view 作用域，own 下仅限本人记录，deny 拒绝。
 func (h *Export) EntryDoc(w http.ResponseWriter, r *http.Request) {
 	e, ok := h.entries.entryByID(w, r)
 	if !ok {
 		return
 	}
-	u := currentUser(r)
-	if !canViewAllEntries(h.entries.handle, u) && e.CreatedBy != u.ID {
-		Error(w, http.StatusForbidden, "只能查看本人创建的信息记录")
+	switch h.entries.viewScope(r, e.RegistryTypeID) {
+	case permissions.ValueDeny:
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
 		return
+	case permissions.ValueOwn:
+		if u := currentUser(r); e.CreatedBy != u.ID {
+			Error(w, http.StatusForbidden, "只能查看本人创建的信息记录")
+			return
+		}
 	}
 	var typeName string
 	if err := h.entries.handle.QueryRow(

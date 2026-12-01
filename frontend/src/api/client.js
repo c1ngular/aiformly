@@ -1,4 +1,6 @@
 // API 客户端：统一封装 fetch 请求、CSRF 头与用户会话标记
+import { clearPermissions, setPermissions } from '../composables/usePermissions'
+
 const USER_KEY = 'aiformly_user'
 
 // 应用显示名称（app.yaml app.name 决定）：登录后从 /api/app-config 拉取并缓存，
@@ -85,11 +87,12 @@ export function getCookie(name) {
   return match ? decodeURIComponent(match[1]) : ''
 }
 
-// 401 统一处理：会话过期/失效时清除本地登录标记并跳转登录页，
+// 401 统一处理：会话过期/失效时清除本地登录标记与权限快照并跳转登录页，
 // 避免用户面对一串报错却不知需重新登录（登录页自身触发的 401 除外）。
 // 携带 redirect 参数，登录后由 Login 页按需处理（当前简单跳概览即可）。
 function handleUnauthorized() {
   localStorage.removeItem(USER_KEY)
+  clearPermissions()
   if (window.location.pathname !== '/login') {
     window.location.assign('/login')
   }
@@ -148,10 +151,12 @@ export const api = {
     return data
   },
 
-  // 登录：成功后将用户信息写入 localStorage 作为会话标记，并拉取应用配置
+  // 登录：成功后将用户信息写入 localStorage 作为会话标记，并拉取应用配置；
+  // 登录响应内联权限快照（后端合并模块级 + 类型级）直接写入 store
   async login(username, password) {
     const user = await request('POST', '/api/auth/login', { username, password })
     localStorage.setItem(USER_KEY, JSON.stringify(user))
+    setPermissions(user.permissions)
     try {
       const cfg = await request('GET', '/api/app-config')
       setAppName(cfg.name)
@@ -165,10 +170,12 @@ export const api = {
     return user
   },
 
-  // 登出：调用后端接口并清除本地用户标记（应用名称缓存保留，下次登录刷新）
+  // 登出：调用后端接口并清除本地用户标记与权限快照（应用名称缓存保留，
+  // 下次登录刷新）
   async logout() {
     await request('POST', '/api/auth/logout')
     localStorage.removeItem(USER_KEY)
+    clearPermissions()
   },
 
   // 简单会话判断：localStorage 有用户标记即视为已登录

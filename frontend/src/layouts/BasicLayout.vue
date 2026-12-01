@@ -11,6 +11,7 @@ import {
   EditIcon,
   SettingIcon,
   SecuredIcon,
+  LockOnIcon,
   DashboardIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -29,6 +30,7 @@ import api, {
   setFirstDayOfWeek,
 } from '../api/client'
 import { licenseInfo, licenseLoaded, licenseState, loadLicense } from '../api/license'
+import { usePermissions, refreshPermissions, setPermissions } from '../composables/usePermissions'
 import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
@@ -56,9 +58,11 @@ const year = new Date().getFullYear()
 // Vue whitespace condense 吞掉，故用计算属性拼接保证空格稳定）
 const companySuffix = computed(() => (appCompany.value ? ` ${appCompany.value}.` : ''))
 // 角色三分：systemadmin（系统管理员，全权）/ admin（运营管理员，特定权限，
-// 自身也是普通用户）/ normal（普通用户）
+// 自身也是普通用户）/ normal（普通用户）。菜单与页面能力一律按权限快照
+//（usePermissions）判定；role 仅保留身份语义（顶栏角色标签）。
 const isSystemAdmin = computed(() => currentUser.role === 'systemadmin')
 const isAdmin = computed(() => currentUser.role === 'systemadmin' || currentUser.role === 'admin')
+const { can } = usePermissions()
 const userRole = computed(() =>
   ({ systemadmin: '系统管理员', admin: '运营管理员', normal: '普通用户' }[currentUser.role] || '普通用户'),
 )
@@ -79,6 +83,8 @@ async function loadRegistryTypes() {
   }
 }
 window.addEventListener('aiformly:types-change', loadRegistryTypes)
+// 权限矩阵保存后刷新快照（菜单即时重算，无需整页刷新）
+window.addEventListener('aiformly:permissions-change', () => refreshPermissions())
 
 // ========== 深色/浅色模式 ==========
 const isDark = ref(getTheme() === 'dark')
@@ -109,31 +115,38 @@ onMounted(async () => {
     Object.assign(currentUser, me)
     userName.value = me.display_name || me.username || '未登录'
     localStorage.setItem('aiformly_user', JSON.stringify(currentUser))
+    // 权限快照：me 响应内联（旧版本后端无此字段时兜底拉取）
+    if (me.permissions) {
+      setPermissions(me.permissions)
+    } else {
+      refreshPermissions()
+    }
   } catch {
     // 会话失效时由接口层与路由守卫处理
   }
 })
 
-// 菜单按角色分段：
+// 菜单按权限快照分段（每个菜单项声明所需权限格子）：
 //   数据类（全员）：数据概览 + 每个启用中的信息类型一个独立菜单项
-//   管理员（admin 及以上）：字段管理 / 选项管理 / 用户管理（受限视角）；
-//     授权管理仅当授权校验启用时进入菜单（disabled 隐藏——授权启停由 app.yaml
-//     license.file 配置 + 重启控制，菜单页无法改变，docs/license_design.md §5）
-//   系统管理员（systemadmin）：类型管理 / 系统管理
-const adminMenus = [
-  { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
-  { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
-  { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
-]
+//   运营管理员（种子）：字段管理 / 选项管理 / 用户管理（受限视角）/ 授权管理
+//     （授权管理仅当授权校验启用时进入菜单——disabled 隐藏，授权启停由
+//     app.yaml license.file 配置 + 重启控制，docs/license_design.md §5）
+//   系统管理员（地板）：类型管理 / 系统管理 / 权限管理
+const adminMenus = computed(() => [
+  can('users', 'view') && { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
+  can('field_admin') && { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
+  can('field_admin') && { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
+].filter(Boolean))
 const licenseMenus = computed(() =>
-  licenseLoaded.value && licenseState.value !== 'disabled'
+  can('license') && licenseLoaded.value && licenseState.value !== 'disabled'
     ? [{ path: '/license', title: '授权管理', icon: () => SecuredIcon }]
     : [],
 )
-const superMenus = [
-  { path: '/types', title: '类型管理', icon: () => RootListIcon },
-  { path: '/system', title: '系统管理', icon: () => SettingIcon },
-]
+const superMenus = computed(() => [
+  can('type_admin') && { path: '/types', title: '类型管理', icon: () => RootListIcon },
+  can('system') && { path: '/system', title: '系统管理', icon: () => SettingIcon },
+  can('perm_admin') && { path: '/permissions', title: '权限管理', icon: () => LockOnIcon },
+].filter(Boolean))
 const menus = computed(() => {
   const common = [{ path: '/dashboard', title: '数据概览', icon: () => DashboardIcon }]
   const typeMenus = registryTypes.value.map((t) => ({
@@ -141,12 +154,7 @@ const menus = computed(() => {
     title: t.name,
     icon: () => EditIcon,
   }))
-  const rest = isAdmin.value
-    ? (isSystemAdmin.value
-        ? [...adminMenus, ...licenseMenus.value, ...superMenus]
-        : [...adminMenus, ...licenseMenus.value])
-    : []
-  return [...common, ...typeMenus, ...rest]
+  return [...common, ...typeMenus, ...adminMenus.value, ...licenseMenus.value, ...superMenus.value]
 })
 
 function onMenuChange(newValue) {

@@ -12,6 +12,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/auth"
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
 )
 
 const timeFormat = "2006-01-02T15:04:05Z07:00"
@@ -20,17 +21,31 @@ const timeFormat = "2006-01-02T15:04:05Z07:00"
 type Auth struct {
 	cfg    *config.Config
 	handle *sql.DB
+	// pm 权限矩阵：登录/me 响应内联有效权限快照（前端一次取齐，无二次请求）
+	pm *permissions.Manager
 	// loginLimiter 登录失败限流（按 IP，security.login.rate_limit 配置；
 	// 未配置或 <=0 时为关闭状态）。与账号锁定互补，见 auth.LoginRateLimiter。
 	loginLimiter *auth.LoginRateLimiter
 }
 
-func NewAuth(cfg *config.Config, handle *sql.DB) *Auth {
+func NewAuth(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Auth {
 	return &Auth{
 		cfg:          cfg,
 		handle:       handle,
+		pm:           pm,
 		loginLimiter: auth.NewLoginRateLimiter(cfg.Security.Login.RateLimit, cfg.Security.Login.RateLimitWindow),
 	}
+}
+
+// myPermissions 当前用户的权限快照（ best-effort：快照构建失败降级为
+// 无 permissions 字段，前端路由守卫会再经 GET /api/me/permissions 兜底拉取）。
+func (a *Auth) myPermissions(role string) *permissions.Snapshot {
+	s, err := a.pm.Snapshot(a.handle, role)
+	if err != nil {
+		log.Printf("构建权限快照失败: %v", err)
+		return nil
+	}
+	return s
 }
 
 // Login POST /api/auth/login
@@ -137,13 +152,17 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Audit.Enabled && a.cfg.Audit.RecordLogin {
 		WriteAudit(a.handle, id, body.Username, "login", "", "", "", clientIP(r), r.UserAgent())
 	}
-	JSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"id":           id,
 		"username":     body.Username,
 		"display_name": displayName,
 		"role":         role,
 		"csrf_token":   csrfToken,
-	})
+	}
+	if s := a.myPermissions(role); s != nil {
+		resp["permissions"] = s
+	}
+	JSON(w, http.StatusOK, resp)
 }
 
 // Logout POST /api/auth/logout
@@ -181,7 +200,7 @@ func (a *Auth) Me(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "查询用户信息失败")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"id":           u.ID,
 		"username":     u.Username,
 		"display_name": displayName,
@@ -189,7 +208,27 @@ func (a *Auth) Me(w http.ResponseWriter, r *http.Request) {
 		"phone":        phone,
 		"role":         role,
 		"status":       status,
-	})
+	}
+	if s := a.myPermissions(role); s != nil {
+		resp["permissions"] = s
+	}
+	JSON(w, http.StatusOK, resp)
+}
+
+// MyPermissions GET /api/me/permissions —— 当前用户有效权限快照
+// （登录响应缺失时的兜底拉取路径；权限变更后刷新页面也走这里）。
+func (a *Auth) MyPermissions(w http.ResponseWriter, r *http.Request) {
+	u := middleware.FromContextUser(r.Context())
+	if u == nil {
+		Error(w, http.StatusUnauthorized, "未登录")
+		return
+	}
+	s, err := a.pm.Snapshot(a.handle, u.Role)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "构建权限快照失败")
+		return
+	}
+	JSON(w, http.StatusOK, s)
 }
 
 // UpdateMe PUT /api/me —— 本人修改个人信息（姓名/邮箱/手机号，不含角色与状态）。

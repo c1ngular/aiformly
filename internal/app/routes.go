@@ -12,11 +12,13 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/license"
 	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
 )
 
-// newRouter 组装路由与中间件链。
-func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager) http.Handler {
-	authH := api.NewAuth(cfg, handle)
+// newRouter 组装路由与中间件链。pm 为权限矩阵（模块级 role × module × action，
+// internal/permissions），启动前已完成迁移与加载。
+func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *permissions.Manager) http.Handler {
+	authH := api.NewAuth(cfg, handle, pm)
 
 	// 流量计数器（状态页展示；进程生命周期内有效）
 	metrics := middleware.NewRequestMetrics(time.Now())
@@ -45,49 +47,51 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager) http
 	// 见 docs/license_design.md §4）
 	licH := api.NewLicense(licMgr)
 	authed.HandleFunc("GET /api/license", licH.Get)
-	authed.Handle("POST /api/license", adminOnly(cfg, licH.Upload))
+	authed.Handle("POST /api/license", moduleOnly(cfg, pm, "license", "admin", licH.Upload))
 	// 应用展示配置（系统名称等，登录可读，无敏感信息）；sysH 声明见下方系统管理段
 	authed.HandleFunc("GET /api/app-config", api.NewSystem(cfg, handle).AppConfig)
 	authed.HandleFunc("PUT /api/me", authH.UpdateMe)
 	authed.HandleFunc("PUT /api/me/password", authH.ChangeMyPassword)
+	// 有效权限快照（前端路由守卫/菜单/按钮的唯一数据源）
+	authed.HandleFunc("GET /api/me/permissions", authH.MyPermissions)
 
-	// 用户管理：运营管理员可管理普通用户账号（受限视角，handler 内校验层级）；
-	// 全角色分配与系统管理员账号操作仅系统管理员（handler 内校验）
+	// 用户管理：按矩阵 users.view / users.admin 校验（受限视角与角色分配
+	// 层级仍在 handler 内校验——那是身份规则，不是能力格子）
 	usersH := api.NewUsers(cfg, handle)
-	authed.Handle("GET /api/users", adminOnly(cfg, usersH.List))
-	authed.Handle("POST /api/users", adminOnly(cfg, usersH.Create))
-	authed.Handle("PUT /api/users/{id}", adminOnly(cfg, usersH.Update))
-	authed.Handle("PUT /api/users/{id}/password", adminOnly(cfg, usersH.ResetPassword))
-	authed.Handle("DELETE /api/users/{id}", adminOnly(cfg, usersH.Delete))
+	authed.Handle("GET /api/users", moduleOnly(cfg, pm, "users", "view", usersH.List))
+	authed.Handle("POST /api/users", moduleOnly(cfg, pm, "users", "admin", usersH.Create))
+	authed.Handle("PUT /api/users/{id}", moduleOnly(cfg, pm, "users", "admin", usersH.Update))
+	authed.Handle("PUT /api/users/{id}/password", moduleOnly(cfg, pm, "users", "admin", usersH.ResetPassword))
+	authed.Handle("DELETE /api/users/{id}", moduleOnly(cfg, pm, "users", "admin", usersH.Delete))
 
-	// 信息类型（配置类功能仅系统管理员可操作）
+	// 信息类型（按矩阵 type_admin.admin 校验）
 	// List 为登录即可：动态菜单与填报页需要类型列表
 	regH := api.NewRegistry(cfg, handle)
 	authed.HandleFunc("GET /api/registry-types", regH.List)
-	authed.Handle("POST /api/registry-types", systemAdminOnly(cfg, regH.Create))
-	authed.Handle("PUT /api/registry-types/{id}", systemAdminOnly(cfg, regH.Update))
-	authed.Handle("DELETE /api/registry-types/{id}", systemAdminOnly(cfg, regH.Delete))
+	authed.Handle("POST /api/registry-types", moduleOnly(cfg, pm, "type_admin", "admin", regH.Create))
+	authed.Handle("PUT /api/registry-types/{id}", moduleOnly(cfg, pm, "type_admin", "admin", regH.Update))
+	authed.Handle("DELETE /api/registry-types/{id}", moduleOnly(cfg, pm, "type_admin", "admin", regH.Delete))
 
-	// 字段管理（写操作仅管理员；List 为登录即可：填报表单/列表渲染需要）
+	// 字段管理（按矩阵 field_admin.admin 校验；List 为登录即可：填报表单/列表渲染需要）
 	fieldsH := api.NewFields(cfg, handle)
 	authed.HandleFunc("GET /api/registry-types/{id}/fields", fieldsH.ListByType)
-	authed.Handle("POST /api/registry-types/{id}/fields", adminOnly(cfg, fieldsH.Create))
-	authed.Handle("PUT /api/registry-types/{id}/fields/sort", adminOnly(cfg, fieldsH.Sort))
-	authed.Handle("PUT /api/fields/{id}", adminOnly(cfg, fieldsH.Update))
-	authed.Handle("DELETE /api/fields/{id}", adminOnly(cfg, fieldsH.Delete))
+	authed.Handle("POST /api/registry-types/{id}/fields", moduleOnly(cfg, pm, "field_admin", "admin", fieldsH.Create))
+	authed.Handle("PUT /api/registry-types/{id}/fields/sort", moduleOnly(cfg, pm, "field_admin", "admin", fieldsH.Sort))
+	authed.Handle("PUT /api/fields/{id}", moduleOnly(cfg, pm, "field_admin", "admin", fieldsH.Update))
+	authed.Handle("DELETE /api/fields/{id}", moduleOnly(cfg, pm, "field_admin", "admin", fieldsH.Delete))
 
-	// 选项集/选项管理（写操作仅管理员；选项读取为登录即可：填报表单渲染需要）
+	// 选项集/选项管理（按矩阵 field_admin.admin 校验；选项读取为登录即可：填报表单渲染需要）
 	optsH := api.NewOptions(cfg, handle)
-	authed.Handle("GET /api/option-sets", adminOnly(cfg, optsH.ListSets))
+	authed.Handle("GET /api/option-sets", moduleOnly(cfg, pm, "field_admin", "admin", optsH.ListSets))
 	authed.HandleFunc("GET /api/option-sets/{id}", optsH.GetSet)
-	authed.Handle("POST /api/option-sets", adminOnly(cfg, optsH.CreateSet))
-	authed.Handle("PUT /api/option-sets/{id}", adminOnly(cfg, optsH.UpdateSet))
-	authed.Handle("DELETE /api/option-sets/{id}", adminOnly(cfg, optsH.DeleteSet))
+	authed.Handle("POST /api/option-sets", moduleOnly(cfg, pm, "field_admin", "admin", optsH.CreateSet))
+	authed.Handle("PUT /api/option-sets/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.UpdateSet))
+	authed.Handle("DELETE /api/option-sets/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.DeleteSet))
 	authed.HandleFunc("GET /api/option-sets/{id}/options", optsH.ListOptions)
-	authed.Handle("POST /api/option-sets/{id}/options", adminOnly(cfg, optsH.CreateOptions))
-	authed.Handle("PUT /api/option-sets/{id}/options/sort", adminOnly(cfg, optsH.Sort))
-	authed.Handle("PUT /api/options/{id}", adminOnly(cfg, optsH.UpdateOption))
-	authed.Handle("DELETE /api/options/{id}", adminOnly(cfg, optsH.DeleteOption))
+	authed.Handle("POST /api/option-sets/{id}/options", moduleOnly(cfg, pm, "field_admin", "admin", optsH.CreateOptions))
+	authed.Handle("PUT /api/option-sets/{id}/options/sort", moduleOnly(cfg, pm, "field_admin", "admin", optsH.Sort))
+	authed.Handle("PUT /api/options/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.UpdateOption))
+	authed.Handle("DELETE /api/options/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.DeleteOption))
 
 	// 字段类型目录（登录即可：字段管理页与填报表单复用）
 	authed.HandleFunc("GET /api/field-types", api.FieldTypesList)
@@ -98,14 +102,15 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager) http
 	authed.HandleFunc("GET /api/uploads/{id}/content", uploadsH.Content)
 	authed.HandleFunc("GET /api/uploads/batch-meta", uploadsH.BatchMeta)
 
-	// 信息记录（登录即可：所有人可查看；编辑/删除仅限本人或管理员）
-	entriesH := api.NewEntries(cfg, handle)
+	// 信息记录（登录即可；矩阵 entries.* + 类型级覆盖在 handler 内按作用域校验）
+	entriesH := api.NewEntries(cfg, handle, pm)
 	authed.Handle("GET /api/registry-types/{id}/entries", http.HandlerFunc(entriesH.List))
 	authed.Handle("POST /api/registry-types/{id}/entries", http.HandlerFunc(entriesH.Create))
 	authed.Handle("GET /api/entries/{id}", http.HandlerFunc(entriesH.Get))
 	authed.Handle("PUT /api/entries/{id}", http.HandlerFunc(entriesH.Update))
 	authed.Handle("DELETE /api/entries/{id}", http.HandlerFunc(entriesH.Delete))
-	// 导出 Excel / 批量删除（登录即可；批量删除服务端按记录归属校验）
+	// 导出 Excel / 批量删除（导出/删除权限由矩阵 entries.export/delete 决定，
+	// 批量删除服务端按作用域校验记录归属）
 	exportH := api.NewExport(entriesH)
 	authed.HandleFunc("POST /api/registry-types/{id}/entries/export", exportH.Handler)
 	authed.HandleFunc("POST /api/registry-types/{id}/entries/batch-delete", exportH.BatchDelete)
@@ -114,40 +119,46 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager) http
 	// 人员选择器数据源（user 类型字段用，登录即可）
 	authed.HandleFunc("GET /api/users/options", entriesH.UserOptions)
 
-	// 概览统计（用户排行仅管理员；汇总/趋势/分布/最近动态登录即可）
-	statsH := api.NewStats(handle)
+	// 概览统计（用户排行按矩阵 users.view；汇总/趋势/分布登录即可）
+	statsH := api.NewStats(handle, pm)
 	authed.HandleFunc("GET /api/stats/summary", statsH.Summary)
 	authed.HandleFunc("GET /api/stats/trend", statsH.Trend)
-	authed.Handle("GET /api/stats/by-user", adminOnly(cfg, statsH.ByUser))
+	authed.Handle("GET /api/stats/by-user", moduleOnly(cfg, pm, "users", "view", statsH.ByUser))
 	authed.HandleFunc("GET /api/stats/distribution", statsH.Distribution)
 	authed.HandleFunc("GET /api/stats/recent", statsH.Recent)
 
-	// 系统管理（仅系统管理员）：审计日志 / 会话 / 备份 / 运行配置
+	// 系统管理（按矩阵 system.admin）：审计日志 / 会话 / 备份 / 运行配置
 	sysH := api.NewSystem(cfg, handle)
 	auditH := api.NewAuditLogs(cfg, handle)
-	authed.Handle("GET /api/audit-logs", systemAdminOnly(cfg, auditH.List))
-	authed.Handle("GET /api/sessions", systemAdminOnly(cfg, sysH.Sessions))
-	authed.Handle("DELETE /api/sessions/{id}", systemAdminOnly(cfg, sysH.KillSession))
-	authed.Handle("GET /api/backups", systemAdminOnly(cfg, sysH.Backups))
-	authed.Handle("POST /api/backups", systemAdminOnly(cfg, sysH.CreateBackup))
-	authed.Handle("GET /api/backups/{name}/download", systemAdminOnly(cfg, sysH.DownloadBackup))
-	authed.Handle("POST /api/backups/{name}/restore", systemAdminOnly(cfg, sysH.RestoreBackup))
-	authed.Handle("GET /api/system/config", systemAdminOnly(cfg, sysH.Config))
+	authed.Handle("GET /api/audit-logs", moduleOnly(cfg, pm, "system", "admin", auditH.List))
+	authed.Handle("GET /api/sessions", moduleOnly(cfg, pm, "system", "admin", sysH.Sessions))
+	authed.Handle("DELETE /api/sessions/{id}", moduleOnly(cfg, pm, "system", "admin", sysH.KillSession))
+	authed.Handle("GET /api/backups", moduleOnly(cfg, pm, "backups", "admin", sysH.Backups))
+	authed.Handle("POST /api/backups", moduleOnly(cfg, pm, "backups", "admin", sysH.CreateBackup))
+	authed.Handle("GET /api/backups/{name}/download", moduleOnly(cfg, pm, "backups", "admin", sysH.DownloadBackup))
+	authed.Handle("POST /api/backups/{name}/restore", moduleOnly(cfg, pm, "backups", "admin", sysH.RestoreBackup))
+	authed.Handle("GET /api/system/config", moduleOnly(cfg, pm, "system", "admin", sysH.Config))
 
-	// 运行时设置（仅系统管理员）：在线可调的行为开关（信息数据可见性等）
+	// 运行时设置（按矩阵 system.admin）：在线可调的行为开关（信息数据可见性等）
 	setH := api.NewSettings(cfg, handle)
-	authed.Handle("GET /api/settings", systemAdminOnly(cfg, setH.Get))
-	authed.Handle("PUT /api/settings", systemAdminOnly(cfg, setH.Update))
+	authed.Handle("GET /api/settings", moduleOnly(cfg, pm, "system", "admin", setH.Get))
+	authed.Handle("PUT /api/settings", moduleOnly(cfg, pm, "system", "admin", setH.Update))
 
-	// 状态查看（应用 + 系统两级快照）与维护动作（systemadmin）
+	// 状态查看（应用 + 系统两级快照）与维护动作（按矩阵 system.admin）
 	statusH := api.NewStatus(cfg, handle, metrics)
-	authed.Handle("GET /api/system/stats", systemAdminOnly(cfg, statusH.Stats))
+	authed.Handle("GET /api/system/stats", moduleOnly(cfg, pm, "system", "admin", statusH.Stats))
 	maintenanceH := api.NewMaintenance(cfg, handle)
-	authed.Handle("GET /api/maintenance/db/check", systemAdminOnly(cfg, maintenanceH.DBCheck))
-	authed.Handle("POST /api/maintenance/db/wal-checkpoint", systemAdminOnly(cfg, maintenanceH.WALCheckpoint))
-	authed.Handle("POST /api/maintenance/uploads/purge-orphans", systemAdminOnly(cfg, maintenanceH.PurgeOrphanUploads))
-	authed.Handle("POST /api/maintenance/audit-logs/purge", systemAdminOnly(cfg, maintenanceH.PurgeAuditLogs))
-	authed.Handle("POST /api/maintenance/db/vacuum", systemAdminOnly(cfg, maintenanceH.Vacuum))
+	authed.Handle("GET /api/maintenance/db/check", moduleOnly(cfg, pm, "system", "admin", maintenanceH.DBCheck))
+	authed.Handle("POST /api/maintenance/db/wal-checkpoint", moduleOnly(cfg, pm, "system", "admin", maintenanceH.WALCheckpoint))
+	authed.Handle("POST /api/maintenance/uploads/purge-orphans", moduleOnly(cfg, pm, "system", "admin", maintenanceH.PurgeOrphanUploads))
+	authed.Handle("POST /api/maintenance/audit-logs/purge", moduleOnly(cfg, pm, "system", "admin", maintenanceH.PurgeAuditLogs))
+	authed.Handle("POST /api/maintenance/db/vacuum", moduleOnly(cfg, pm, "system", "admin", maintenanceH.Vacuum))
+
+	// 权限矩阵（读取按 perm_admin.admin；保存的行级层级在 handler 内校验：
+	// admin 仅可写 user 行，systemadmin 可写 admin/user 行）
+	permH := api.NewPermissions(cfg, handle, pm)
+	authed.Handle("GET /api/permissions", moduleOnly(cfg, pm, "perm_admin", "admin", permH.Get))
+	authed.Handle("PUT /api/permissions", moduleOnly(cfg, pm, "perm_admin", "admin", permH.Update))
 
 	mux.Handle("/api/", middleware.Chain(authed,
 		middleware.Session(cfg, handle),
@@ -192,12 +203,7 @@ func newSPAHandler(distFS fs.FS) http.Handler {
 	})
 }
 
-// adminOnly 组合 handler 与运营管理员校验中间件（systemadmin / admin）。
-func adminOnly(cfg *config.Config, h http.HandlerFunc) http.Handler {
-	return middleware.Chain(h, middleware.RequireAdmin(cfg))
-}
-
-// systemAdminOnly 组合 handler 与系统管理员校验中间件。
-func systemAdminOnly(cfg *config.Config, h http.HandlerFunc) http.Handler {
-	return middleware.Chain(h, middleware.RequireSystemAdmin(cfg))
+// moduleOnly 组合 handler 与权限矩阵模块动作校验。
+func moduleOnly(cfg *config.Config, pm *permissions.Manager, module, action string, h http.HandlerFunc) http.Handler {
+	return middleware.Chain(h, middleware.RequireModule(cfg, pm, module, action))
 }

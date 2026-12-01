@@ -6,7 +6,6 @@ import (
 	"strconv"
 
 	"github.com/c1ngular/aiformly/internal/config"
-	"github.com/c1ngular/aiformly/internal/middleware"
 	"github.com/c1ngular/aiformly/internal/settings"
 )
 
@@ -70,11 +69,4 @@ func (h *Settings) Update(w http.ResponseWriter, r *http.Request) {
 		"entries_visibility": body.EntriesVisibility,
 		"first_day_of_week":  settings.FirstDayOfWeek(h.handle),
 	})
-}
-
-// canViewAllEntries 当前用户能否查看全部信息记录：管理员始终可以；
-// 普通用户由运行时设置 entries_visibility 决定（缺省 all）。
-// List / Get / Recent / 导出统一以此为准，保证各读取路径口径一致。
-func canViewAllEntries(handle *sql.DB, u *middleware.User) bool {
-	return u.IsAdmin() || settings.EntriesVisibility(handle) == settings.VisibilityAll
 }

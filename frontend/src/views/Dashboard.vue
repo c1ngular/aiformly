@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, nextTick } 
 import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { echarts, chartTheme, axisStyle, tooltipStyle } from '../charts'
+import { usePermissions } from '../composables/usePermissions'
 
 const router = useRouter()
 
@@ -14,8 +15,9 @@ const currentUser = (() => {
     return {}
   }
 })()
-// 管理员（admin 及以上）可见用户排行（后端同步校验）
-const isAdmin = computed(() => currentUser.role === 'admin' || currentUser.role === 'systemadmin')
+// 用户排行（后端按矩阵 users.view 同步校验）：按权限快照判定显隐
+const { can } = usePermissions()
+const isAdmin = computed(() => can('users', 'view'))
 
 // ========== 信息类型筛选（全部 + 各启用类型，联动全部统计） ==========
 const typeOptions = ref([]) // [{label, value}]

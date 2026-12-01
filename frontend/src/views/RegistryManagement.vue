@@ -3,24 +3,44 @@
     <t-card :title="activeTypeName">
       <template #actions>
         <t-space size="small">
-          <t-button
-            variant="outline"
-            theme="danger"
-            :disabled="licenseReadonly || !selectedRowKeys.length"
-            @click="batchDeleteVisible = true"
-          >
-            <template #icon><DeleteIcon /></template>
-            批量删除{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}
-          </t-button>
-          <t-button variant="outline" :disabled="!activeTypeId" @click="openExport">
-            <template #icon><DownloadIcon /></template>
-            导出 Excel
-          </t-button>
           <t-tooltip
-            :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
-            :disabled="!licenseReadonly"
+            content="没有删除该类型信息数据的权限"
+            :disabled="canOnType(activeTypeId, 'delete')"
           >
-            <t-button theme="primary" :disabled="licenseReadonly || !activeTypeId" @click="openCreate">
+            <t-button
+              variant="outline"
+              theme="danger"
+              :disabled="licenseReadonly || !canOnType(activeTypeId, 'delete') || !selectedRowKeys.length"
+              @click="batchDeleteVisible = true"
+            >
+              <template #icon><DeleteIcon /></template>
+              批量删除{{ selectedRowKeys.length ? `（${selectedRowKeys.length}）` : '' }}
+            </t-button>
+          </t-tooltip>
+          <t-tooltip
+            content="没有导出该类型信息数据的权限"
+            :disabled="canOnType(activeTypeId, 'export')"
+          >
+            <t-button
+              variant="outline"
+              :disabled="!canOnType(activeTypeId, 'export')"
+              @click="openExport"
+            >
+              <template #icon><DownloadIcon /></template>
+              导出 Excel
+            </t-button>
+          </t-tooltip>
+          <t-tooltip
+            :content="licenseReadonly
+              ? '授权已过期，系统为只读模式'
+              : '没有填报该类型信息数据的权限'"
+            :disabled="!licenseReadonly && canOnType(activeTypeId, 'create')"
+          >
+            <t-button
+              theme="primary"
+              :disabled="licenseReadonly || !canOnType(activeTypeId, 'create')"
+              @click="openCreate"
+            >
               <template #icon><AddIcon /></template>
               新增填报
             </t-button>
@@ -34,7 +54,7 @@
         <t-date-picker v-model="filters.from" clearable placeholder="起始日期" style="width: 150px" />
         <t-date-picker v-model="filters.to" clearable placeholder="截止日期" style="width: 150px" />
         <t-select
-          v-if="canManageAll"
+          v-if="canFilterByCreator"
           v-model="filters.created_by"
           clearable
           filterable
@@ -103,31 +123,30 @@
         <template #op="{ row }">
           <t-space size="small">
             <t-link theme="default" hover="color" @click="goDetail(row)">详情</t-link>
-            <template v-if="rowEditable(row)">
-              <t-tooltip
-                :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
-                :disabled="!licenseReadonly"
-              >
-                <t-link
-                  theme="primary"
-                  hover="color"
-                  :disabled="licenseReadonly"
-                  @click="openEdit(row)"
-                >编辑</t-link>
-              </t-tooltip>
-              <t-popconfirm
-                v-if="!licenseReadonly"
-                theme="danger"
-                :content="`确定删除「${entryLabel(row)}」吗？删除后不可恢复。`"
-                :confirm-btn="{ content: '删除', theme: 'danger' }"
-                @confirm="deleteEntry(row)"
-              >
-                <t-link theme="danger" hover="color">删除</t-link>
-              </t-popconfirm>
-              <t-tooltip v-else content="授权已过期，系统为只读模式">
-                <t-link theme="danger" hover="color" disabled>删除</t-link>
-              </t-tooltip>
-            </template>
+            <t-tooltip
+              v-if="rowEditable(row)"
+              :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
+              :disabled="!licenseReadonly"
+            >
+              <t-link
+                theme="primary"
+                hover="color"
+                :disabled="licenseReadonly"
+                @click="openEdit(row)"
+              >编辑</t-link>
+            </t-tooltip>
+            <t-popconfirm
+              v-if="rowDeletable(row) && !licenseReadonly"
+              theme="danger"
+              :content="`确定删除「${entryLabel(row)}」吗？删除后不可恢复。`"
+              :confirm-btn="{ content: '删除', theme: 'danger' }"
+              @confirm="deleteEntry(row)"
+            >
+              <t-link theme="danger" hover="color">删除</t-link>
+            </t-popconfirm>
+            <t-tooltip v-else-if="rowDeletable(row)" content="授权已过期，系统为只读模式">
+              <t-link theme="danger" hover="color" disabled>删除</t-link>
+            </t-tooltip>
           </t-space>
         </template>
         <template #empty>
@@ -416,6 +435,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, DeleteIcon, DownloadIcon } from 'tdesign-icons-vue-next'
 import api, { getCookie, getFirstDayOfWeek } from '../api/client'
 import { useEntryDisplay } from '../composables/useEntryDisplay'
+import { usePermissions } from '../composables/usePermissions'
 import { licenseReadonly } from '../api/license'
 import { themeMode } from '../theme'
 
@@ -448,14 +468,7 @@ const UPLOAD_ACCEPT = {
   archive: '.zip,.7z,.rar,.tar,.gz,.tgz,.bz2,.xz',
 }
 
-// 当前登录用户（登录时写入 localStorage）
-const myRole = (() => {
-  try {
-    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').role || 'normal'
-  } catch {
-    return 'normal'
-  }
-})()
+// 当前登录用户 ID（登录时写入 localStorage）；能力判断一律走权限快照
 const myId = (() => {
   try {
     return JSON.parse(localStorage.getItem('aiformly_user') || '{}').id
@@ -463,8 +476,10 @@ const myId = (() => {
     return null
   }
 })()
-// 运营管理员（admin 及以上）可操作全部记录；普通用户仅本人创建的
-const canManageAll = computed(() => myRole === 'admin' || myRole === 'systemadmin')
+const { canOnType, scopeOnType, isOwnAction } = usePermissions()
+// 创建者筛选下拉仅对拥有全部查看作用域的人展示（own 作用域下后端强制本人过滤）
+const canFilterByCreator = computed(() =>
+  activeTypeId.value ? scopeOnType(activeTypeId.value, 'view') === 'all' : false)
 
 // ========== 基础数据 ==========
 const registryTypes = ref([])
@@ -573,7 +588,10 @@ const columns = computed(() => {
 })
 
 // 行操作按权限/属主显示（服务端同样硬校验）
-const rowEditable = (row) => canManageAll.value || row.created_by === myId
+// 行内编辑/删除链接显隐：按类型级 update/delete 作用域（all → 可操作；
+// own → 仅本人记录；deny → 隐藏，后端同样 403 兜底）
+const rowEditable = (row) => isOwnAction(activeTypeId.value, 'update', row.created_by, myId)
+const rowDeletable = (row) => isOwnAction(activeTypeId.value, 'delete', row.created_by, myId)
 
 // 跳转信息详情页（所有可见该记录的用户均可查看）
 const goDetail = (row) => router.push(`/registry/${activeTypeId.value}/entry/${row.id}`)
@@ -976,7 +994,7 @@ function openCreate() {
 async function openEdit(row) {
   const detail = await api.get(`/api/entries/${row.id}`)
   // 深链直达时（详情页跳回），列表行可能不在当前页——按记录归属校验
-  if (!canManageAll.value && detail.created_by !== myId) {
+  if (!rowEditable(row) && detail.created_by !== myId) {
     MessagePlugin.error('只能编辑本人创建的信息记录')
     return
   }

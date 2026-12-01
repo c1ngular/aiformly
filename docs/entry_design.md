@@ -30,11 +30,14 @@ normal（普通用户）**，另有内置系统管理员
 | 系统管理 | ✗ | ✗ | ✓ |
 | 修改个人信息/改密 | 仅本人 | 仅本人 | 仅本人 |
 
-- 服务端：`RequireSystemAdmin`（类型 CRUD、系统管理）、`RequireAdmin`（用户管理、
-  字段/选项写、用户排行），handler 内再做层级校验；entries 登录即可 + owner/管理员校验
-- 前端：菜单按角色分段（全员：数据概览 + 每个启用类型的独立菜单项；运营管理员追加
-  用户/字段/选项管理；系统管理员追加类型/系统管理），行操作按 canManageAll（systemadmin/admin）
-  或属主渲染
+> 上表为**种子默认值**（= 历史行为，升级零变化）；每个格子均可配置并支持类型级覆盖，
+> 详见 permission_design.md。导出与查看同口径（「能看多少就能导多少」）。
+
+- 服务端：路由层按权限矩阵模块动作校验（`RequireModule`，`users.view/admin`、
+  `type_admin`、`field_admin`、`system` 等，种子=历史行为，详见 permission_design.md），
+  handler 内再做层级校验；entries 登录即可 + 矩阵作用域（own/all）+ 属主校验
+- 前端：菜单按权限快照分段（全员：数据概览 + 每个启用类型的独立菜单项；其余菜单按
+  快照格子显隐），行操作按 `isOwnAction`（update/delete 作用域 + 属主）渲染
 
 ## 2. API
 
@@ -43,8 +46,8 @@ normal（普通用户）**，另有内置系统管理员
 | `GET /api/registry-types/{id}/entries` | 登录 | 分页列表。query：`page`/`page_size`（默认 1/20，≤100）、`from`/`to`（created_at 范围）、`f_{field_id}={value}`（字段筛选）、`q`（text/textarea/url/email LIKE）、`sort`/`order`（列排序，见下） |
 | `POST /api/registry-types/{id}/entries` | 登录 | `{values: {field_id: value}}` |
 | `GET /api/entries/{id}` | 登录 | 详情含 created_by_name/updated_by_name |
-| `PUT /api/entries/{id}` | owner/admin | 全量更新启用字段的 values；停用字段存量值保留；未变更值原样放行（grandfathered），updated_by 刷新 |
-| `DELETE /api/entries/{id}` | owner/admin | values 随 CASCADE |
+| `PUT /api/entries/{id}` | update 作用域（own=owner / all） | 全量更新启用字段的 values；停用字段存量值保留；未变更值原样放行（grandfathered），updated_by 刷新 |
+| `DELETE /api/entries/{id}` | delete 作用域（own=owner / all） | values 随 CASCADE |
 
 用户管理（管理员及以上，层级受限）：`GET/POST /api/users`、`PUT /api/users/{id}`（资料/角色/状态）、
 `PUT /api/users/{id}/password`（重置并强制下线）、`DELETE /api/users/{id}`（内置管理员
