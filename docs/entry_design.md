@@ -34,7 +34,7 @@ normal（普通用户）**，另有内置系统管理员
 > 详见 permission_design.md。导出与查看同口径（「能看多少就能导多少」）。
 
 - 服务端：路由层按权限矩阵模块动作校验（`RequireModule`，`users.view/admin`、
-  `type_admin`、`field_admin`、`system` 等，种子=历史行为，详见 permission_design.md），
+  `type_admin`、`field_admin`、`option_admin`、`system` 等，种子=历史行为，详见 permission_design.md），
   handler 内再做层级校验；entries 登录即可 + 矩阵作用域（own/all）+ 属主校验
 - 前端：菜单按权限快照分段（全员：数据概览 + 每个启用类型的独立菜单项；其余菜单按
   快照格子显隐），行操作按 `isOwnAction`（update/delete 作用域 + 属主）渲染

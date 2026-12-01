@@ -135,7 +135,7 @@ onMounted(async () => {
 const adminMenus = computed(() => [
   can('users', 'view') && { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   can('field_admin') && { path: '/fields', title: '字段管理', icon: () => ViewColumnIcon },
-  can('field_admin') && { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
+  can('option_admin') && { path: '/options', title: '选项管理', icon: () => CheckCircleIcon },
 ].filter(Boolean))
 const licenseMenus = computed(() =>
   can('license') && licenseLoaded.value && licenseState.value !== 'disabled'

@@ -80,18 +80,18 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	authed.Handle("PUT /api/fields/{id}", moduleOnly(cfg, pm, "field_admin", "admin", fieldsH.Update))
 	authed.Handle("DELETE /api/fields/{id}", moduleOnly(cfg, pm, "field_admin", "admin", fieldsH.Delete))
 
-	// 选项集/选项管理（按矩阵 field_admin.admin 校验；选项读取为登录即可：填报表单渲染需要）
+	// 选项集/选项管理（按矩阵 option_admin.admin 校验；选项读取为登录即可：填报表单渲染需要）
 	optsH := api.NewOptions(cfg, handle)
-	authed.Handle("GET /api/option-sets", moduleOnly(cfg, pm, "field_admin", "admin", optsH.ListSets))
+	authed.Handle("GET /api/option-sets", moduleOnly(cfg, pm, "option_admin", "admin", optsH.ListSets))
 	authed.HandleFunc("GET /api/option-sets/{id}", optsH.GetSet)
-	authed.Handle("POST /api/option-sets", moduleOnly(cfg, pm, "field_admin", "admin", optsH.CreateSet))
-	authed.Handle("PUT /api/option-sets/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.UpdateSet))
-	authed.Handle("DELETE /api/option-sets/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.DeleteSet))
+	authed.Handle("POST /api/option-sets", moduleOnly(cfg, pm, "option_admin", "admin", optsH.CreateSet))
+	authed.Handle("PUT /api/option-sets/{id}", moduleOnly(cfg, pm, "option_admin", "admin", optsH.UpdateSet))
+	authed.Handle("DELETE /api/option-sets/{id}", moduleOnly(cfg, pm, "option_admin", "admin", optsH.DeleteSet))
 	authed.HandleFunc("GET /api/option-sets/{id}/options", optsH.ListOptions)
-	authed.Handle("POST /api/option-sets/{id}/options", moduleOnly(cfg, pm, "field_admin", "admin", optsH.CreateOptions))
-	authed.Handle("PUT /api/option-sets/{id}/options/sort", moduleOnly(cfg, pm, "field_admin", "admin", optsH.Sort))
-	authed.Handle("PUT /api/options/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.UpdateOption))
-	authed.Handle("DELETE /api/options/{id}", moduleOnly(cfg, pm, "field_admin", "admin", optsH.DeleteOption))
+	authed.Handle("POST /api/option-sets/{id}/options", moduleOnly(cfg, pm, "option_admin", "admin", optsH.CreateOptions))
+	authed.Handle("PUT /api/option-sets/{id}/options/sort", moduleOnly(cfg, pm, "option_admin", "admin", optsH.Sort))
+	authed.Handle("PUT /api/options/{id}", moduleOnly(cfg, pm, "option_admin", "admin", optsH.UpdateOption))
+	authed.Handle("DELETE /api/options/{id}", moduleOnly(cfg, pm, "option_admin", "admin", optsH.DeleteOption))
 
 	// 字段类型目录（登录即可：字段管理页与填报表单复用）
 	authed.HandleFunc("GET /api/field-types", api.FieldTypesList)

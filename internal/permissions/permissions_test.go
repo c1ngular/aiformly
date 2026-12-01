@@ -59,6 +59,12 @@ func TestSeedDefaultsMatchLegacy(t *testing.T) {
 	if v := DefaultValue(RoleAdmin, ModuleFields, "admin"); v != ValueAllow {
 		t.Errorf("admin field_admin.admin = %s, want allow（历史：adminOnly）", v)
 	}
+	if v := DefaultValue(RoleAdmin, ModuleOptions, "admin"); v != ValueAllow {
+		t.Errorf("admin option_admin.admin = %s, want allow（0018 拆分种子与 field_admin 同值）", v)
+	}
+	if v := DefaultValue(RoleNormal, ModuleOptions, "admin"); v != ValueDeny {
+		t.Errorf("user option_admin.admin = %s, want deny", v)
+	}
 	if v := DefaultValue(RoleNormal, ModuleUsers, "view"); v != ValueDeny {
 		t.Errorf("user users.view = %s, want deny（历史：adminOnly）", v)
 	}

@@ -8,7 +8,7 @@ const routes = [
   { path: '/dashboard', name: 'dashboard', meta: { title: '数据概览' }, component: () => import('../views/Dashboard.vue') },
   { path: '/users', name: 'users', meta: { title: '用户管理', perm: 'users.view' }, component: () => import('../views/UserManagement.vue') },
   { path: '/fields', name: 'fields', meta: { title: '字段管理', perm: 'field_admin' }, component: () => import('../views/FieldManagement.vue') },
-  { path: '/options', name: 'options', meta: { title: '选项管理', perm: 'field_admin' }, component: () => import('../views/OptionManagement.vue') },
+  { path: '/options', name: 'options', meta: { title: '选项管理', perm: 'option_admin' }, component: () => import('../views/OptionManagement.vue') },
   { path: '/types', name: 'types', meta: { title: '类型管理', perm: 'type_admin' }, component: () => import('../views/TypeManagement.vue') },
   // 信息数据页按类型路由：/registry/:typeId（动态菜单每类型一项）；
   // /registry 无参数时由页面内部重定向到第一个启用类型

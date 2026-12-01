@@ -1,8 +1,8 @@
 # AIFormly 权限设计（角色三分 + 可配置权限矩阵）
 
-> 状态：设计定稿（2026-12-01），已实施（迁移 0017）。
+> 状态：设计定稿（2026-12-01），已实施（迁移 0017、0018）。
 > 演进：0007 角色三分引入；0009 信息数据可见性运行时开关；0015 角色改名 `superadmin` → `systemadmin`；
-> 0017 权限矩阵（模块级「角色×模块×动作」+ 类型级填报动作覆盖）。
+> 0017 权限矩阵（模块级「角色×模块×动作」+ 类型级填报动作覆盖）；0018 字段/选项管理拆分为两个独立模块。
 > 关联：entry_design.md（信息数据）、field_design.md（字段）、license_design.md（授权降级）。
 
 ## 1. 目标与原则
@@ -42,7 +42,8 @@
 |---|---|---|
 | `entries` 信息填报 | view 查看 / create 填报 / update 编辑 / delete 删除 / export 导出 | view/create/export：allow-deny；update/delete：deny-own-all |
 | `type_admin` 信息类型管理 | admin | allow-deny |
-| `field_admin` 字段与选项管理 | admin | allow-deny |
+| `field_admin` 字段管理（字段 CRUD/排序） | admin | allow-deny |
+| `option_admin` 选项管理（选项集/选项 CRUD/排序，0018 由 field_admin 拆分） | admin | allow-deny |
 | `users` 用户管理 | view 查看 / admin 管理 | allow-deny |
 | `system` 系统管理（审计/会话/备份/设置/状态/维护） | admin | allow-deny |
 | `license` 授权管理（续期上传） | admin | allow-deny |
@@ -62,6 +63,7 @@
 | entries.export | allow | allow | 与查看同口径 |
 | type_admin.admin | deny | deny | 原 systemAdminOnly |
 | field_admin.admin | **allow** | deny | 原 adminOnly |
+| option_admin.admin | **allow** | deny | 原 adminOnly（0018 拆分，种子与 field_admin 同值） |
 | users.view / users.admin | **allow / allow** | deny / deny | 原 adminOnly |
 | system.admin | deny | deny | 原 systemAdminOnly |
 | license.admin | **allow** | deny | 原 adminOnly（续期通道） |
@@ -127,7 +129,7 @@
   "modules": {
     "entries": {"view": "own", "create": "allow", "update": "own", "delete": "own", "export": "allow"},
     "users": {"view": "deny", "admin": "deny"},
-    "type_admin": "deny", "field_admin": "deny", "system": "deny",
+    "type_admin": "deny", "field_admin": "deny", "option_admin": "deny", "system": "deny",
     "license": "deny", "backups": "deny", "perm_admin": "deny"
   },
   "types": {"3": {"view": "own", "export": "deny"}}
@@ -162,5 +164,5 @@
 | 快照注入 | `internal/api/auth_handler.go`（login/me 内联 + `MyPermissions` 兜底端点） |
 | 类型 config | `internal/api/registry_handler.go`（config 列读写 + permissions 校验） |
 | 前端权限源 | `frontend/src/composables/usePermissions.js`（唯一 store） |
-| 迁移 | `migrations/0017_permission_matrix.sql`（矩阵表+种子、registry_types.config 列） |
+| 迁移 | `migrations/0017_permission_matrix.sql`（矩阵表+种子、registry_types.config 列）；`migrations/0018_option_admin_module.sql`（option_admin 模块拆分种子） |
 | 历史迁移 | 0007 角色三分、0009 可见性开关、0015 角色改名 |

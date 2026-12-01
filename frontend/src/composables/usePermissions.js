@@ -8,7 +8,7 @@ import api from '../api/client'
 const state = reactive({
   loaded: false,
   // modules: { entries: {view,create,update,delete,export}, users: {view,admin},
-  //            type_admin/field_admin/system/license/backups/perm_admin: 'allow'|'deny' }
+  //            type_admin/field_admin/option_admin/system/license/backups/perm_admin: 'allow'|'deny' }
   modules: {},
   // types: { [typeId]: {view,create,update,delete,export} }（已按类型覆盖>模块默认合并）
   types: {},

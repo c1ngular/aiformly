@@ -29,14 +29,15 @@ const (
 
 // 模块标识（前端快照与矩阵编辑页共用同一套键）。
 const (
-	ModuleEntries   = "entries"     // 信息填报：view/create/update/delete/export
-	ModuleTypeAdmin = "type_admin"  // 信息类型管理
-	ModuleFields    = "field_admin" // 字段与选项集管理（写操作）
-	ModuleUsers     = "users"       // 用户管理：view（列表查看）/ admin（增删改）
-	ModuleSystem    = "system"      // 系统管理（设置/审计/会话/状态/维护）
-	ModuleLicense   = "license"     // 授权管理（续期上传）
-	ModuleBackups   = "backups"     // 备份与恢复
-	ModulePermAdmin = "perm_admin"  // 权限矩阵编辑（admin 角色仅可编辑 user 行）
+	ModuleEntries   = "entries"      // 信息填报：view/create/update/delete/export
+	ModuleTypeAdmin = "type_admin"   // 信息类型管理
+	ModuleFields    = "field_admin"  // 字段管理（字段 CRUD/排序，写操作）
+	ModuleOptions   = "option_admin" // 选项管理（选项集/选项 CRUD/排序，写操作）
+	ModuleUsers     = "users"        // 用户管理：view（列表查看）/ admin（增删改）
+	ModuleSystem    = "system"       // 系统管理（设置/审计/会话/状态/维护）
+	ModuleLicense   = "license"      // 授权管理（续期上传）
+	ModuleBackups   = "backups"      // 备份与恢复
+	ModulePermAdmin = "perm_admin"   // 权限矩阵编辑（admin 角色仅可编辑 user 行）
 )
 
 // action 描述一个可配置动作：允许的取值与展示文案。
@@ -69,7 +70,10 @@ var Catalog = []module{
 	{Name: ModuleTypeAdmin, Label: "信息类型管理", Actions: []action{
 		{Name: "admin", Label: "管理", Values: valuesAllowDeny},
 	}},
-	{Name: ModuleFields, Label: "字段与选项管理", Actions: []action{
+	{Name: ModuleFields, Label: "字段管理", Actions: []action{
+		{Name: "admin", Label: "管理", Values: valuesAllowDeny},
+	}},
+	{Name: ModuleOptions, Label: "选项管理", Actions: []action{
 		{Name: "admin", Label: "管理", Values: valuesAllowDeny},
 	}},
 	{Name: ModuleUsers, Label: "用户管理", Actions: []action{
@@ -102,6 +106,7 @@ var seeds = map[string]map[string]string{
 		ModuleEntries + ".export":  ValueAllow,
 		ModuleTypeAdmin + ".admin": ValueDeny,
 		ModuleFields + ".admin":    ValueAllow,
+		ModuleOptions + ".admin":   ValueAllow,
 		ModuleUsers + ".view":      ValueAllow,
 		ModuleUsers + ".admin":     ValueAllow,
 		ModuleSystem + ".admin":    ValueDeny,
@@ -117,6 +122,7 @@ var seeds = map[string]map[string]string{
 		ModuleEntries + ".export":  ValueAllow,
 		ModuleTypeAdmin + ".admin": ValueDeny,
 		ModuleFields + ".admin":    ValueDeny,
+		ModuleOptions + ".admin":   ValueDeny,
 		ModuleUsers + ".view":      ValueDeny,
 		ModuleUsers + ".admin":     ValueDeny,
 		ModuleSystem + ".admin":    ValueDeny,
