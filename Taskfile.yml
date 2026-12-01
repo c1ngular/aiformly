@@ -25,15 +25,19 @@ tasks:
 
   # ---------- 测试 ----------
   test:
-    desc: 后端 go test + 前端构建检查
-    deps: [test:go, test:frontend]
+    desc: 前端单测+构建 → 后端全量 go test（串行：路由测试依赖内嵌 dist）
+    cmds:
+      - task: test:frontend
+      - task: test:go
   test:go:
     desc: 运行全部 Go 测试
     cmd: go test ./...
   test:frontend:
-    desc: 前端构建检查（暂无测试框架，构建即编译验证）
+    desc: 前端 composables 单测（vitest）+ 构建检查
     dir: frontend
-    cmd: npm run build
+    cmds:
+      - npm run test
+      - npm run build
   vet:
     desc: go vet 静态检查
     cmd: go vet ./...
