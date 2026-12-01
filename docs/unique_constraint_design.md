@@ -71,14 +71,15 @@ DROP INDEX IF EXISTS idx_ev_uniq_<field_id>;
 
 ## 3. users 联系方式唯一
 
-`users.email / users.phone` 此前只有格式校验，无唯一约束。补 partial unique index（空值豁免——联系方式是可选资料）：
+`users.email / users.phone` 是可选资料，补 partial unique index（空值豁免），由 **0020 迁移**落地：
 
 ```sql
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email COLLATE NOCASE) WHERE email <> '';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users (phone) WHERE phone <> '';
+CREATE UNIQUE INDEX idx_users_email ON users (email COLLATE NOCASE) WHERE email <> '';
+CREATE UNIQUE INDEX idx_users_phone ON users (phone) WHERE phone <> '';
 ```
 
-- **fail-open 守护式创建**（在 Go 层执行，不进纯 SQL 迁移）：先查存量重复，有则跳过并打显著日志（应用照常启动），下次重启自动重试。应用永不因历史脏数据拒启。
+- **存量去重后强制建索引**（0020，取代此前的 fail-open 守护式创建）：迁移先把重复联系方式置空（同邮箱按 NOCASE、同手机号仅保留最早账号，其余即「未填写」），随后无条件创建索引——唯一性不依赖启动时机，应用不会因历史脏数据拒启。旧 fail-open 方案在存量重复时会静默失去唯一性且永不自愈，已随 0020 移除（`PostMigrate` 仅保留 `PRAGMA optimize`）。
+- 邮箱按 `COLLATE NOCASE` 判重（大小写不同视为同一邮箱），与冲突定位查询同口径。
 - Create/Update 捕获冲突后细分报错（查询定位冲突列）："用户名已存在" / "该邮箱已被其他用户使用" / "该手机号已被其他用户使用"。
 
 ## 4. uploads 落盘名兜底

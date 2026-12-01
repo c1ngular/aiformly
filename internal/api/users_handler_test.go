@@ -406,6 +406,41 @@ func TestUUsersCreateDuplicateUsername(t *testing.T) {
 	}
 }
 
+// TestUUsersCreateEmailPhoneUnique 0020 起邮箱/手机号有部分唯一索引，
+// 0020 前 uniqueConflictMessage 的邮箱/手机号分支因约束不存在而不可达。
+func TestUUsersCreateEmailPhoneUnique(t *testing.T) {
+	handle := newUUsersDB(t)
+	h := newUUsers(t, handle)
+	ops := &middleware.User{ID: 2, Username: "ops", Role: middleware.RoleAdmin}
+
+	// 邮箱与 ops 完全相同
+	rec := getUUsersCall(t, h, "create", "", ops,
+		`{"username":"eve1","password":"SafePass123456","display_name":"甲","email":"ops@x.com","phone":"13900000001"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "该邮箱已被其他用户使用") {
+		t.Errorf("重复邮箱: code=%d body=%s, want 409 该邮箱已被其他用户使用", rec.Code, rec.Body.String())
+	}
+	// 邮箱大小写不同（索引 NOCASE，与冲突定位查询同口径）
+	rec = getUUsersCall(t, h, "create", "", ops,
+		`{"username":"eve2","password":"SafePass123456","display_name":"乙","email":"Carol@X.COM","phone":"13900000002"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "该邮箱已被其他用户使用") {
+		t.Errorf("邮箱大小写冲突: code=%d body=%s, want 409 该邮箱已被其他用户使用", rec.Code, rec.Body.String())
+	}
+	// 手机号与 carol 相同
+	rec = getUUsersCall(t, h, "create", "", ops,
+		`{"username":"eve3","password":"SafePass123456","display_name":"丙","email":"eve3@x.com","phone":"13800000003"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "该手机号已被其他用户使用") {
+		t.Errorf("重复手机号: code=%d body=%s, want 409 该手机号已被其他用户使用", rec.Code, rec.Body.String())
+	}
+	// 邮箱留空不受唯一性约束（部分索引 WHERE <> ''；手机号为必填项）
+	for i, name := range []string{"blank1", "blank2"} {
+		rec = getUUsersCall(t, h, "create", "", ops,
+			`{"username":"`+name+`","password":"SafePass123456","display_name":"`+name+`","phone":"1390000001`+string(rune('0'+i))+`"}`)
+		if rec.Code != http.StatusOK {
+			t.Errorf("留空邮箱的用户 %d 应创建成功: code=%d body=%s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 // TestUUsersUpdateBySystemAdmin 系统管理员编辑普通用户：落库生效、审计含变更明细。
 func TestUUsersUpdateBySystemAdmin(t *testing.T) {
 	handle := newUUsersDB(t)
