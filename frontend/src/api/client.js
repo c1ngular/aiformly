@@ -121,6 +121,11 @@ async function request(method, path, body) {
     if (res.status === 401) {
       handleUnauthorized()
     }
+    // 403 快照纠偏：权限被管理员调整后本地快照可能过期（UI 仍显示入口
+    // 但请求被拒），触发全局刷新事件让 BasicLayout 重拉 /api/me/permissions
+    if (res.status === 403 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aiformly:permissions-change'))
+    }
     // message 优先：只读守卫等中间件返回 {error: 机器码, message: 人类文案} 双字段
     throw new Error(data.message || data.error || '请求失败')
   }

@@ -83,8 +83,12 @@ async function loadRegistryTypes() {
   }
 }
 window.addEventListener('aiformly:types-change', loadRegistryTypes)
-// 权限矩阵保存后刷新快照（菜单即时重算，无需整页刷新）
-window.addEventListener('aiformly:permissions-change', () => refreshPermissions())
+// 权限矩阵保存后刷新快照（菜单即时重算，无需整页刷新）；
+// 类型列表按可见范围过滤下发，权限变化可能增减菜单项，一并重拉
+window.addEventListener('aiformly:permissions-change', () => {
+  refreshPermissions()
+  loadRegistryTypes()
+})
 
 // ========== 深色/浅色模式 ==========
 const isDark = ref(getTheme() === 'dark')

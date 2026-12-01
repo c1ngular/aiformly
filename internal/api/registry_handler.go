@@ -16,10 +16,11 @@ import (
 type Registry struct {
 	cfg    *config.Config
 	handle *sql.DB
+	pm     *permissions.Manager
 }
 
-func NewRegistry(cfg *config.Config, handle *sql.DB) *Registry {
-	return &Registry{cfg: cfg, handle: handle}
+func NewRegistry(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Registry {
+	return &Registry{cfg: cfg, handle: handle, pm: pm}
 }
 
 type RegistryType struct {
@@ -46,7 +47,13 @@ func (h *Registry) typeConfigOrDefault(typeID int64) string {
 }
 
 // List GET /api/registry-types
+// 类型管理视角（systemadmin 或矩阵 type_admin 非 deny）：返回全部类型
+// （含停用）。其余调用者：仅返回启用且可见范围非 deny 的类型——菜单/
+// 列表页数据与 entries.view 作用域同口径，deny 类型不出现在菜单。
 func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	canManageTypes := u.IsSystemAdmin() ||
+		h.pm.Access(u.Role, permissions.ModuleTypeAdmin, "admin") != permissions.ValueDeny
 	rows, err := h.handle.Query(`
 		SELECT rt.id, rt.code, rt.name, rt.description, rt.sort_order, rt.enabled,
 		       COALESCE(NULLIF(rt.config, ''), '{}'), rt.created_at, rt.updated_at, COUNT(f.id)
@@ -72,6 +79,14 @@ func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 		}
 		t.Enabled = enabled == 1
 		t.Config = json.RawMessage(config)
+		if !canManageTypes {
+			// 非类型管理视角：停用类型不可用；可见范围 deny 的类型剔除
+			//（菜单/数据页数据源同口径，后端唯一真相）
+			if !t.Enabled ||
+				h.pm.EntryScope(u.Role, permissions.ParseTypeConfig(config), "view") == permissions.ValueDeny {
+				continue
+			}
+		}
 		list = append(list, t)
 	}
 	if err := rows.Err(); err != nil {

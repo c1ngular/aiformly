@@ -127,6 +127,7 @@ view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
 | 接口 | 说明 |
 |---|---|
 | `GET /api/me/permissions` | 当前用户有效权限快照（登录响应与 `/api/auth/me` 已内联同构数据，此为兜底/刷新路径） |
+| `GET /api/registry-types` | 类型列表**按视角下发**：类型管理视角（systemadmin 或 type_admin 非 deny）返回全部（含停用）；其余角色仅返回启用且可见范围非 deny 的类型——菜单/数据页与 view 作用域同口径，deny 类型不出现在菜单 |
 | `GET /api/permissions` | 矩阵全量（含种子缺省补全）+ 动作目录；需 `perm_admin` |
 | `PUT /api/permissions` | `{"role","cells"}` 整行替换 + 校验 + 审计 + Reload；需 `perm_admin` + 行级层级规则 |
 | 类型级 | 随类型 Create/Update（`permissions` 字段；Update 未提供 = 保持存量） |

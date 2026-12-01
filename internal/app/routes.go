@@ -66,7 +66,7 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 
 	// 信息类型（按矩阵 type_admin.admin 校验）
 	// List 为登录即可：动态菜单与填报页需要类型列表
-	regH := api.NewRegistry(cfg, handle)
+	regH := api.NewRegistry(cfg, handle, pm)
 	authed.HandleFunc("GET /api/registry-types", regH.List)
 	authed.Handle("POST /api/registry-types", moduleOnly(cfg, pm, "type_admin", "admin", regH.Create))
 	authed.Handle("PUT /api/registry-types/{id}", moduleOnly(cfg, pm, "type_admin", "admin", regH.Update))
