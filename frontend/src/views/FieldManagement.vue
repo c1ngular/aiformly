@@ -146,6 +146,7 @@ async function onEnabledChange(row, val) {
       unique: row.unique,
       option_set_id: row.option_set_id,
       config: row.config,
+      visibility: row.visibility || null,
       sort_order: row.sort_order,
       enabled: val,
     })
@@ -454,6 +455,7 @@ function openCreate() {
     enabled: true,
   })
   resetConfig('text')
+  resetVisibility()
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
 }
@@ -475,6 +477,7 @@ function openEdit(row) {
   // config 由后端以 json.RawMessage 输出（API 返回即对象），
   // 且迁移 0014 + NormalizeConfig 保证与 schema 键集一致，直接展开严格读值
   form.config = { ...row.config }
+  loadVisibility(row)
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
 }
@@ -503,6 +506,7 @@ async function onSave() {
     unique: showUnique.value ? form.unique : false,
     option_set_id: showOptionSet.value ? form.option_set_id : null,
     config: form.config,
+    visibility: buildVisibility(),
     enabled: form.enabled,
   }
   saving.value = true
@@ -524,6 +528,89 @@ async function onSave() {
   } finally {
     saving.value = false
   }
+}
+
+// ========== 显示条件（fields.visibility，迁移 0021） ==========
+// 条件字段仅当源字段（同类型、启用、select/multiselect/switch）的值命中
+// 勾选取值时显示；源字段自身不得再配置条件（禁链式，与服务端校验一致）。
+const visEnabled = ref(false)
+const visSourceId = ref(null)
+const visValues = ref([])
+const visChoices = ref([]) // 条件取值可选项 [{value,label}]
+
+const SWITCH_VIS_CHOICES = [
+  { value: '1', label: '是' },
+  { value: '0', label: '否' },
+]
+
+// 合法源字段：非自身、启用、可选值类型、自身无条件、select/multiselect 挂了选项集
+const visSourceOptions = computed(() =>
+  fields.value
+    .filter(
+      (f) =>
+        f.id !== editingId.value &&
+        f.enabled &&
+        ['select', 'multiselect', 'switch'].includes(f.field_type) &&
+        !f.visibility?.source_field_id &&
+        (f.field_type === 'switch' || f.option_set_id != null),
+    )
+    .map((f) => ({ value: f.id, label: `${f.name}（${typeLabel(f.field_type)}）` })),
+)
+
+// 源字段 → 取值候选：是否=固定两项；单选/多选拉选项集启用项
+async function syncVisChoices() {
+  const id = visSourceId.value
+  if (!id) {
+    visChoices.value = []
+    return
+  }
+  const src = fields.value.find((f) => f.id === id)
+  if (!src) {
+    visChoices.value = []
+    return
+  }
+  if (src.field_type === 'switch') {
+    visChoices.value = SWITCH_VIS_CHOICES
+    return
+  }
+  try {
+    const list = await api.get(`/api/option-sets/${src.option_set_id}/options`)
+    if (visSourceId.value === id) {
+      visChoices.value = list.filter((o) => o.enabled).map((o) => ({ value: o.value, label: o.label }))
+    }
+  } catch {
+    visChoices.value = []
+  }
+}
+
+watch(visSourceId, () => {
+  visValues.value = []
+  syncVisChoices()
+})
+
+function resetVisibility() {
+  visEnabled.value = false
+  visSourceId.value = null
+  visValues.value = []
+  visChoices.value = []
+}
+
+// 编辑回显：条件对象 → 表单状态（取值候选按需异步拉取）
+function loadVisibility(row) {
+  resetVisibility()
+  const cond = row.visibility
+  if (!cond?.source_field_id) return
+  visEnabled.value = true
+  visSourceId.value = cond.source_field_id
+  visValues.value = [...(cond.values || [])]
+  syncVisChoices()
+}
+
+function buildVisibility() {
+  if (visEnabled.value && visSourceId.value && visValues.value.length) {
+    return { source_field_id: visSourceId.value, values: [...visValues.value] }
+  }
+  return null
 }
 
 // ========== 初始化 ==========
@@ -852,6 +939,32 @@ onMounted(async () => {
               :resolvers="previewResolvers"
             />
           </div>
+        </div>
+        <!-- 显示条件卡：条件字段仅当源字段值命中时显示（迁移 0021） -->
+        <div class="config-card">
+          <div class="config-card-title">显示条件</div>
+          <div class="config-card-hint">
+            配置后本字段仅当所选源字段（单选/多选/是否）的值命中勾选项时显示；隐藏时不参与必填校验，详情/打印/导出仍展示存量值
+          </div>
+          <t-form-item label="启用条件" name="visibility">
+            <t-switch v-model="visEnabled" />
+          </t-form-item>
+          <template v-if="visEnabled">
+            <t-form-item label="源字段">
+              <t-select
+                v-model="visSourceId"
+                :options="visSourceOptions"
+                placeholder="选择源字段"
+              />
+            </t-form-item>
+            <t-form-item v-if="visSourceId" label="命中取值">
+              <t-checkbox-group v-model="visValues">
+                <t-checkbox v-for="c in visChoices" :key="c.value" :value="c.value">
+                  {{ c.label }}
+                </t-checkbox>
+              </t-checkbox-group>
+            </t-form-item>
+          </template>
         </div>
         <t-form-item label="启用" name="enabled">
           <t-switch v-model="form.enabled" />

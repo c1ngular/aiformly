@@ -605,7 +605,7 @@ func (h *Entries) entryWithScope(w http.ResponseWriter, r *http.Request, action 
 func (h *Entries) loadEnabledFields(typeID int64) ([]Field, error) {
 	rows, err := h.handle.Query(`
 		SELECT id, registry_type_id, key, name, field_type, required, unique_flag,
-		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, default_value
+		       option_set_id, config, sort_order, enabled, created_at, updated_at, tips, default_value, visibility
 		FROM fields WHERE registry_type_id = ? AND enabled = 1
 		ORDER BY sort_order, id`, typeID)
 	if err != nil {
@@ -650,7 +650,8 @@ func valueUnchanged(fieldType, oldV, newV string) bool {
 }
 
 // validateValues 校验提交的字段值：
-// 未知 field_id 拒绝；required 空值拒绝；非必填空值跳过（不写行）；
+// 未知 field_id 拒绝；required 仅对「当前可见」字段强制（显示条件未命中的
+// 条件字段视为隐藏，空值跳过不写行，语义见迁移 0021）；非必填空值跳过；
 // 与存量值相同的字段原样放行（grandfathered：定义层演进不追溯历史事实）；
 // fieldNamesOf 字段 id → 名称映射，供唯一冲突报错定位到具体字段。
 func fieldNamesOf(enabled []Field) map[int64]string {
@@ -670,12 +671,27 @@ func entryValueErrMsg(err error, fieldName string) (string, bool) {
 	return "写入字段值失败", false
 }
 
+// visibleNow 计算本次提交下各字段是否可见：无条件恒显示；条件字段按源字段
+// 的提交值判断（源值为空 → 条件不满足 → 隐藏）。隐藏字段不强制 required。
+func visibleNow(enabled []Field, values map[string]string) map[int64]bool {
+	out := make(map[int64]bool, len(enabled))
+	for _, f := range enabled {
+		if f.Visibility == nil {
+			out[f.ID] = true
+			continue
+		}
+		out[f.ID] = f.Visibility.Matches(values[strconv.FormatInt(f.Visibility.SourceFieldID, 10)])
+	}
+	return out
+}
+
 // 变更的值逐字段 ValidateValueFull；richtext 净化。返回 fieldID → 入库值。
 func (h *Entries) validateValues(enabled []Field, values map[string]string, old map[int64]string) (map[int64]string, error) {
 	byID := make(map[int64]Field, len(enabled))
 	for _, f := range enabled {
 		byID[f.ID] = f
 	}
+	visible := visibleNow(enabled, values)
 	clean := make(map[int64]string, len(values))
 	for key, value := range values {
 		fieldID, err := strconv.ParseInt(key, 10, 64)
@@ -688,10 +704,10 @@ func (h *Entries) validateValues(enabled []Field, values map[string]string, old 
 		}
 		value = strings.TrimSpace(value)
 		if value == "" {
-			if f.Required {
+			if f.Required && visible[fieldID] {
 				return nil, fmt.Errorf("字段 %s 为必填项", f.Name)
 			}
-			continue // 非必填空值不写行
+			continue // 非必填/隐藏字段的空值不写行
 		}
 		// 与存量相同的值原样放行（含引用已停用选项的历史值）；
 		// 仅变更的值要求符合当前 schema
@@ -718,9 +734,9 @@ func (h *Entries) validateValues(enabled []Field, values map[string]string, old 
 		}
 		clean[fieldID] = value
 	}
-	// 漏提交的必填字段
+	// 漏提交的必填字段（隐藏的条件字段不强制）
 	for _, f := range enabled {
-		if f.Required {
+		if f.Required && visible[f.ID] {
 			if _, ok := clean[f.ID]; !ok {
 				return nil, fmt.Errorf("字段 %s 为必填项", f.Name)
 			}

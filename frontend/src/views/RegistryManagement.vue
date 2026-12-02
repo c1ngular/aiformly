@@ -231,9 +231,10 @@
         <t-form-item
           v-for="f in fields"
           :key="f.id"
+          v-show="fieldVisible(f)"
           :label="f.name"
           :name="String(f.id)"
-          :required-mark="f.required"
+          :required-mark="f.required && fieldVisible(f)"
           :help="f.tips || undefined"
         >
           <!-- 文本类 -->
@@ -435,6 +436,7 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, DeleteIcon, DownloadIcon } from 'tdesign-icons-vue-next'
 import api, { getCookie, getFirstDayOfWeek } from '../api/client'
 import { useEntryDisplay } from '../composables/useEntryDisplay'
+import { useFieldVisibility } from '../composables/useFieldVisibility'
 import { usePermissions } from '../composables/usePermissions'
 import { licenseReadonly } from '../api/license'
 import { themeMode } from '../theme'
@@ -728,6 +730,25 @@ const formRef = ref(null)
 const formModel = reactive({}) // fieldId -> 表单值（类型各异：string/array/number）
 const uploadNames = reactive({}) // uploadId -> 原始文件名（表单标签展示用；编辑回显时拿不到名字则回退 文件 #id）
 
+// 条件字段可见性（fields.visibility，迁移 0021）：字段仅在源字段值命中条件
+// 时渲染；由可见转隐藏即清空表单值（类型感知），保证陈旧值不随表单提交、
+// 与服务端「隐藏字段空值跳过」的校验口径一致。
+const { isVisible: fieldVisible } = useFieldVisibility(
+  fields,
+  (id) => formModel[id],
+  (id) => {
+    const f = fields.value.find((x) => x.id === id)
+    if (!f) return
+    if (isUpload(f) || f.field_type === 'multiselect' || (f.field_type === 'user' && configOf(f).multiple === 1)) {
+      formModel[id] = []
+    } else if (f.field_type === 'richtext') {
+      formModel[id] = ''
+    } else {
+      formModel[id] = undefined
+    }
+  },
+)
+
 // 值是否非空（数组取长度，数字 0 视为有效值）
 function hasValue(v) {
   if (Array.isArray(v)) return v.length > 0
@@ -742,10 +763,12 @@ const COLOR_RE = /^#[0-9a-fA-F]{6}$/
 
 // 动态校验规则：必填字段按字段定义生成；格式类字段（email/phone/landline/
 // idcard/color）允许为空但填了必须合法——与服务端校验对齐，即时反馈；
-// pattern/区间先后等复杂校验交给服务端（单一事实来源）
+// pattern/区间先后等复杂校验交给服务端（单一事实来源）。
+// 隐藏的条件字段不生成规则（required 仅在可见时生效，与服务端口径一致）
 const formRules = computed(() => {
   const rules = {}
   for (const f of fields.value) {
+    if (!fieldVisible(f)) continue
     const list = []
     if (f.required) {
       list.push({
@@ -1017,10 +1040,12 @@ async function openEdit(row) {
   drawerVisible.value = true
 }
 
-// 表单值 → 提交值（统一字符串）
+// 表单值 → 提交值（统一字符串）。隐藏的条件字段跳过：值已在转隐藏时清空，
+// 此处兜底保证与服务端「隐藏字段空值跳过」口径一致
 function serializeForm() {
   const values = {}
   for (const f of fields.value) {
+    if (!fieldVisible(f)) continue
     const v = formModel[f.id]
     if (v == null || v === '' || (Array.isArray(v) && v.length === 0)) continue
     if (Array.isArray(v)) values[String(f.id)] = v.join(',')

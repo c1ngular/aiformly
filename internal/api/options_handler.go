@@ -391,14 +391,28 @@ func (h *Options) UpdateOption(w http.ResponseWriter, r *http.Request) {
 	}
 	var setID int64
 	var value string
+	var oldEnabled int
 	if err := h.handle.QueryRow(
-		`SELECT option_set_id, value FROM options WHERE id = ?`, id).
-		Scan(&setID, &value); err == sql.ErrNoRows {
+		`SELECT option_set_id, value, enabled FROM options WHERE id = ?`, id).
+		Scan(&setID, &value, &oldEnabled); err == sql.ErrNoRows {
 		Error(w, http.StatusNotFound, "选项不存在")
 		return
 	} else if err != nil {
 		Error(w, http.StatusInternalServerError, "读取选项失败")
 		return
+	}
+	// 停用被显示条件引用的选项会留下永不满足的死条件，先阻断
+	if oldEnabled == 1 && !body.Enabled {
+		depNames, err := visibilityOptionDependents(h.handle, setID, value)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "检查显示条件引用失败")
+			return
+		}
+		if len(depNames) > 0 {
+			Error(w, http.StatusConflict,
+				"该选项被字段显示条件引用（"+strings.Join(depNames, "、")+"），不能停用；请先调整相关字段的显示条件")
+			return
+		}
 	}
 	if _, err := h.handle.Exec(`
 		UPDATE options SET label = ?, color = ?, sort_order = ?, enabled = ?,
@@ -447,6 +461,17 @@ func (h *Options) DeleteOption(w http.ResponseWriter, r *http.Request) {
 	}
 	if inUse {
 		Error(w, http.StatusConflict, "该选项已被信息数据引用，不能删除；建议改用停用")
+		return
+	}
+	// 被显示条件引用的选项不可删除（条件取值随之失效）
+	depNames, err := visibilityOptionDependents(h.handle, setID, value)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "检查显示条件引用失败")
+		return
+	}
+	if len(depNames) > 0 {
+		Error(w, http.StatusConflict,
+			"该选项被字段显示条件引用（"+strings.Join(depNames, "、")+"），不能删除；请先调整相关字段的显示条件")
 		return
 	}
 	if _, err := h.handle.Exec(`DELETE FROM options WHERE id = ?`, id); err != nil {
