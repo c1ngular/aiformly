@@ -5,7 +5,8 @@
 > 后续演进：2026-11-28 上传类型拆分（§6.4，迁移 0011）；2026-11-29 类型扩编至 25 种
 > （§4，含 rate）+ pattern/日期范围配置 + 字段级单文件上限强制（§6.2）+ 字段级 tips
 > 说明（迁移 0012）+ 布局/步长/多选上限等控件行为配置；2026-11-29 默认值 + 选项颜色
-> 元数据（迁移 0013）+ 日期快捷项/含秒/自适应行数/工具栏预设/拖拽/树形展开层级/周起始日。
+> 元数据（迁移 0013）+ 日期快捷项/含秒/自适应行数/工具栏预设/拖拽/树形展开层级/周起始日；
+> 2026-12-02 条件字段显示（§9.1，迁移 0021）。
 
 ## 1. 目标与原则
 
@@ -136,6 +137,7 @@ type FieldTypeDef struct {
 - 字段级 `default_value` 默认值（迁移 0013）：新建填报时预填（编辑不受影响）；仅单值类型
   支持（上传/多选/区间除外，user 仅单选），字段保存时经 ValidateValueFull 查库校验
   （select 值 ∈ 启用项、user id 存在等）。
+- 字段级 `visibility` 显示条件（迁移 0021，2026-12-02）：见 §9.1。
 - 区间类型（daterange/timerange）与 switch/rate 不支持唯一约束（复合值/值域过小）。
 - 2026-11-29 新增：phone/landline/idcard/time/daterange/timerange/color/switch/rate；
   前端控件对应 TDesign TimePicker / DateRangePicker / TimeRangePicker / ColorPicker /
@@ -238,7 +240,8 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 ## 8. 值校验分层（填报提交时）
 
 ```
-1 必填     required=1 且值为空 → 400
+1 必填     required=1 且值为空 → 400；required 仅对可见字段强制——条件字段
+             显示条件未命中（§9.1）时视为隐藏，空值/漏提交均跳过不写行
 2 格式     按 Storage/类型：number→ParseFloat、date/datetime→ISO8601（date 粒度
              范围约束）、time→HH:mm、phone/landline/idcard/color/switch→格式
              （idcard 含 GB11643 校验码）、url/email→格式 + 长度上限、
@@ -262,13 +265,51 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 - 字段已有填报值时**拒绝删除**（409，建议改用停用）——删除会经外键 CASCADE 静默清掉全部历史填报值；零数据字段可正常删除。
 - 无值时可自由改类型；改类型时按新类型重置 `option_set_id`（需挂则必填，否则清空）。
 
+### 9.1 条件字段显示（迁移 0021，2026-12-02）
+
+条件字段仅当**源字段**的提交值命中指定取值时，才在填报表单中显示。模型刻意最小化：
+单条件、无链式——评估恒为一层（O(fields)），无循环，无需图检测。
+
+```sql
+ALTER TABLE fields ADD COLUMN visibility TEXT NOT NULL DEFAULT '';
+-- '' = 无条件（恒显示）；条件 JSON：
+-- {"source_field_id": <同类型源字段 ID>, "values": ["<选项值>", ...]}
+```
+
+- **结构模型**（[internal/fields/visibility.go](../internal/fields/visibility.go)）：`ParseVisibility`
+  严格解析（键集固定，未知键拒绝；source_field_id 为正；values 1-50 项、去重、单项 ≤100
+  字符）；`Matches(sourceValue)` 按逗号拆 token 任一命中即真（与 multiselect 存储口径一致）。
+  不选 config 键方案：visibility 是**跨字段引用**而非类型特有配置，独立列使
+  「列出引用字段 X 的条件」成为简单查询，且不动 ConfigParam（number/string）类型系统。
+- **保存校验**（fields_handler.normalizeVisibility）：源字段须存在、同 registry_type、启用、
+  类型 ∈ select/multiselect/switch（可枚举取值）、非自身、**自身无条件（禁链式，天然消除
+  循环）**；values 逐项须为源字段选项集的启用选项（switch 限 1/0）。
+- **引用保护**（更新/删除路径）：字段被其他字段的显示条件引用为源时，**变更类型 / 停用 /
+  换绑选项集 / 新增自身条件** 一律 409（报错点名引用方），不静默改写其他字段定义；
+  删除源字段（零数据可删）时同事务级联清空条件字段的 visibility（字段保留）。
+- **选项保护**（options_handler）：选项被显示条件引用时**删除/停用**阻断（409，防止死条件）；
+  改标签/颜色不受影响。
+- **填报语义**（entries_handler.validateValues + visibleNow）：可见性按本次提交值判定，
+  源字段值为空 → 条件未命中 → 隐藏。`required` 仅对**可见**字段强制（提交值与漏提交两处
+  检查均生效）；隐藏 ≠ 禁止——隐藏时提交的值仍走完整格式校验并入库；隐藏字段的空值
+  跳过不写行。显示条件只影响**填报表单**，详情/打印/导出仍展示存量值
+  （「定义层演进不追溯历史事实」）。
+- **前端**：`useFieldVisibility` 组合式函数（isFieldVisible 纯函数 + onHidden 回调）驱动
+  填报表单 `v-show`；字段由可见转隐藏即类型感知清值（数组/富文本/标量），formRules 与
+  serializeForm 同口径跳过隐藏字段——陈旧值不随表单提交，与服务端校验一致。
+  字段编辑抽屉新增「显示条件」卡：源字段下拉（仅合法源）+ 取值勾选（switch 固定 是/否）；
+  行内启停开关显式携带 visibility 防止误清条件。
+- **测试**：fields_visibility_test.go（保存校验 8 例拒绝/自引用/引用保护四类/级联/选项保护/
+  填报 6 场景含更新路径）、useFieldVisibility.test.js（匹配语义/隐藏回调/重算）。
+
 ## 10. API 变更清单
 
 | 端点 | 变更 | 权限 |
 |---|---|---|
 | `GET /api/field-types` | 新增：类型目录（含 ConfigSchema） | 登录即可（填报表单也要用） |
-| `POST /api/registry-types/{id}/fields` / `PUT /api/fields/{id}` | body 增加 `config`；服务端按 schema 校验并规范化 | field:create / field:update |
-| `PUT /api/fields/{id}` | 有存量值时拒绝改 field_type（409） | field:update |
+| `POST /api/registry-types/{id}/fields` / `PUT /api/fields/{id}` | body 增加 `config`、`visibility`（§9.1）；服务端按 schema 校验并规范化 | field:create / field:update |
+| `PUT /api/fields/{id}` | 有存量值时拒绝改 field_type（409）；被显示条件引用为源时拒绝改类型/停用/换绑选项集/新增自身条件（409，§9.1） | field:update |
+| `DELETE /api/options/{id}` / `PUT /api/options/{id}` | 被显示条件引用的选项拒绝删除/停用（409，§9.1） | option:delete / option:update |
 | `POST /api/uploads` | 新增：multipart 上传 | upload:create（权限初始化新增） |
 | `GET /api/uploads/{id}/content` | 新增：流式下载/预览 | 登录即可 |
 | `GET /api/registry-types/{id}/fields` 等 | 响应增加 `config` 字段 | 不变 |
@@ -279,10 +320,10 @@ document 完全一致，存量配置无需变更）。存量 zip 附件不受影
 
 | 页面/组件 | 变更 |
 |---|---|
-| 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段说明"（tips）与"字段配置"区，按 ConfigSchema 动态渲染（switch 开关 / date 选择器 / enum 下拉（layout 等）/ number 输入 / 文本输入——regex 参数带占位提示，无配置的类型隐藏该区） |
+| 字段管理页 | 类型下拉改由 `/api/field-types` 驱动；抽屉新增"字段说明"（tips）与"字段配置"区，按 ConfigSchema 动态渲染（switch 开关 / date 选择器 / enum 下拉（layout 等）/ number 输入 / 文本输入——regex 参数带占位提示，无配置的类型隐藏该区）；抽屉新增「显示条件」卡（§9.1：启用开关 + 源字段下拉 + 命中取值勾选，源候选按合法性过滤） |
 | 填报表单 | 按 field_type 映射 TDesign 控件：t-input（text/url/email/phone/landline/idcard）/ t-textarea / t-input-number / t-date-picker（datetime 开 enable-time-picker）/ t-time-picker（time）/ t-date-range-picker + t-time-range-picker（区间，经 rangeValueOf/setRangeValue 与 "start,end" 存储值互转）/ t-switch（switch）/ t-rate（rate，count=max、allow-half 按配置）/ t-color-picker（color）/ t-select + t-cascader / t-tree-select（选项集树形）/ user 用 t-select 拉用户列表（显示姓名存 user_id，multiple 支持多选）/ wangEditor / t-upload（accept 按 kind 白名单，多文件按 max_count） |
 | 值展示 | upload 类型渲染文件下载链接（原文件名）；richtext 渲染净化后 HTML；user 类型渲染姓名；select/multiselect 渲染选项 label（带选项颜色色点，树形含层级路径）；switch 渲染 是/否；daterange/timerange 渲染 `start ~ end`；color 渲染色样+色值（色值经 #RRGGBB 校验后才可入 style，防样式注入）；其余直接文本 |
-| 客户端校验 | 必填动态规则 + 格式类字段 blur 即时校验（email/phone/landline/idcard/color 正则与服务端对齐）；pattern/区间先后以服务端为单一事实来源 |
+| 客户端校验 | 必填动态规则 + 格式类字段 blur 即时校验（email/phone/landline/idcard/color 正则与服务端对齐）；pattern/区间先后以服务端为单一事实来源；条件字段经 useFieldVisibility 控制渲染与必填规则（§9.1），隐藏即清值、serializeForm 同口径跳过 |
 | 控件行为配置 | 字段 tips 经 t-form-item help 渲染；默认值预填（仅新建；resetForm(useDefaults)）；text/textarea maxlength 客户端镜像；number 透传 step/suffix；textarea autosize 行数；select/multiselect 按 layout 渲染平铺控件；date 系透传 presets（token→值函数）与 first-day-of-week（运行时设置 first_day_of_week，经 /api/app-config 下发）；time/range 按 with_seconds 切格式；richtext 工具栏预设/高度/占位；上传受控 files（__fid ↔ upload id 双向同步），image 类 theme=image-flow，文档/压缩包 draggable，树形 tree-select 透传 expandLevel |
 
 ### 11.1 复审修正（2026-11-29，浏览器端到端验证暴露）
