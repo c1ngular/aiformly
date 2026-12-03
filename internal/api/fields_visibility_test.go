@@ -68,7 +68,7 @@ func TestVisibilityCreateValidation(t *testing.T) {
 	src2ID := getRFieldBody(t, w).ID
 	if w = getRCall(t, h.Update, http.MethodPut, "/api/fields/{id}", "4", sys,
 		`{"key":"color","name":"颜色","field_type":"select","option_set_id":10,"sort_order":3,"enabled":true,
-		  "visibility":{"source_field_id":` + itoa(src2ID) + `,"values":["red"]}}`); w.Code != http.StatusOK {
+		  "visibility":{"source_field_id":`+itoa(src2ID)+`,"values":["red"]}}`); w.Code != http.StatusOK {
 		t.Fatalf("预置字段 4 条件 = %d: %s", w.Code, w.Body.String())
 	}
 	if _, err := handle.Exec(`UPDATE fields SET enabled = 0 WHERE id = 3`); err != nil {
@@ -106,12 +106,12 @@ func TestVisibilityCreateValidation(t *testing.T) {
 	}
 	flagID := getRFieldBody(t, w).ID
 	w = getRCall(t, h.Create, http.MethodPost, "/api/registry-types/{id}/fields", "1", sys,
-		`{"key":"a9","name":"壬","field_type":"text","visibility":{"source_field_id":` + itoa(flagID) + `,"values":["yes"]}}`)
+		`{"key":"a9","name":"壬","field_type":"text","visibility":{"source_field_id":`+itoa(flagID)+`,"values":["yes"]}}`)
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("switch 非法取值: 应 400，得到 %d", w.Code)
 	}
 	w = getRCall(t, h.Create, http.MethodPost, "/api/registry-types/{id}/fields", "1", sys,
-		`{"key":"a10","name":"癸","field_type":"text","visibility":{"source_field_id":` + itoa(flagID) + `,"values":["1"]}}`)
+		`{"key":"a10","name":"癸","field_type":"text","visibility":{"source_field_id":`+itoa(flagID)+`,"values":["1"]}}`)
 	if w.Code != http.StatusOK {
 		t.Errorf("switch 合法取值: 应 200，得到 %d: %s", w.Code, w.Body.String())
 	}
@@ -147,7 +147,7 @@ func TestVisibilityUpdateSourceGuards(t *testing.T) {
 	}
 	srcID := getRFieldBody(t, w).ID
 	w = getRCall(t, h.Create, http.MethodPost, "/api/registry-types/{id}/fields", "1", sys,
-		`{"key":"reason","name":"原因","field_type":"text","visibility":{"source_field_id":` + itoa(srcID) + `,"values":["red"]}}`)
+		`{"key":"reason","name":"原因","field_type":"text","visibility":{"source_field_id":`+itoa(srcID)+`,"values":["red"]}}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("创建条件字段 = %d: %s", w.Code, w.Body.String())
 	}
@@ -194,7 +194,7 @@ func TestVisibilityDeleteCascade(t *testing.T) {
 		`{"key":"state","name":"状态","field_type":"select","option_set_id":10}`)
 	srcID := getRFieldBody(t, w).ID
 	w = getRCall(t, h.Create, http.MethodPost, "/api/registry-types/{id}/fields", "1", sys,
-		`{"key":"reason","name":"原因","field_type":"text","visibility":{"source_field_id":` + itoa(srcID) + `,"values":["red"]}}`)
+		`{"key":"reason","name":"原因","field_type":"text","visibility":{"source_field_id":`+itoa(srcID)+`,"values":["red"]}}`)
 	depID := getRFieldBody(t, w).ID
 
 	if w := getRCall(t, h.Delete, http.MethodDelete, "/api/fields/{id}", itoa(srcID), sys, ""); w.Code != http.StatusOK {
@@ -239,10 +239,10 @@ func TestVisibilityOptionGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = getRCall(t, fh.Create, http.MethodPost, "/api/registry-types/{id}/fields", "1", sys,
-		`{"key":"level","name":"等级","field_type":"select","option_set_id":` + itoa(set.ID) + `}`)
+		`{"key":"level","name":"等级","field_type":"select","option_set_id":`+itoa(set.ID)+`}`)
 	srcID := getRFieldBody(t, w).ID
 	w = getRCall(t, fh.Create, http.MethodPost, "/api/registry-types/{id}/fields", "1", sys,
-		`{"key":"why","name":"说明","field_type":"text","visibility":{"source_field_id":` + itoa(srcID) + `,"values":["high"]}}`)
+		`{"key":"why","name":"说明","field_type":"text","visibility":{"source_field_id":`+itoa(srcID)+`,"values":["high"]}}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("创建条件字段 = %d: %s", w.Code, w.Body.String())
 	}

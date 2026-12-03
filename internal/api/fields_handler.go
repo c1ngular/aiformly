@@ -91,17 +91,17 @@ func (h *Fields) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Key          string              `json:"key"`
-		Name         string              `json:"name"`
-		Tips         string              `json:"tips"`
-		DefaultValue string              `json:"default_value"`
-		FieldType    string              `json:"field_type"`
-		Required     bool                `json:"required"`
-		Unique       bool                `json:"unique"`
-		OptionSetID  *int64              `json:"option_set_id"`
-		Config       json.RawMessage     `json:"config"`
+		Key          string             `json:"key"`
+		Name         string             `json:"name"`
+		Tips         string             `json:"tips"`
+		DefaultValue string             `json:"default_value"`
+		FieldType    string             `json:"field_type"`
+		Required     bool               `json:"required"`
+		Unique       bool               `json:"unique"`
+		OptionSetID  *int64             `json:"option_set_id"`
+		Config       json.RawMessage    `json:"config"`
 		Visibility   *fields.Visibility `json:"visibility"`
-		Enabled      *bool               `json:"enabled"`
+		Enabled      *bool              `json:"enabled"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -243,18 +243,18 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Key          string          `json:"key"`
-		Name         string          `json:"name"`
-		Tips         string          `json:"tips"`
-		DefaultValue string          `json:"default_value"`
-		FieldType    string          `json:"field_type"`
-		Required     bool            `json:"required"`
-		Unique       bool            `json:"unique"`
-		OptionSetID  *int64          `json:"option_set_id"`
-		Config       json.RawMessage     `json:"config"`
+		Key          string             `json:"key"`
+		Name         string             `json:"name"`
+		Tips         string             `json:"tips"`
+		DefaultValue string             `json:"default_value"`
+		FieldType    string             `json:"field_type"`
+		Required     bool               `json:"required"`
+		Unique       bool               `json:"unique"`
+		OptionSetID  *int64             `json:"option_set_id"`
+		Config       json.RawMessage    `json:"config"`
 		Visibility   *fields.Visibility `json:"visibility"`
-		SortOrder    int                 `json:"sort_order"`
-		Enabled      *bool               `json:"enabled"`
+		SortOrder    int                `json:"sort_order"`
+		Enabled      *bool              `json:"enabled"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -586,7 +586,7 @@ func (h *Fields) Sort(w http.ResponseWriter, r *http.Request) {
 // ---------- 内部辅助 ----------
 
 // normalizeVisibility 校验 API 提交的显示条件并序列化为入库 JSON。
-// nil = 无条件（存 ''）。引用有效性（同类型/启用/可选值类型/非自身/源无
+// nil = 无条件（存 ”）。引用有效性（同类型/启用/可选值类型/非自身/源无
 // 条件/取值属于源选项集）在此查库校验，失败时已写响应并返回 ok=false。
 func (h *Fields) normalizeVisibility(w http.ResponseWriter, typeID, selfID int64, vis *fields.Visibility) (string, bool) {
 	norm, err := fields.NormalizeVisibility(vis)

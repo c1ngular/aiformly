@@ -26,7 +26,7 @@ const maxVisibilityValues = 50
 // maxVisibilityValueLen 单个取值长度上限（与选项 value 常规规模对齐）。
 const maxVisibilityValueLen = 100
 
-// ParseVisibility 解析 DB 列值（'' 或空白 = 无条件，返回 nil, nil）。
+// ParseVisibility 解析 DB 列值（” 或空白 = 无条件，返回 nil, nil）。
 // 严格校验：键集固定（未知键拒绝）、source_field_id 为正、values 非空且
 // 无重复空段；取值去除首尾空白后规范化。DB 数据损坏时返回错误。
 func ParseVisibility(raw string) (*Visibility, error) {
