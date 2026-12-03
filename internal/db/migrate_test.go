@@ -139,6 +139,56 @@ func TestMigrateOptionsColumns(t *testing.T) {
 	}
 }
 
+// TestMigrateEntryWorkflowState 验证迁移 0023：entries.state 列（缺省 ”
+// = 未启用工作流）与 (registry_type_id, state) 复合索引存在。
+func TestMigrateEntryWorkflowState(t *testing.T) {
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if _, err := handle.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("全量迁移: %v", err)
+	}
+
+	var stateExists int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM pragma_table_info('entries') WHERE name = 'state'`).
+		Scan(&stateExists); err != nil || stateExists != 1 {
+		t.Fatalf("entries.state 列缺失: %v", err)
+	}
+	var stateIdx int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_entries_type_state'`).
+		Scan(&stateIdx); err != nil || stateIdx != 1 {
+		t.Fatalf("索引 idx_entries_type_state 缺失: %v", err)
+	}
+
+	// 存量行为不变：未显式指定 state 的记录保持 ''（未启用工作流语义）
+	if _, err := handle.Exec(`
+		INSERT INTO users (username, password_hash) VALUES ('u1', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('w', '流转类型')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Exec(`
+		INSERT INTO entries (registry_type_id, created_by, updated_by)
+		VALUES (1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := handle.QueryRow(`SELECT state FROM entries WHERE id = 1`).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "" {
+		t.Fatalf("state 缺省应为空串, got %q", state)
+	}
+}
+
 // TestMigrateUploadKindsSplit 验证迁移 0011：泛型 file 上传类型拆分为
 // document/archive。先在 0010 为止的 schema 上构造存量数据（file 字段 +
 // kind='file' 的上传行），再补跑 0011，断言 kind 映射、CHECK 更新与索引重建。

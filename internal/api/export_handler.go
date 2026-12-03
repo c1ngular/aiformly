@@ -183,17 +183,29 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "准备导出数据失败")
 		return
 	}
+	// 工作流状态列：类型启用 workflow 时自动附加「状态」（label 展示名）
+	wf := h.entries.typeWorkflow(typeID)
+	states := map[int64]string{}
+	if wf != nil {
+		if err := h.statesOf(ids, states); err != nil {
+			Error(w, http.StatusInternalServerError, "读取记录状态失败")
+			return
+		}
+	}
 
 	// ---------- 生成 xlsx ----------
 	f := excelize.NewFile()
 	sheet := f.GetSheetName(0)
 
-	headers := make([]string, 0, len(exportFields)+5)
+	headers := make([]string, 0, len(exportFields)+6)
 	if body.IncludeID {
 		headers = append(headers, "序号")
 	}
 	for _, f := range exportFields {
 		headers = append(headers, f.Name)
+	}
+	if wf != nil {
+		headers = append(headers, "状态")
 	}
 	if body.IncludeCreated {
 		headers = append(headers, "提交人", "提交时间")
@@ -275,6 +287,11 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		col := sysCol + len(exportFields)
+		if wf != nil {
+			c1, _ := excelize.CoordinatesToCellName(col+1, row+2)
+			_ = f.SetCellValue(sheet, c1, wf.Label(states[id]))
+			col++
+		}
 		if body.IncludeCreated {
 			c1, _ := excelize.CoordinatesToCellName(col+1, row+2)
 			c2, _ := excelize.CoordinatesToCellName(col+2, row+2)
@@ -369,6 +386,24 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 			if owner != u.ID {
 				Error(w, http.StatusForbidden, "只能删除自己创建的记录")
 				return
+			}
+		}
+	}
+
+	// locked 状态的记录不可删除（systemadmin 地板不受限，与单条删除同口径）
+	if !u.IsSystemAdmin() {
+		if wf := h.entries.typeWorkflow(typeID); wf != nil {
+			states := map[int64]string{}
+			if err := h.statesOf(valid, states); err != nil {
+				Error(w, http.StatusInternalServerError, "读取记录状态失败")
+				return
+			}
+			for _, id := range valid {
+				if st := wf.State(states[id]); st != nil && st.Locked {
+					Error(w, http.StatusForbidden,
+						fmt.Sprintf("存在锁定状态的记录「%s」，无法删除", st.Label))
+					return
+				}
 			}
 		}
 	}
@@ -559,6 +594,33 @@ func (h *Export) filterIDsOwned(ids []int64, ownerID int64) ([]int64, error) {
 		}
 	}
 	return out, nil
+}
+
+// statesOf 批量取记录状态 key → entryID 映射（导出「状态」列用）。
+func (h *Export) statesOf(ids []int64, out map[int64]string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	ph := strings.Repeat("?,", len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := h.entries.handle.Query(
+		`SELECT id, state FROM entries WHERE id IN (`+ph[:len(ph)-1]+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var state string
+		if err := rows.Scan(&id, &state); err != nil {
+			return err
+		}
+		out[id] = state
+	}
+	return rows.Err()
 }
 
 // ownersOf 批量取记录创建者（去重）。

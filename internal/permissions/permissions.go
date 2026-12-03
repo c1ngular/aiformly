@@ -33,6 +33,7 @@ const (
 	ModuleTypeAdmin = "type_admin"   // 信息类型管理
 	ModuleFields    = "field_admin"  // 字段管理（字段 CRUD/排序，写操作）
 	ModuleOptions   = "option_admin" // 选项管理（选项集/选项 CRUD/排序，写操作）
+	ModuleWorkflow  = "workflow"     // 流程流转（状态流转总闸，细粒度在类型级 transitions.roles）
 	ModuleUsers     = "users"        // 用户管理：view（列表查看）/ admin（增删改）
 	ModuleSystem    = "system"       // 系统管理（设置/审计/会话/状态/维护）
 	ModuleLicense   = "license"      // 授权管理（续期上传）
@@ -76,6 +77,9 @@ var Catalog = []module{
 	{Name: ModuleOptions, Label: "选项管理", Actions: []action{
 		{Name: "admin", Label: "管理", Values: valuesAllowDeny},
 	}},
+	{Name: ModuleWorkflow, Label: "流程流转", Actions: []action{
+		{Name: "transition", Label: "流转", Values: valuesAllowDeny},
+	}},
 	{Name: ModuleUsers, Label: "用户管理", Actions: []action{
 		{Name: "view", Label: "查看", Values: valuesAllowDeny},
 		{Name: "admin", Label: "管理", Values: valuesAllowDeny},
@@ -100,36 +104,38 @@ var Catalog = []module{
 // type_admin/system/backups 为 deny（原 systemAdminOnly 路由）。
 var seeds = map[string]map[string]string{
 	RoleAdmin: {
-		ModuleEntries + ".view":    ValueAll,
-		ModuleEntries + ".create":  ValueAllow,
-		ModuleEntries + ".update":  ValueAll,
-		ModuleEntries + ".delete":  ValueAll,
-		ModuleEntries + ".export":  ValueAllow,
-		ModuleTypeAdmin + ".admin": ValueDeny,
-		ModuleFields + ".admin":    ValueAllow,
-		ModuleOptions + ".admin":   ValueAllow,
-		ModuleUsers + ".view":      ValueAllow,
-		ModuleUsers + ".admin":     ValueAllow,
-		ModuleSystem + ".admin":    ValueDeny,
-		ModuleLicense + ".admin":   ValueAllow,
-		ModuleBackups + ".admin":   ValueDeny,
-		ModulePermAdmin + ".admin": ValueAllow,
+		ModuleEntries + ".view":        ValueAll,
+		ModuleEntries + ".create":      ValueAllow,
+		ModuleEntries + ".update":      ValueAll,
+		ModuleEntries + ".delete":      ValueAll,
+		ModuleEntries + ".export":      ValueAllow,
+		ModuleTypeAdmin + ".admin":     ValueDeny,
+		ModuleFields + ".admin":        ValueAllow,
+		ModuleOptions + ".admin":       ValueAllow,
+		ModuleWorkflow + ".transition": ValueAllow,
+		ModuleUsers + ".view":          ValueAllow,
+		ModuleUsers + ".admin":         ValueAllow,
+		ModuleSystem + ".admin":        ValueDeny,
+		ModuleLicense + ".admin":       ValueAllow,
+		ModuleBackups + ".admin":       ValueDeny,
+		ModulePermAdmin + ".admin":     ValueAllow,
 	},
 	RoleNormal: {
-		ModuleEntries + ".view":    ValueAll,
-		ModuleEntries + ".create":  ValueAllow,
-		ModuleEntries + ".update":  ValueOwn,
-		ModuleEntries + ".delete":  ValueOwn,
-		ModuleEntries + ".export":  ValueAllow,
-		ModuleTypeAdmin + ".admin": ValueDeny,
-		ModuleFields + ".admin":    ValueDeny,
-		ModuleOptions + ".admin":   ValueDeny,
-		ModuleUsers + ".view":      ValueDeny,
-		ModuleUsers + ".admin":     ValueDeny,
-		ModuleSystem + ".admin":    ValueDeny,
-		ModuleLicense + ".admin":   ValueDeny,
-		ModuleBackups + ".admin":   ValueDeny,
-		ModulePermAdmin + ".admin": ValueDeny,
+		ModuleEntries + ".view":        ValueAll,
+		ModuleEntries + ".create":      ValueAllow,
+		ModuleEntries + ".update":      ValueOwn,
+		ModuleEntries + ".delete":      ValueOwn,
+		ModuleEntries + ".export":      ValueAllow,
+		ModuleTypeAdmin + ".admin":     ValueDeny,
+		ModuleFields + ".admin":        ValueDeny,
+		ModuleOptions + ".admin":       ValueDeny,
+		ModuleWorkflow + ".transition": ValueAllow, // 总闸缺省放行，细粒度由类型级 transitions.roles 控制
+		ModuleUsers + ".view":          ValueDeny,
+		ModuleUsers + ".admin":         ValueDeny,
+		ModuleSystem + ".admin":        ValueDeny,
+		ModuleLicense + ".admin":       ValueDeny,
+		ModuleBackups + ".admin":       ValueDeny,
+		ModulePermAdmin + ".admin":     ValueDeny,
 	},
 }
 

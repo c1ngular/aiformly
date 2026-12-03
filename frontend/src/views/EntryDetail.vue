@@ -6,7 +6,10 @@
              按钮与视图控制项分层：按钮是页面级操作放标题栏，控制项是视图开关独立成行 -->
         <template #title>
           <div class="detail-headline">
-            <div class="detail-title">{{ typeName }} · 序号 #{{ entry.id }}</div>
+            <div class="detail-title">
+              {{ typeName }} · 序号 #{{ entry.id }}
+              <span v-if="workflow" class="state-badge">{{ stateLabel(entry.state) }}</span>
+            </div>
             <div class="detail-meta">
               <span>提交人：{{ entry.created_by_name }}</span>
               <span>提交时间：{{ entry.created_at }}</span>
@@ -18,6 +21,14 @@
         <template #actions>
           <t-space size="small">
             <t-button variant="outline" @click="goBack">返回</t-button>
+            <!-- 流转按钮：allowed 已由后端按当前角色算好；终态无出边自然不渲染 -->
+            <t-button
+              v-for="tr in transitionsOf"
+              :key="tr.to"
+              variant="outline"
+              theme="primary"
+              @click="doTransition(tr)"
+            >转{{ stateLabel(tr.to) }}</t-button>
             <t-tooltip
               v-if="canEdit"
               content="授权已过期，系统为只读模式"
@@ -142,6 +153,30 @@ let loadedTypeId = null
 
 const canEdit = computed(() =>
   !!entry.value && isOwnAction(entry.value.registry_type_id, 'update', entry.value.created_by, myId))
+
+// ========== 工作流（状态徽标 + 流转按钮） ==========
+// transitions 的 allowed 已由后端按当前角色算好（前端只查不算）
+const workflow = ref(null)
+
+const stateLabel = (key) =>
+  workflow.value?.states.find((s) => s.key === key)?.label || key || ''
+
+const transitionsOf = computed(() => {
+  if (!workflow.value || !entry.value) return []
+  const st = workflow.value.states.find((s) => s.key === entry.value.state)
+  if (!st || st.terminal) return []
+  return workflow.value.transitions.filter((t) => t.from === entry.value.state && t.allowed)
+})
+
+async function doTransition(tr) {
+  try {
+    await api.post(`/api/entries/${entry.value.id}/transition`, { to: tr.to })
+    MessagePlugin.success(`已转至「${stateLabel(tr.to)}」`)
+    await load()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
 
 // ========== 取值辅助 ==========
 const rawVal = (f) => (entry.value?.values || {})[String(f.id)]
@@ -302,6 +337,14 @@ async function load() {
       loadedTypeId = typeId
     }
     entry.value = detail
+    // 工作流定义与记录无关（按类型加载）；类型复用但记录切换时也要刷新（新记录状态可能不同）
+    if (!workflow.value) {
+      try {
+        workflow.value = await api.get(`/api/registry-types/${typeId}/workflow`)
+      } catch {
+        workflow.value = null // 未启用工作流（404）
+      }
+    }
     await loadUploadNames([detail])
   } catch (err) {
     // 404（记录不存在）/ 403（view 作用域 own 且非本人记录）→ 提示后回列表
@@ -325,7 +368,10 @@ onMounted(() => {
 watch(
   () => [route.params.typeId, route.params.id],
   ([typeId, id], [oldTypeId]) => {
-    if (typeId !== oldTypeId) loadedTypeId = null
+    if (typeId !== oldTypeId) {
+      loadedTypeId = null
+      workflow.value = null // 类型变更后重载工作流定义
+    }
     if (typeId && id) load()
   },
 )
@@ -358,6 +404,18 @@ onBeforeUnmount(() => {
   font: var(--td-font-body-large);
   font-weight: 600;
   color: var(--td-text-color-primary);
+}
+/* 工作流状态徽标（标题行内联）：软色底主色字，打印隐藏 */
+.state-badge {
+  display: inline-block;
+  margin-left: var(--td-comp-margin-s);
+  padding: 1px 10px;
+  border-radius: var(--td-radius-medium);
+  background: var(--td-brand-color-light);
+  color: var(--td-brand-color);
+  font: var(--td-font-body-small);
+  font-weight: 400;
+  vertical-align: 2px;
 }
 .detail-meta {
   margin-top: var(--td-comp-margin-xs);

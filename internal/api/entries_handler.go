@@ -14,6 +14,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/workflow"
 )
 
 // Entries 信息记录接口：动态字段的增删改查 + 按字段筛选。
@@ -39,6 +40,7 @@ type entryRow struct {
 	ID             int64           `json:"id"`
 	RegistryTypeID int64           `json:"registry_type_id"`
 	CreatedBy      int64           `json:"created_by"`
+	State          string          `json:"state"` // 工作流状态 key；'' = 类型未启用工作流
 	Values         json.RawMessage `json:"values"`
 	CreatedByName  string          `json:"created_by_name"`
 	UpdatedByName  string          `json:"updated_by_name"`
@@ -47,7 +49,7 @@ type entryRow struct {
 }
 
 const entrySelect = `
-	SELECT e.id, e.registry_type_id, e.created_by, e.created_at, e.updated_at,
+	SELECT e.id, e.registry_type_id, e.created_by, e.state, e.created_at, e.updated_at,
 	       cu.display_name, uu.display_name
 	FROM entries e
 	JOIN users cu ON cu.id = e.created_by
@@ -80,6 +82,17 @@ func (h *Entries) entryFilterQuery(r *http.Request, typeID int64, viewScope stri
 		}
 		where = append(where, "e.created_by = ?")
 		args = append(args, uid)
+	}
+	// 按状态筛选：state=状态 key（仅启用工作流的类型；未启用时忽略该参数，
+	// 保持旧客户端兼容；启用后非法值 400 与字段筛选同口径）
+	if wf := h.typeWorkflow(typeID); wf != nil {
+		if state := strings.TrimSpace(r.URL.Query().Get("state")); state != "" {
+			if wf.State(state) == nil {
+				return "", nil, fmt.Errorf("无效的状态筛选: %s", state)
+			}
+			where = append(where, "e.state = ?")
+			args = append(args, state)
+		}
 	}
 	// 按字段筛选：f_{field_id}=value，多选按 token 匹配
 	if _, err := h.addFieldFilters(r, typeID, &where, &args); err != nil {
@@ -240,7 +253,8 @@ func (h *Entries) List(w http.ResponseWriter, r *http.Request) {
 	items := []entryRow{}
 	for rows.Next() {
 		var e entryRow
-		if err := rows.Scan(&e.ID, &e.RegistryTypeID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
+		if err := rows.Scan(&e.ID, &e.RegistryTypeID, &e.CreatedBy, &e.State,
+			&e.CreatedAt, &e.UpdatedAt,
 			&e.CreatedByName, &e.UpdatedByName); err != nil {
 			Error(w, http.StatusInternalServerError, "读取信息记录失败")
 			return
@@ -324,6 +338,9 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u := currentUser(r)
+	// 工作流：启用类型的新记录落在初始状态（未启用类型 state 保持 ''）
+	wf := h.typeWorkflow(typeID)
+	state := wf.Initial()
 	tx, err := h.handle.Begin()
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "开启事务失败")
@@ -331,8 +348,8 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(`
-		INSERT INTO entries (registry_type_id, created_by, updated_by)
-		VALUES (?, ?, ?)`, typeID, u.ID, u.ID)
+		INSERT INTO entries (registry_type_id, created_by, updated_by, state)
+		VALUES (?, ?, ?, ?)`, typeID, u.ID, u.ID, state)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "创建信息记录失败")
 		return
@@ -540,6 +557,16 @@ func (h *Entries) typePerms(typeID int64) permissions.TypePerms {
 	return permissions.ParseTypeConfig(config)
 }
 
+// typeWorkflow 读取信息类型的工作流配置（类型不存在/未配置 → nil 未启用）。
+func (h *Entries) typeWorkflow(typeID int64) *workflow.Config {
+	var config string
+	if err := h.handle.QueryRow(
+		`SELECT config FROM registry_types WHERE id = ?`, typeID).Scan(&config); err != nil {
+		return nil
+	}
+	return workflow.Parse(config)
+}
+
 // viewScope 当前用户在该类型上的查看作用域（deny/own/all）。
 func (h *Entries) viewScope(r *http.Request, typeID int64) string {
 	u := currentUser(r)
@@ -562,13 +589,14 @@ func (h *Entries) entryByID(w http.ResponseWriter, r *http.Request) (*entryWithM
 	}
 	var e entryWithMeta
 	err = h.handle.QueryRow(`
-		SELECT e.id, e.registry_type_id, e.created_by, e.created_at, e.updated_at,
+		SELECT e.id, e.registry_type_id, e.created_by, e.state, e.created_at, e.updated_at,
 		       cu.display_name, uu.display_name
 		FROM entries e
 		JOIN users cu ON cu.id = e.created_by
 		JOIN users uu ON uu.id = e.updated_by
 		WHERE e.id = ?`, id).
-		Scan(&e.ID, &e.RegistryTypeID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt,
+		Scan(&e.ID, &e.RegistryTypeID, &e.CreatedBy, &e.State,
+			&e.CreatedAt, &e.UpdatedAt,
 			&e.CreatedByName, &e.UpdatedByName)
 	if err == sql.ErrNoRows {
 		Error(w, http.StatusNotFound, "信息记录不存在")
@@ -582,6 +610,8 @@ func (h *Entries) entryByID(w http.ResponseWriter, r *http.Request) (*entryWithM
 
 // entryWithScope 取条目并按动作作用域校验：deny 403；own 仅本人创建；
 // all 放行。矩阵取值：类型级覆盖 > 模块级 entries.update/delete。
+// 另：update/delete 命中 locked 状态（locked 状态锁定 values 编辑与删除；
+// 流转不受限）且非 systemadmin 时 403。
 func (h *Entries) entryWithScope(w http.ResponseWriter, r *http.Request, action string) (*entryWithMeta, bool) {
 	e, ok := h.entryByID(w, r)
 	if !ok {
@@ -598,7 +628,97 @@ func (h *Entries) entryWithScope(w http.ResponseWriter, r *http.Request, action 
 			return nil, false
 		}
 	}
+	if action == "update" || action == "delete" {
+		u := currentUser(r)
+		if !u.IsSystemAdmin() {
+			if st := h.typeWorkflow(e.RegistryTypeID).State(e.State); st != nil && st.Locked {
+				Error(w, http.StatusForbidden,
+					fmt.Sprintf("记录处于锁定状态「%s」，无法执行此操作", st.Label))
+				return nil, false
+			}
+		}
+	}
 	return e, true
+}
+
+// Transition POST /api/entries/{id}/transition，body: {"to": "状态 key"}。
+// 四步链：view 非 deny → 矩阵 workflow.transition 非 deny（systemadmin 直通）
+// → (from,to) 流转存在且角色在列 → 更新 state/updated_by/updated_at。
+// 归属不做要求（流转授权是类型级能力，docs/workflow_design.md §3）。
+func (h *Entries) Transition(w http.ResponseWriter, r *http.Request) {
+	e, ok := h.entryByID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		To string `json:"to"`
+	}
+	if err := Decode(r, &body); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.To = strings.TrimSpace(body.To)
+
+	// 1) 可见性：看不到的记录谈不上流转
+	switch h.viewScope(r, e.RegistryTypeID) {
+	case permissions.ValueDeny:
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
+		return
+	case permissions.ValueOwn:
+		if u := currentUser(r); e.CreatedBy != u.ID {
+			Error(w, http.StatusForbidden, "只能查看本人创建的信息记录")
+			return
+		}
+	}
+
+	wf := h.typeWorkflow(e.RegistryTypeID)
+	if wf == nil {
+		Error(w, http.StatusBadRequest, "该信息类型未启用工作流")
+		return
+	}
+	u := currentUser(r)
+	// 2) 模块级总闸（systemadmin 地板直通）
+	if !u.IsSystemAdmin() &&
+		h.pm.Access(u.Role, permissions.ModuleWorkflow, "transition") == permissions.ValueDeny {
+		Error(w, http.StatusForbidden, "没有流转信息记录的权限")
+		return
+	}
+	// 3) 类型级流转白名单（roles + from/to 合法性一并校验；
+	// systemadmin 地板只受 from/to 合法性约束，不受 roles 列表限制）
+	if wf.State(body.To) == nil {
+		Error(w, http.StatusBadRequest, "无效的目标状态")
+		return
+	}
+	if cur := wf.State(e.State); cur == nil {
+		Error(w, http.StatusBadRequest, "记录没有有效的工作流状态，无法流转")
+		return
+	} else if cur.Terminal {
+		Error(w, http.StatusBadRequest, fmt.Sprintf("记录处于终态「%s」，不能再流转", cur.Label))
+		return
+	}
+	if !u.IsSystemAdmin() && !wf.CanTransition(e.State, body.To, u.Role) {
+		Error(w, http.StatusForbidden,
+			fmt.Sprintf("不允许从「%s」流转到「%s」", wf.Label(e.State), wf.Label(body.To)))
+		return
+	}
+	// 4) 落库：state 连同 updated_by/updated_at 一起更新（流转是一次修改）
+	res, err := h.handle.Exec(`
+		UPDATE entries SET state = ?, updated_by = ?, updated_at = datetime('now')
+		WHERE id = ?`, body.To, u.ID, e.ID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "流转信息记录失败")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		Error(w, http.StatusNotFound, "信息记录不存在")
+		return
+	}
+	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
+		WriteAudit(h.handle, u.ID, u.Username, "entry:transition", "entry",
+			strconvFormatInt(e.ID), fmt.Sprintf("from=%s,to=%s", e.State, body.To),
+			clientIP(r), r.UserAgent())
+	}
+	JSON(w, http.StatusOK, map[string]string{"status": "ok", "state": body.To})
 }
 
 // loadEnabledFields 加载信息类型启用的字段（按排序）。

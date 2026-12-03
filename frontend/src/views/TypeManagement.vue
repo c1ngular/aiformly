@@ -119,6 +119,59 @@ const permRoles = [
 ]
 const editPermissions = reactive({ admin: {}, normal: {} })
 
+// ========== 流程配置（workflow 键；null = 未启用） ==========
+// 数据结构与后端 internal/workflow.Config 一致；key 为入库稳定标识
+const editWorkflow = reactive({ enabled: false, states: [], transitions: [] })
+
+const WF_KEY_RE = /^[a-z][a-z0-9_]{0,31}$/
+
+function wfValid() {
+  if (!editWorkflow.enabled) return ''
+  if (!editWorkflow.states.length) return '请至少定义一个状态'
+  const keys = new Set()
+  let initials = 0
+  for (const s of editWorkflow.states) {
+    if (!WF_KEY_RE.test(s.key || '')) return `状态标识「${s.key || '空'}」不合法（小写字母开头，仅含小写字母/数字/_）`
+    if (keys.has(s.key)) return `状态标识重复：${s.key}`
+    keys.add(s.key)
+    if (!s.label || !s.label.trim()) return `状态 ${s.key} 缺少展示名`
+    if (s.initial) initials++
+  }
+  if (initials !== 1) return '须恰好指定一个初始状态'
+  for (const t of editWorkflow.transitions) {
+    if (!keys.has(t.from) || !keys.has(t.to)) return '流转的起始/目标状态不存在（请先在上方定义）'
+    if (t.from === t.to) return '流转的起始与目标状态不能相同'
+    const from = editWorkflow.states.find((s) => s.key === t.from)
+    if (from?.terminal) return `终态 ${t.from} 不允许作为流转起始`
+    if (!t.roles.length) return `流转 ${t.from} → ${t.to} 须至少勾选一个角色`
+  }
+  return ''
+}
+
+function wfAddState() {
+  editWorkflow.states.push({ key: '', label: '', initial: false, terminal: false, locked: false })
+}
+
+function wfRemoveState(idx) {
+  const key = editWorkflow.states[idx].key
+  editWorkflow.states.splice(idx, 1)
+  editWorkflow.transitions = editWorkflow.transitions.filter((t) => t.from !== key && t.to !== key)
+}
+
+function wfAddTransition() {
+  editWorkflow.transitions.push({ from: '', to: '', roles: [] })
+}
+
+// 提交体：未启用 → null（后端删除 workflow 键）；启用 → 过滤空行
+function wfPayload() {
+  if (!editWorkflow.enabled) return null
+  const states = editWorkflow.states.filter((s) => s.key && s.label)
+  const transitions = editWorkflow.transitions
+    .filter((t) => t.from && t.to && t.roles.length)
+    .map((t) => ({ from: t.from, to: t.to, roles: [...t.roles] }))
+  return { states, transitions }
+}
+
 const editRules = {
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
 }
@@ -137,11 +190,25 @@ function openEdit(row) {
       editPermissions[r.role][a.action] = saved[r.role]?.[a.action] || ''
     }
   }
+  // config.workflow 同样对象直取；未配置 = 未启用
+  const savedWf = row.config?.workflow
+  editWorkflow.enabled = !!savedWf
+  editWorkflow.states = savedWf
+    ? savedWf.states.map((s) => ({ ...s }))
+    : [{ key: 'draft', label: '草稿', initial: true, terminal: false, locked: false }]
+  editWorkflow.transitions = savedWf
+    ? savedWf.transitions.map((t) => ({ ...t, roles: [...t.roles] }))
+    : []
   editVisible.value = true
 }
 
 async function submitEdit() {
   if ((await editFormRef.value.validate()) !== true) return
+  const wfError = wfValid()
+  if (wfError) {
+    MessagePlugin.error(wfError)
+    return
+  }
   editing.value = true
   try {
     // 仅提交显式设置的覆盖项（空 = 继承模块级矩阵默认）
@@ -161,6 +228,7 @@ async function submitEdit() {
       sort_order: editForm.sort_order,
       enabled: editForm.enabled,
       permissions,
+      workflow: wfPayload(),
     })
     editVisible.value = false
     MessagePlugin.success('保存成功')
@@ -301,7 +369,7 @@ const columns = [
       v-model:visible="editVisible"
       :header="`编辑类型：${editForm.name}`"
       mode="modal"
-      width="680px"
+      width="760px"
       :confirm-btn="{ content: '保存', theme: 'primary', loading: editing }"
       @confirm="submitEdit"
     >
@@ -362,6 +430,86 @@ const columns = [
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <!-- 流程配置（workflow 键；关闭 = 不启用，行为与升级前一致） -->
+        <div class="perm-group">
+          <div class="perm-group-title">
+            流程配置
+            <t-switch v-model="editWorkflow.enabled" size="small" style="margin-left: 8px" :label="['启用', '停用']" />
+          </div>
+          <p class="perm-group-hint">
+            定义状态与流转（如 草稿 → 已提交 → 已通过）；终态不可再流转，锁定状态不可编辑/删除记录
+          </p>
+          <template v-if="editWorkflow.enabled">
+            <table class="perm-table">
+              <thead>
+                <tr>
+                  <th style="width: 130px">标识（入库）</th>
+                  <th>展示名</th>
+                  <th style="width: 70px">初始</th>
+                  <th style="width: 70px">终态</th>
+                  <th style="width: 70px">锁定</th>
+                  <th style="width: 50px"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(s, i) in editWorkflow.states" :key="i">
+                  <td>
+                    <t-input v-model="s.key" size="small" placeholder="如 draft" />
+                  </td>
+                  <td><t-input v-model="s.label" size="small" placeholder="如 草稿" /></td>
+                  <td>
+                    <t-radio
+                      :checked="s.initial"
+                      @change="editWorkflow.states.forEach((x) => (x.initial = false)); s.initial = true"
+                    />
+                  </td>
+                  <td><t-checkbox v-model="s.terminal" /></td>
+                  <td><t-checkbox v-model="s.locked" /></td>
+                  <td>
+                    <t-link theme="danger" size="small" @click="wfRemoveState(i)">移除</t-link>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <t-button variant="text" theme="primary" size="small" @click="wfAddState">+ 添加状态</t-button>
+
+            <table class="perm-table" style="margin-top: 12px">
+              <thead>
+                <tr>
+                  <th style="width: 150px">从</th>
+                  <th style="width: 150px">到</th>
+                  <th>可执行角色</th>
+                  <th style="width: 50px"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(t, i) in editWorkflow.transitions" :key="i">
+                  <td>
+                    <t-select v-model="t.from" size="small" clearable>
+                      <t-option v-for="s in editWorkflow.states" :key="s.key" :value="s.key" :label="s.label || s.key" />
+                    </t-select>
+                  </td>
+                  <td>
+                    <t-select v-model="t.to" size="small" clearable>
+                      <t-option v-for="s in editWorkflow.states" :key="s.key" :value="s.key" :label="s.label || s.key" />
+                    </t-select>
+                  </td>
+                  <td>
+                    <t-checkbox-group v-model="t.roles">
+                      <t-checkbox value="normal">普通用户</t-checkbox>
+                      <t-checkbox value="admin">运营管理员</t-checkbox>
+                    </t-checkbox-group>
+                  </td>
+                  <td>
+                    <t-link theme="danger" size="small" @click="editWorkflow.transitions.splice(i, 1)">移除</t-link>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <t-button variant="text" theme="primary" size="small" @click="wfAddTransition">+ 添加流转</t-button>
+          </template>
         </div>
       </t-form>
     </t-dialog>

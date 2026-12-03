@@ -73,6 +73,8 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	authed.Handle("POST /api/registry-types", moduleOnly(cfg, pm, "type_admin", "admin", regH.Create))
 	authed.Handle("PUT /api/registry-types/{id}", moduleOnly(cfg, pm, "type_admin", "admin", regH.Update))
 	authed.Handle("DELETE /api/registry-types/{id}", moduleOnly(cfg, pm, "type_admin", "admin", regH.Delete))
+	// 工作流状态定义 + 当前用户可执行的流转（登录 + view 非 deny；allowed 已算好）
+	authed.HandleFunc("GET /api/registry-types/{id}/workflow", regH.Workflow)
 
 	// 字段管理（按矩阵 field_admin.admin 校验；List 为登录即可：填报表单/列表渲染需要）
 	fieldsH := api.NewFields(cfg, handle)
@@ -111,6 +113,8 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	authed.Handle("GET /api/entries/{id}", http.HandlerFunc(entriesH.Get))
 	authed.Handle("PUT /api/entries/{id}", http.HandlerFunc(entriesH.Update))
 	authed.Handle("DELETE /api/entries/{id}", http.HandlerFunc(entriesH.Delete))
+	// 工作流流转（四步链校验在 handler 内，docs/workflow_design.md §3）
+	authed.HandleFunc("POST /api/entries/{id}/transition", http.HandlerFunc(entriesH.Transition))
 	// 导出 Excel / 批量删除（导出/删除权限由矩阵 entries.export/delete 决定，
 	// 批量删除服务端按作用域校验记录归属）
 	exportH := api.NewExport(entriesH)

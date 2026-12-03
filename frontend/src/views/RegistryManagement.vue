@@ -62,6 +62,14 @@
           placeholder="创建者"
           style="width: 150px"
         />
+        <t-select
+          v-if="activeWorkflow"
+          v-model="filters.state"
+          clearable
+          :options="stateChoices"
+          placeholder="状态"
+          style="width: 130px"
+        />
         <template v-for="f in filterableFields" :key="f.id">
           <!-- 平铺集合 → 普通下拉；树形集合 → 级联/树选择（仅叶子可选，与填报输入语义一致） -->
           <t-select
@@ -123,6 +131,13 @@
         <template #op="{ row }">
           <t-space size="small">
             <t-link theme="default" hover="color" @click="goDetail(row)">详情</t-link>
+            <t-link
+              v-for="tr in transitionsFrom(row)"
+              :key="tr.to"
+              theme="primary"
+              hover="color"
+              @click="doTransition(row, tr)"
+            >{{ tr.label }}</t-link>
             <t-tooltip
               v-if="rowEditable(row)"
               :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
@@ -493,7 +508,48 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
-const filters = reactive({ q: '', from: '', to: '', created_by: '', fields: {} })
+const filters = reactive({ q: '', from: '', to: '', created_by: '', state: '', fields: {} })
+
+// 当前类型的工作流配置（GET /api/registry-types/{id}/workflow；transitions
+// 的 allowed 已由后端按当前角色算好，前端只查不算。null = 未启用）
+const activeWorkflow = ref(null)
+
+const stateChoices = computed(() =>
+  (activeWorkflow.value?.states || []).map((s) => ({ value: s.key, label: s.label })),
+)
+
+function stateLabel(key) {
+  return activeWorkflow.value?.states.find((s) => s.key === key)?.label || key || ''
+}
+
+// 行内流转按钮：from = 当前状态、allowed = 当前角色可执行；终态无出边
+function transitionsFrom(row) {
+  if (!activeWorkflow.value) return []
+  const st = activeWorkflow.value.states.find((s) => s.key === row.state)
+  if (!st || st.terminal) return []
+  return activeWorkflow.value.transitions
+    .filter((t) => t.from === row.state && t.allowed)
+    .map((t) => ({ to: t.to, label: `转${stateLabel(t.to)}` }))
+}
+
+async function doTransition(row, tr) {
+  try {
+    await api.post(`/api/entries/${row.id}/transition`, { to: tr.to })
+    MessagePlugin.success(`已转至「${stateLabel(tr.to)}」`)
+    await loadEntries()
+  } catch (err) {
+    MessagePlugin.error(err.message)
+  }
+}
+
+async function loadWorkflow(typeId) {
+  activeWorkflow.value = null
+  try {
+    activeWorkflow.value = await api.get(`/api/registry-types/${typeId}/workflow`)
+  } catch {
+    // 未启用工作流（404）→ 保持 null；权限不足等由列表页口径兜底
+  }
+}
 
 const filterableFields = computed(() =>
   fields.value.filter((f) => ['select', 'multiselect'].includes(f.field_type)),
@@ -581,10 +637,21 @@ const columns = computed(() => {
         h('span', { innerHTML: formatCell(f, (row.values || {})[String(f.id)]) }),
     })),
   ]
+  // 工作流类型追加「状态」列（字段列之后、提交人之前）
+  if (activeWorkflow.value) {
+    cols.push({
+      colKey: 'state',
+      title: '状态',
+      width: 100,
+      fixed: 'right',
+      cell: (_h, { row }) =>
+        h('span', { class: 'state-badge' }, stateLabel(row.state)),
+    })
+  }
   cols.push(
     { colKey: 'created_by_name', title: '提交人', minWidth: 120, fixed: 'right', sorter: true },
     { colKey: 'created_at', title: '提交时间', width: 170, fixed: 'right', sorter: true },
-    { colKey: 'op', title: '操作', width: 150, fixed: 'right' },
+    { colKey: 'op', title: '操作', width: activeWorkflow.value ? 200 : 150, fixed: 'right' },
   )
   return cols
 })
@@ -701,6 +768,7 @@ async function loadEntries() {
     if (filters.from) params.set('from', filters.from)
     if (filters.to) params.set('to', filters.to)
     if (filters.created_by) params.set('created_by', filters.created_by)
+    if (filters.state && activeWorkflow.value) params.set('state', filters.state)
     for (const [fid, val] of Object.entries(filters.fields)) {
       if (val != null && val !== '') params.set(`f_${fid}`, String(val))
     }
@@ -719,7 +787,7 @@ async function loadEntries() {
 
 function resetFilters() {
   // 清空条件即可：watch 会自动触发防抖查询并回到第 1 页
-  Object.assign(filters, { q: '', from: '', to: '', created_by: '', fields: {} })
+  Object.assign(filters, { q: '', from: '', to: '', created_by: '', state: '', fields: {} })
 }
 
 // ========== 表单 ==========
@@ -1130,6 +1198,7 @@ function exportFilterParams() {
   if (filters.from) params.set('from', filters.from)
   if (filters.to) params.set('to', filters.to)
   if (filters.created_by) params.set('created_by', filters.created_by)
+  if (filters.state && activeWorkflow.value) params.set('state', filters.state)
   for (const [fid, val] of Object.entries(filters.fields)) {
     if (val != null && val !== '') params.set(`f_${fid}`, String(val))
   }
@@ -1218,7 +1287,7 @@ onMounted(async () => {
     await Promise.all([loadRegistryTypes(), loadUsers()])
     applyMineFilter()
     if (activeTypeId.value) {
-      await loadFields(activeTypeId.value)
+      await Promise.all([loadFields(activeTypeId.value), loadWorkflow(activeTypeId.value)])
       await loadEntries()
       tryOpenEditFromQuery()
     }
@@ -1259,13 +1328,13 @@ watch(
     if (id === activeTypeId.value) return
     activeTypeId.value = id
     // 切类型后筛选条件与排序失效，重置；mine=1 深链保持「只看我的」
-    Object.assign(filters, { q: '', from: '', to: '', created_by: '', fields: {} })
+    Object.assign(filters, { q: '', from: '', to: '', created_by: '', state: '', fields: {} })
     applyMineFilter()
     sortState.value = {}
     page.value = 1
     selectedRowKeys.value = []
     try {
-      await loadFields(activeTypeId.value)
+      await Promise.all([loadFields(activeTypeId.value), loadWorkflow(activeTypeId.value)])
       await loadEntries()
     } catch (err) {
       MessagePlugin.error(err.message)
@@ -1286,6 +1355,17 @@ onBeforeUnmount(() => {
   font: var(--td-font-body-small);
   color: var(--td-text-color-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+/* 工作流状态徽标：软色底 + 主色文字，与 TDesign tag 视觉近似的轻量样式 */
+.state-badge {
+  display: inline-block;
+  padding: 1px 10px;
+  border-radius: var(--td-radius-medium);
+  background: var(--td-brand-color-light);
+  color: var(--td-brand-color);
+  font: var(--td-font-body-small);
+  white-space: nowrap;
 }
 
 .export-system-hint {

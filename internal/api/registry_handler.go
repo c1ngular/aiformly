@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/workflow"
 )
 
 // Registry 信息类型接口。
@@ -44,6 +46,16 @@ func (h *Registry) typeConfigOrDefault(typeID int64) string {
 		return "{}"
 	}
 	return config
+}
+
+// typeWorkflow 读类型工作流配置（类型不存在/未配置 → nil 未启用）。
+func (h *Registry) typeWorkflow(typeID int64) *workflow.Config {
+	var config string
+	if err := h.handle.QueryRow(
+		`SELECT config FROM registry_types WHERE id = ?`, typeID).Scan(&config); err != nil {
+		return nil
+	}
+	return workflow.Parse(config)
 }
 
 // List GET /api/registry-types
@@ -105,6 +117,7 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 		SortOrder   *int                         `json:"sort_order"`
 		Enabled     *bool                        `json:"enabled"`
 		Permissions map[string]map[string]string `json:"permissions"`
+		Workflow    json.RawMessage              `json:"workflow"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -123,6 +136,11 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 	config, err := permissions.MergeTypeConfig("{}", body.Permissions)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "序列化类型配置失败")
+		return
+	}
+	config, err = h.mergeWorkflowConfig(config, body.Workflow)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -178,6 +196,7 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		SortOrder   int                           `json:"sort_order"`
 		Enabled     *bool                         `json:"enabled"`
 		Permissions *map[string]map[string]string `json:"permissions"`
+		Workflow    json.RawMessage               `json:"workflow"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -188,7 +207,7 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 先读存量：不存在即 404；permissions/enabled 未提供（nil）= 保持存量
+	// 先读存量：不存在即 404；permissions/enabled/workflow 未提供（nil）= 保持存量
 	var oldEnabled int
 	var config string
 	if err := h.handle.QueryRow(
@@ -206,6 +225,44 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		merged, err := permissions.MergeTypeConfig(config, *body.Permissions)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "序列化类型配置失败")
+			return
+		}
+		config = merged
+	}
+	// workflow 编辑护栏：删除仍有记录停留的状态 → 409（先迁移记录再删）
+	if body.Workflow != nil {
+		next, err := parseWorkflowBody(body.Workflow)
+		if err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if next != nil {
+			if err := next.Validate(); err != nil {
+				Error(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		removed, total, err := workflow.RemovedStatesWithEntries(
+			workflow.Parse(config), next,
+			func(state string) (int64, error) {
+				var n int64
+				err := h.handle.QueryRow(
+					`SELECT COUNT(*) FROM entries WHERE registry_type_id = ? AND state = ?`,
+					id, state).Scan(&n)
+				return n, err
+			})
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "检查状态记录数失败")
+			return
+		}
+		if len(removed) > 0 {
+			Error(w, http.StatusConflict,
+				fmt.Sprintf("仍有 %d 条记录处于被删除的状态（%v），请先迁移这些记录", total, removed))
+			return
+		}
+		merged, err := workflow.MergeTypeConfig(config, next)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "序列化类型配置失败")
 			return
@@ -315,4 +372,80 @@ func (h *Registry) audit(r *http.Request, action, objectID, detail string) {
 		WriteAudit(h.handle, u.ID, u.Username, action, "registry_type", objectID, detail,
 			clientIP(r), r.UserAgent())
 	}
+}
+
+// parseWorkflowBody 解析类型提交的 workflow 键（RawMessage 语义）：
+// 未提供（nil）= 保持存量；null = 删除 workflow（停用）；对象 = 严格校验后采用。
+func parseWorkflowBody(raw json.RawMessage) (*workflow.Config, error) {
+	if raw == nil {
+		return nil, nil // 未提供：由调用方保持存量（Update 不合并）
+	}
+	if string(raw) == "null" {
+		return nil, nil // 显式 null：停用（MergeTypeConfig nil 删键）
+	}
+	var wf workflow.Config
+	if err := json.Unmarshal(raw, &wf); err != nil {
+		return nil, fmt.Errorf("workflow 配置解析失败: %v", err)
+	}
+	if err := wf.Validate(); err != nil {
+		return nil, err
+	}
+	return &wf, nil
+}
+
+// mergeWorkflowConfig Create 路径用：workflow 键并入 config（不存在/ null 均
+// 落为无 workflow 键）。校验失败返回 400 级错误文案。
+func (h *Registry) mergeWorkflowConfig(config string, raw json.RawMessage) (string, error) {
+	wf, err := parseWorkflowBody(raw)
+	if err != nil {
+		return "", err
+	}
+	if raw == nil {
+		return config, nil
+	}
+	return workflow.MergeTypeConfig(config, wf)
+}
+
+// Workflow GET /api/registry-types/{id}/workflow
+// 登录 + view 非 deny。states 与 transitions 一并返回，transitions 的
+// allowed 已按当前用户角色算好（前端只查不算，与权限快照原则一致）。
+func (h *Registry) Workflow(w http.ResponseWriter, r *http.Request) {
+	typeID, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
+		return
+	}
+	wf := h.typeWorkflow(typeID)
+	if wf == nil {
+		Error(w, http.StatusNotFound, "该信息类型未启用工作流")
+		return
+	}
+	// 查看作用域同口径：deny 类型的工作流信息不下发
+	if h.pm.EntryScope(currentUser(r).Role, permissions.ParseTypeConfig(h.typeConfigOrDefault(typeID)),
+		"view") == permissions.ValueDeny {
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
+		return
+	}
+	u := currentUser(r)
+	gate := u.IsSystemAdmin() ||
+		h.pm.Access(u.Role, permissions.ModuleWorkflow, "transition") != permissions.ValueDeny
+	transitions := []map[string]any{}
+	for _, t := range wf.Transitions {
+		allowed := gate && (u.IsSystemAdmin() || containsRole(t.Roles, u.Role))
+		transitions = append(transitions, map[string]any{
+			"from": t.From, "to": t.To, "allowed": allowed,
+		})
+	}
+	JSON(w, http.StatusOK, map[string]any{
+		"enabled": true, "states": wf.States, "transitions": transitions,
+	})
+}
+
+func containsRole(roles []string, role string) bool {
+	for _, r := range roles {
+		if r == role {
+			return true
+		}
+	}
+	return false
 }

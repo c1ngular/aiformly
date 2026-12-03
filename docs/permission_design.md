@@ -46,6 +46,7 @@
 | `type_admin` 信息类型管理 | admin | allow-deny |
 | `field_admin` 字段管理（字段 CRUD/排序） | admin | allow-deny |
 | `option_admin` 选项管理（选项集/选项 CRUD/排序，0018 由 field_admin 拆分） | admin | allow-deny |
+| `workflow` 流程流转（状态流转总闸，0023；细粒度在类型级 config.workflow 的 transitions.roles） | transition | allow-deny |
 | `users` 用户管理 | view 查看 / admin 管理 | allow-deny |
 | `system` 系统管理（审计/会话/备份/设置/状态/维护） | admin | allow-deny |
 | `license` 授权管理（续期上传） | admin | allow-deny |
@@ -66,6 +67,7 @@
 | type_admin.admin | deny | deny | 原 systemAdminOnly |
 | field_admin.admin | **allow** | deny | 原 adminOnly |
 | option_admin.admin | **allow** | deny | 原 adminOnly（0018 拆分，种子与 field_admin 同值） |
+| workflow.transition | **allow** | **allow** | 总闸缺省放行（0023；谁可推哪一步由各类型的 transitions.roles 控制，整站禁流转才关此格） |
 | users.view / users.admin | **allow / allow** | deny / deny | 原 adminOnly |
 | system.admin | deny | deny | 原 systemAdminOnly |
 | license.admin | **allow** | deny | 原 adminOnly（续期通道） |
@@ -79,6 +81,7 @@
 ### 3.3 类型级覆盖（registry_types.config 的 `permissions` 键）
 
 - 仅开放填报类 5 动作：view/update/delete ∈ deny-own-all；create/export ∈ deny-allow；角色仅 admin/normal。严格校验，未知键报错。
+- 同列还存 `workflow` 键（状态/流转定义，含每条流转的 roles 白名单——它是比矩阵更细的第三层），由类型管理入口编辑，见 docs/workflow_design.md。
 - 存储：`registry_types.config`（0017 新增 JSON 列，`{"permissions": {...}}`，保留其余扩展键）；类型不存在/配置非法 → 无覆盖，回退模块级。
 - 类型覆盖**双向生效**（可更宽或更窄）：例如某类型 `user.view=own` 收窄、`admin.view=deny` 拒绝管理员。
 - 编辑入口：类型管理 → 编辑对话框「访问权限（类型级覆盖）」分组；留空 = 继承模块级默认。
