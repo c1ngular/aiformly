@@ -97,6 +97,14 @@ func TestMigrateOptionsColumns(t *testing.T) {
 		t.Fatalf("唯一索引 idx_options_set_value 缺失（0005 重建表遗漏）: %v", err)
 	}
 
+	// 0022：parent_id 自引用外键的级联删除/树形读取需要索引支撑
+	var parentIdx int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_options_parent_id'`).
+		Scan(&parentIdx); err != nil || parentIdx != 1 {
+		t.Fatalf("索引 idx_options_parent_id 缺失: %v", err)
+	}
+
 	// 唯一索引应实际生效：同选项集内重复 value 必须被拒绝
 	if _, err := handle.Exec(
 		`INSERT INTO option_sets (code, name, kind) VALUES ('t1', '测试集', 'list')`); err != nil {
@@ -116,6 +124,18 @@ func TestMigrateOptionsColumns(t *testing.T) {
 		INSERT INTO options (option_set_id, parent_id, label, value)
 		VALUES (1, 1, '甲-子', 'a1')`); err != nil {
 		t.Fatalf("parent_id 自引用写入失败: %v", err)
+	}
+
+	// 级联删除应生效：删除父节点后子节点随之移除
+	if _, err := handle.Exec(`DELETE FROM options WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := handle.QueryRow(`SELECT COUNT(*) FROM options`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("删除父节点后子节点应级联删除，仍剩 %d 行", remaining)
 	}
 }
 
