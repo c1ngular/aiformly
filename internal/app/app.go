@@ -22,6 +22,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/license"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/search"
 	"github.com/c1ngular/aiformly/internal/settings"
 	"github.com/c1ngular/aiformly/internal/version"
 	"github.com/c1ngular/aiformly/migrations"
@@ -49,6 +50,14 @@ func Run(cfg *config.Config) error {
 		return fmt.Errorf("执行数据库迁移: %w", err)
 	}
 	db.PostMigrate(handle)
+
+	// 全局搜索索引幂等回填（迁移后首次启动/意外漂移时全量重建；
+	// fail-open 不阻断启动，docs/search_design.md §8）
+	if n, err := search.BackfillIfNeeded(handle); err != nil {
+		log.Printf("搜索索引回填失败（可经维护页重建）: %v", err)
+	} else if n > 0 {
+		log.Printf("搜索索引已回填 %d 条记录", n)
+	}
 
 	// 权限矩阵：迁移已建表与种子，加载失败即数据异常，fail-fast 拒绝启动
 	permMgr, err := permissions.NewManager(handle)

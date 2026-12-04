@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/internal/search"
 )
 
 // 字段标识：字母开头，仅字母/数字/_，最长 64
@@ -461,6 +463,11 @@ func (h *Fields) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "提交字段更新失败")
 		return
 	}
+	// 全局搜索索引随字段定义刷新（searchable 开关/类型/选项集变更影响渲染）。
+	// 定义变更已提交成功，索引刷新 fail-open（漂移由维护页全量重建兜底）
+	if _, err := search.RebuildType(h.handle, oldTypeID); err != nil {
+		log.Printf("刷新搜索索引失败（type=%d）: %v", oldTypeID, err)
+	}
 
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
 		u := currentUser(r)
@@ -530,6 +537,10 @@ func (h *Fields) Delete(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(); err != nil {
 		Error(w, http.StatusInternalServerError, "提交字段删除失败")
 		return
+	}
+	// 全局搜索索引随字段删除刷新（fail-open，同 Update）
+	if _, err := search.RebuildType(h.handle, typeID); err != nil {
+		log.Printf("刷新搜索索引失败（type=%d）: %v", typeID, err)
 	}
 
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {

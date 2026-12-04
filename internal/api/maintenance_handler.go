@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/search"
 )
 
 // Maintenance 系统维护动作（systemadmin）：应用数据层的检查与修复。
@@ -195,6 +196,23 @@ func (h *Maintenance) Vacuum(w http.ResponseWriter, r *http.Request) {
 			"", fmt.Sprintf("before=%d after=%d", before, after), clientIP(r), r.UserAgent())
 	}
 	JSON(w, http.StatusOK, map[string]any{"size_before": before, "size_after": after})
+}
+
+// RebuildSearch POST /api/maintenance/search/rebuild —— 全量重建全局搜索
+// FTS 索引（docs/search_design.md §4）：定义变更的按类型刷新之外的整体兜底，
+// 修复意外漂移（同步写入中断、历史遗留等）。返回重建的记录数。
+func (h *Maintenance) RebuildSearch(w http.ResponseWriter, r *http.Request) {
+	n, err := search.RebuildAll(h.handle)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "重建搜索索引失败: "+err.Error())
+		return
+	}
+	u := currentUser(r)
+	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
+		WriteAudit(h.handle, u.ID, u.Username, "system:search_rebuild", "system",
+			"", fmt.Sprintf("indexed=%d", n), clientIP(r), r.UserAgent())
+	}
+	JSON(w, http.StatusOK, map[string]any{"indexed": n})
 }
 
 // clampInt 参数钳制：v 越界或为 0（未提供）回退 def。

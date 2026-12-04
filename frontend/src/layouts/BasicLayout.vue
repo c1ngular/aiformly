@@ -10,6 +10,7 @@ import {
   CheckCircleIcon,
   EditIcon,
   SettingIcon,
+  SearchIcon,
   SecuredIcon,
   LockOnIcon,
   DashboardIcon,
@@ -89,6 +90,17 @@ window.addEventListener('aiformly:permissions-change', () => {
   refreshPermissions()
   loadRegistryTypes()
 })
+
+// ========== 全局搜索（头部搜索框 → /search 结果页） ==========
+const searchKeyword = ref('')
+const headerSearch = ref(null)
+function submitSearch() {
+  const q = searchKeyword.value.trim()
+  if (!q) return
+  searchKeyword.value = ''
+  headerSearch.value?.blur?.()
+  router.push({ name: 'search', query: { q } })
+}
 
 // ========== 深色/浅色模式 ==========
 const isDark = ref(getTheme() === 'dark')
@@ -332,6 +344,18 @@ async function changePassword() {
         </template>
         <template #operations>
           <div class="header-operations">
+            <t-input
+              ref="headerSearch"
+              v-model="searchKeyword"
+              class="header-search"
+              clearable
+              placeholder="全局搜索"
+              @enter="submitSearch"
+            >
+              <template #prefixIcon>
+                <SearchIcon />
+              </template>
+            </t-input>
             <div class="user-info">
               <t-dropdown
                 :options="[
@@ -514,6 +538,10 @@ async function changePassword() {
   display: flex;
   align-items: center;
   gap: var(--td-comp-margin-l);
+}
+
+.header-search {
+  width: 200px;
 }
 
 .theme-switch {

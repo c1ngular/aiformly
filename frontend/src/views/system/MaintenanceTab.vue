@@ -12,6 +12,7 @@ const results = reactive({
   purgeOrphans: null,
   purgeAudit: null,
   vacuum: null,
+  rebuildSearch: null,
 })
 const busy = ref('')
 
@@ -68,6 +69,9 @@ async function purgeAudit() {
 async function vacuum() {
   await run('vacuum', () => api.post('/api/maintenance/db/vacuum'))
 }
+async function rebuildSearch() {
+  await run('rebuildSearch', () => api.post('/api/maintenance/search/rebuild'))
+}
 
 // 破坏性动作确认弹窗
 const confirm = ref(null)
@@ -85,13 +89,17 @@ function askConfirm(action) {
       header: '确认执行 VACUUM？',
       body: '将重整数据库文件并回收空间，执行期间短暂锁库（并发写入会失败）。建议低峰期执行。',
     },
+    rebuildSearch: {
+      header: '确认重建搜索索引？',
+      body: '将按当前字段/选项定义全量重建全局搜索索引（分批事务执行）。索引异常（搜索结果缺失/过期）时可执行。',
+    },
   }
   const t = texts[action]
   if (!t) return
   confirm.value = DialogPlugin.confirm({
     header: t.header,
     body: t.body,
-    confirmBtn: { content: '确认执行', theme: 'danger' },
+    confirmBtn: { content: '确认执行', theme: action === 'rebuildSearch' ? 'primary' : 'danger' },
     cancelBtn: '取消',
     // TDesign DialogPlugin 的 onConfirm 上下文不提供 close 函数（直接解构
     // 会抛 close is not a function）；关闭对话框须调用插件实例的 destroy()
@@ -100,6 +108,7 @@ function askConfirm(action) {
       if (action === 'purgeOrphans') purgeOrphans()
       else if (action === 'purgeAudit') purgeAudit()
       else if (action === 'vacuum') vacuum()
+      else if (action === 'rebuildSearch') rebuildSearch()
     },
   })
 }
@@ -210,6 +219,21 @@ function askConfirm(action) {
               库文件：{{ fmtBytes(results.vacuum.size_before) }} → {{ fmtBytes(results.vacuum.size_after) }}
               （回收 {{ fmtBytes(Math.max(0, results.vacuum.size_before - results.vacuum.size_after)) }}）
             </div>
+          </template>
+        </div>
+      </t-card>
+      <t-card class="card" hover-shadow :bordered="true">
+        <template #header>重建搜索索引</template>
+        <p class="desc">按当前字段/选项定义全量重建全局搜索的 FTS 索引。索引漂移（搜索结果缺失或过期）时的兜底动作。</p>
+        <t-button :loading="busy === 'rebuildSearch'" variant="outline" @click="askConfirm('rebuildSearch')">
+          重建索引
+        </t-button>
+        <div v-if="results.rebuildSearch" class="result">
+          <template v-if="results.rebuildSearch.error">
+            <t-tag theme="danger" variant="light">失败：{{ results.rebuildSearch.error }}</t-tag>
+          </template>
+          <template v-else>
+            <div class="rows">已重建 {{ results.rebuildSearch.indexed }} 条记录的索引</div>
           </template>
         </div>
       </t-card>

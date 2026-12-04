@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -186,6 +187,129 @@ func TestMigrateEntryWorkflowState(t *testing.T) {
 	}
 	if state != "" {
 		t.Fatalf("state 缺省应为空串, got %q", state)
+	}
+}
+
+// TestMigrateGlobalSearch 验证迁移 0024：entries_fts FTS5 表（trigram 分词）
+// 存在、存量字段 config 一次性补全 searchable 缺省值（已显式设置的键保留）。
+func TestMigrateGlobalSearch(t *testing.T) {
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if _, err := handle.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("全量迁移: %v", err)
+	}
+
+	// FTS 表存在且分词器为 trigram
+	var ftsSQL string
+	if err := handle.QueryRow(
+		`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'entries_fts'`).
+		Scan(&ftsSQL); err != nil {
+		t.Fatalf("entries_fts 表缺失: %v", err)
+	}
+	if !strings.Contains(ftsSQL, "trigram") {
+		t.Fatalf("entries_fts 分词器应为 trigram: %s", ftsSQL)
+	}
+
+	// searchable 回填：文本类缺省 1；switch/rate/color 缺省 0；已设值保留
+	if _, err := handle.Exec(`
+		INSERT INTO users (username, password_hash) VALUES ('u1', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Exec(`
+		INSERT INTO registry_types (code, name) VALUES ('s', '搜索类型')`); err != nil {
+		t.Fatal(err)
+	}
+	seedField := func(key, ftype, cfg string) {
+		t.Helper()
+		if _, err := handle.Exec(`
+			INSERT INTO fields (registry_type_id, key, name, field_type, config)
+			VALUES (1, ?, ?, ?, ?)`, key, key, ftype, cfg); err != nil {
+			t.Fatalf("预置字段 %s: %v", key, err)
+		}
+	}
+	// 空 config 的存量行（迁移归一为 {} 后补键）
+	seedField("plain", "text", "")
+	seedField("preset", "text", `{"max_length":100,"searchable":0}`) // 显式关闭保留
+	seedField("sw", "switch", "")
+	seedField("rt", "richtext", "")
+
+	// 迁移已执行完，0024 的 UPDATE 是迁移内一次性语句——这里用同款语句模拟
+	// 「存量行在迁移前已存在」的场景：手动重放 0024 的回填语句验证语义
+	_, err = handle.Exec(`UPDATE fields SET config = '{}' WHERE TRIM(COALESCE(config, '')) = ''`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = handle.Exec(`UPDATE fields SET config = json_set(
+		config, '$.searchable', CASE
+			WHEN field_type IN ('text', 'textarea', 'richtext', 'url', 'email', 'phone',
+								'landline', 'idcard', 'time', 'daterange', 'timerange', 'select',
+								'multiselect', 'user', 'number', 'date', 'datetime',
+								'image', 'video', 'audio', 'document', 'archive')
+				THEN COALESCE(json_extract(config, '$.searchable'), 1)
+			ELSE COALESCE(json_extract(config, '$.searchable'), 0)
+		END)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	searchableOf := func(key string) int {
+		t.Helper()
+		var v int
+		if err := handle.QueryRow(
+			`SELECT json_extract(config, '$.searchable') FROM fields WHERE key = ?`, key).
+			Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if got := searchableOf("plain"); got != 1 {
+		t.Fatalf("text 缺省 searchable 应为 1, got %d", got)
+	}
+	if got := searchableOf("preset"); got != 0 {
+		t.Fatalf("显式设置的 searchable 应保留 0, got %d", got)
+	}
+	if got := searchableOf("sw"); got != 0 {
+		t.Fatalf("switch 缺省 searchable 应为 0, got %d", got)
+	}
+	if got := searchableOf("rt"); got != 1 {
+		t.Fatalf("richtext 缺省 searchable 应为 1, got %d", got)
+	}
+
+	// 中文子串检索在 trigram 下可命中（写索引行 → MATCH）
+	tx, err := handle.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO entries (registry_type_id, created_by, updated_by) VALUES (1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO entry_values (entry_id, field_id, value)
+		SELECT 1, id, '舆情值班登记手册' FROM fields WHERE key = 'plain'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// 索引行由 search 包写入（db 包不 import search，这里直接插入验证 FTS 可用）
+	if _, err := handle.Exec(`
+		INSERT INTO entries_fts (content, title, entry_id) VALUES ('舆情值班登记手册', '舆情值班登记手册', 1)`); err != nil {
+		t.Fatalf("写入 FTS 行: %v", err)
+	}
+	var hits int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH '"值班登记"'`).Scan(&hits); err != nil {
+		t.Fatalf("trigram MATCH: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("中文子串应命中 1 行, got %d", hits)
 	}
 }
 

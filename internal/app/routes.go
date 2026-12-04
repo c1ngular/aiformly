@@ -56,6 +56,9 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	authed.HandleFunc("GET /api/me/permissions", authH.MyPermissions)
 	// 我的填报聚合（登录即可：本人数据按类型汇总，类型可见性与列表页同口径）
 	authed.HandleFunc("GET /api/me/entries/summary", api.NewMe(handle, pm).Summary)
+	// 全局搜索（登录即可：跨类型关键字检索，类型可见性与列表页同口径，
+	// 权限后置于 MATCH 由服务端过滤，docs/search_design.md §6）
+	authed.HandleFunc("GET /api/search", api.NewSearch(handle, pm).Search)
 
 	// 用户管理：按矩阵 users.view / users.admin 校验（受限视角与角色分配
 	// 层级仍在 handler 内校验——那是身份规则，不是能力格子）
@@ -159,6 +162,7 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	authed.Handle("POST /api/maintenance/uploads/purge-orphans", moduleOnly(cfg, pm, "system", "admin", maintenanceH.PurgeOrphanUploads))
 	authed.Handle("POST /api/maintenance/audit-logs/purge", moduleOnly(cfg, pm, "system", "admin", maintenanceH.PurgeAuditLogs))
 	authed.Handle("POST /api/maintenance/db/vacuum", moduleOnly(cfg, pm, "system", "admin", maintenanceH.Vacuum))
+	authed.Handle("POST /api/maintenance/search/rebuild", moduleOnly(cfg, pm, "system", "admin", maintenanceH.RebuildSearch))
 
 	// 权限矩阵（读取按 perm_admin.admin；保存的行级层级在 handler 内校验：
 	// admin 仅可写 user 行，systemadmin 可写 admin/user 行）

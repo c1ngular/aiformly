@@ -31,8 +31,8 @@ func TestMigrateIdempotentAndSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v1 != "0023_entry_workflow_state" {
-		t.Fatalf("最新版本应为 0023_entry_workflow_state, got %q", v1)
+	if v1 != "0024_global_search" {
+		t.Fatalf("最新版本应为 0024_global_search, got %q", v1)
 	}
 	var applied1 int
 	if err := handle.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied1); err != nil {

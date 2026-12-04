@@ -16,6 +16,7 @@ import (
 
 	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/search"
 )
 
 // 导出记录数上限：防止无限制的全量导出拖垮内存。
@@ -431,6 +432,11 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusInternalServerError, "删除失败")
 			return
 		}
+	}
+	// 索引行删除与删除同事务（FTS 虚拟表不参与外键级联，docs/search_design.md §4）
+	if err := search.RemoveEntries(tx, valid); err != nil {
+		Error(w, http.StatusInternalServerError, "删除失败")
+		return
 	}
 	if err := tx.Commit(); err != nil {
 		Error(w, http.StatusInternalServerError, "删除失败")

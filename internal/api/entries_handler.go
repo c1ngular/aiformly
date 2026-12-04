@@ -14,6 +14,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/search"
 	"github.com/c1ngular/aiformly/internal/workflow"
 )
 
@@ -368,6 +369,11 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 全局搜索索引：与记录写入同一事务同步（docs/search_design.md §4）
+	if err := search.IndexEntry(tx, entryID); err != nil {
+		Error(w, http.StatusInternalServerError, "创建信息记录失败")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		Error(w, http.StatusInternalServerError, "提交信息记录失败")
 		return
@@ -473,6 +479,11 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 全局搜索索引：与记录写入同一事务同步（docs/search_design.md §4）
+	if err := search.IndexEntry(tx, e.ID); err != nil {
+		Error(w, http.StatusInternalServerError, "更新信息记录失败")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		Error(w, http.StatusInternalServerError, "提交更新失败")
 		return
@@ -499,7 +510,23 @@ func (h *Entries) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "读取信息附件失败")
 		return
 	}
-	if _, err := h.handle.Exec(`DELETE FROM entries WHERE id = ?`, e.ID); err != nil {
+	// 删除与索引行删除同事务：FTS 虚拟表不参与外键级联（docs/search_design.md §4）
+	tx, err := h.handle.Begin()
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "删除信息记录失败")
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM entries WHERE id = ?`, e.ID); err != nil {
+		tx.Rollback()
+		Error(w, http.StatusInternalServerError, "删除信息记录失败")
+		return
+	}
+	if err := search.RemoveEntry(tx, e.ID); err != nil {
+		tx.Rollback()
+		Error(w, http.StatusInternalServerError, "删除信息记录失败")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		Error(w, http.StatusInternalServerError, "删除信息记录失败")
 		return
 	}

@@ -172,6 +172,35 @@ var listSortableParam = ConfigParam{
 	Group:   "list",
 }
 
+// searchVisibleParam 公共配置项（search 组）：全局搜索的字段级可检索开关
+// （0 关 / 1 开）。默认值按类型适配（searchableByDefault），关闭后该字段值
+// 不进入 FTS 索引（写入与全量重建同口径）。
+var searchVisibleParam = ConfigParam{
+	Key:     "searchable",
+	Type:    "number",
+	Control: "switch",
+	Label:   "可被搜索",
+	Min:     fl(0),
+	Max:     fl(1),
+	Default: float64(1),
+	Group:   "search",
+}
+
+// searchableByDefault 默认可被全局搜索的类型：渲染后是用户可读文本、
+// 搜索有价值的类型——文本类（含富文本去标签）/日期时间/区间/单选标签/
+// 多选标签/人员姓名/数字/上传文件名默认开启；switch（是/否）、rate（数字
+// 评分）、color（HEX）关键字搜索无意义，默认关闭（管理员可手动开启）。
+var searchableByDefault = map[string]bool{
+	"text": true, "textarea": true, "richtext": true, "url": true, "email": true,
+	"phone": true, "landline": true, "idcard": true, "time": true, "daterange": true,
+	"timerange": true, "select": true, "multiselect": true, "user": true,
+	"number": true, "date": true, "datetime": true,
+	"image": true, "video": true, "audio": true, "document": true, "archive": true,
+}
+
+// SearchableDefault 返回字段类型的全局搜索缺省开关（未注册类型按关闭处理）。
+func SearchableDefault(code string) bool { return searchableByDefault[code] }
+
 // sortableByDefault 默认开启列排序的类型：单值且值序有意义——
 // 数字/评分按数值序，日期/时间/区间按零填充文本序，单选按选项集定义顺序，
 // 文本类/颜色按字典序。textarea（长文排序无意义）、multiselect/user（多值）、
@@ -500,8 +529,8 @@ func buildCatalog() []*FieldTypeDef {
 		},
 	}
 	// 公共配置项统一注册（print 组：打印可见/独占整行；export 组：导出可见；
-	// list 组：列表排序开关）。
-	// full_width/sortable 默认值按类型适配，ConfigParam 为值类型，可安全改 Default 后再追加；
+	// list 组：列表排序开关；search 组：可被搜索）。
+	// full_width/sortable/searchable 默认值按类型适配，ConfigParam 为值类型，可安全改 Default 后再追加；
 	// 类型级呈现选项（print_style/export_style）仅注册给存在呈现分歧的类型。
 	for _, def := range defs {
 		def.ConfigSchema = append(def.ConfigSchema, printVisibleParam)
@@ -513,7 +542,11 @@ func buildCatalog() []*FieldTypeDef {
 		if !sortableByDefault[def.Code] {
 			sp.Default = float64(0)
 		}
-		def.ConfigSchema = append(def.ConfigSchema, p, exportVisibleParam, sp)
+		se := searchVisibleParam
+		if !searchableByDefault[def.Code] {
+			se.Default = float64(0)
+		}
+		def.ConfigSchema = append(def.ConfigSchema, p, exportVisibleParam, sp, se)
 		if sp, ok := printStyleByType[def.Code]; ok {
 			def.ConfigSchema = append(def.ConfigSchema, sp)
 		}

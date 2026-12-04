@@ -3,12 +3,14 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/search"
 )
 
 // Options 选项集/选项管理接口。
@@ -421,6 +423,10 @@ func (h *Options) UpdateOption(w http.ResponseWriter, r *http.Request) {
 		body.Label, body.Color, body.SortOrder, boolToInt(body.Enabled), id); err != nil {
 		Error(w, http.StatusInternalServerError, "更新选项失败")
 		return
+	}
+	// 标签变更影响全局搜索索引的选项渲染（fail-open，维护页全量重建兜底）
+	if err := search.RebuildTypesForOptionSet(h.handle, setID); err != nil {
+		log.Printf("刷新搜索索引失败（option_set=%d）: %v", setID, err)
 	}
 	h.auditOption(r, "option:update", setID, id, value)
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
