@@ -19,18 +19,21 @@ deploy 专用 SSH 私钥。
 
 ## 1. 接入一个新站点（runbook）
 
-### Step 1 建档【可用】
+### Step 1 建档（接入单模式，推荐）【可用】
 
 ```sh
-task license:init SITE=acme
+cp config/site.intake.yaml ops/sites/acme/intake.yaml   # 目录可先不存在，init 会创建
+# 编辑 intake.yaml：meta / brand / license / deploy / cert / server 六组，注释即字段说明
+task license:init SITE=acme TEMPLATE=ops/sites/acme/intake.yaml
 ```
 
-生成 `ops/sites/acme/{license.yaml, site.yaml, keys/}`（已存在则拒绝覆盖）。填两个文件：
+生成 `license/site/cert/server/app.yaml` 全套站点文件 + `keys/` + `artifacts/`：
+必填项缺失会指名报错、未知键告警（防拼错）、license `years` 自动换算 expires、
+cert paths 自动指向本站 `certs/`。生成后打印精确到命令的「下一步」清单。
+**intake 仅创建时一次性消费**（留作建档审计），之后变更直接改各站点文件。
+红线：intake 会入库（私有 repo），只填非密钥项；口令/私钥永不入表。
 
-- `license.yaml`：`id`（习惯 LIC-<年份>-<序号>，先 `task license:due` 查占用）、
-  `licensee`、`expires`（≤12 个月）
-- `site.yaml`：`client`、`app_name`（该站 app.yaml 的 app.name）、
-  `deployed.host`（部署完填，填了巡检才探活）
+空白模式（不推荐，逐文件手填）：`task license:init SITE=acme` 生成 TODO 模板。
 
 ### Step 2 签发授权【可用】
 

@@ -64,14 +64,19 @@ P0 改造（已落地）：
    `windows_client.*.output` 改写到 `ops/sites/<站点>/certs|artifacts/`——
    各站 CA/服务端证书/安装器互不覆盖（`ops/*/certs/` gitignored）；
    `build_windows_clients.sh` 的 CA 路径取自 cert.yaml `paths.ca_cert`。
-4. **staging 免费获得**：staging 就是一个 `stage: staging` 的站点条目，
+4. **站点接入单（intake）**：`config/site.intake.yaml` 模板 + `task license:init
+   SITE=<站点> TEMPLATE=<intake>` 一次性展开全套站点文件。仅暴露「每站点必须决策」的
+   六组项（meta/brand/license/deploy/cert/server 差异项），安全基线等继承仓库默认值；
+   必填校验指名报错 + 未知键告警；**intake 仅创建时消费**，之后各站点文件为唯一事实源
+   （intake 留作建档审计，永不回读——避免双真相）。
+5. **staging 免费获得**：staging 就是一个 `stage: staging` 的站点条目，
    确认强度（prompt 门禁）由 site.yaml 的 `stage` 字段决定（约定项，脚本暂按 Taskfile prompt）。
 
 ## 5. site:<verb> 动词矩阵
 
 | 动词 | 作用 | 状态 |
 |---|---|---|
-| `site:init` | 建站脚手架：ops 建档 + 身份配置副本 + artifacts/（CA 签发与私钥备份见手册 Step 3/8） | 已建成（license:init） |
+| `site:init` | 建站脚手架：接入单展开（TEMPLATE=）或空白模板；身份配置副本 + artifacts/（CA 签发与私钥备份见手册 Step 3/8） | 已建成（license:init + intake） |
 | `site:test` | 上线前演练：docker:fresh（全新引导）/ docker:upgrade（迁移演练）+ verify | 已建成（docker:release / docker:fresh / docker:upgrade） |
 | `site:deploy:all` | 首次部署：system → certs → app | 已建成（deploy:all + SITE） |
 | `site:deploy:system` | 仅系统供给（幂等，不动版本；含每日备份 timer 安装） | 已建成（deploy:system + SITE） |

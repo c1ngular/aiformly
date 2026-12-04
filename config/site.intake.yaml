@@ -1,0 +1,52 @@
+# ==========================================
+# AIFormly 站点接入单（intake）模板
+# ==========================================
+# 用法：复制本文件到 ops/sites/<站点>/intake.yaml（目录可先不存在，init 会创建），
+# 填写全部必填项后执行：
+#   task license:init SITE=<站点> TEMPLATE=ops/sites/<站点>/intake.yaml
+# 展开 license/site/cert/server/app.yaml 全套站点文件；intake 仅创建时一次性消费，
+# 之后直接修改各站点文件（intake 留作建档审计记录，不再回读）。
+# 红线：本文件会入库（私有 repo）——只放非密钥项；口令/私钥永远不填在这里。
+# 原则：仅暴露「每站点必须决策」的项；安全基线/目录布局/systemd 加固/备份策略
+# 全部继承仓库默认值，不在本表暴露。
+# 字段说明即注释；必填项缺失会在生成时报错并指名字段，未知键会告警（防拼错被静默忽略）。
+
+meta:                                # 站点身份（→ site.yaml 台账）
+  site: "acme"                       # 必填，须与命令行 SITE 一致（小写字母/数字/短横线）
+  client: ""                         # 必填，客户组织名（台账/授权 licensee 显示）
+  stage: "prod"                      # prod | staging（巡检与确认强度约定）
+  contact_name: ""                   # 站点侧联系人（可选）
+  contact_email: ""                  # 站点侧联系邮箱（可选）
+
+brand:                               # → app.yaml（运行配置）
+  app_name: ""                       # 必填，应用内显示名（登录页/侧栏/浏览器标题）
+  company: ""                        # 页脚版权；留空显示通用文案
+  # logo_file: "/etc/aiformly/branding/logo.svg"   # 可选，服务器上的 Logo 路径；填写后取消注释即启用
+
+license:                             # → license.yaml（licensegen 签发源）
+  id: ""                             # 必填，习惯 LIC-<年份>-<序号>；先 task license:due 查占用
+  tier: "pro"                        # 授权档位
+  seats: 50                          # 席位数；0 = 不限
+  years: 1                           # 有效期年数（自动换算 expires）
+  # expires: "2027-12-31"            # 显式到期日（填写则优先于 years）
+
+deploy:                              # → cert.yaml deploy 段（SSH 连接）
+  host: ""                           # 必填，服务器地址
+  port: 22                           # SSH 端口
+  user: "aiformly-admin"             # 服务器上具备 sudo 的部署账号
+  ssh_key: ""                        # 必填，ops 机上的私钥路径（如 ~/.ssh/acme_server）
+
+cert:                                # → cert.yaml certificate 段
+  organization: ""                   # 证书组织名
+  common_name: ""                    # 服务端证书 CN
+  ip_san:                            # 服务器 IP SAN（块列表或行内 ["1.2.3.4"] 均可）
+    - ""
+  ca_validity_years: 10              # 政策默认：CA 10 年
+  https_validity_years: 1            # 政策默认：服务端证书 1 年
+
+server:                              # → server.yaml 仅覆盖差异项，其余继承 config/
+  admin_user: "aiformly-admin"       # 服务器管理员账号（须存在于 ssh.allow_users，否则生成时告警）
+  management_cidrs:                  # SSH 管理网段白名单（firewalld rich rule）
+    - "0.0.0.0/0"
+  application_cidrs:                 # 80/443 开放网段
+    - "0.0.0.0/0"
