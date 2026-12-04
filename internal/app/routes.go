@@ -36,6 +36,11 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	if cfg.App.FaviconFile != "" {
 		mux.HandleFunc("GET /favicon.svg", api.NewFavicon(cfg).Serve)
 	}
+	// 每部署品牌 Logo（公开无认证）：仅在配置 app.logo_file 时接管；
+	// 未配置时前端按 app-config 的 logo_url 空值仅展示文字名称
+	if cfg.App.LogoFile != "" {
+		mux.HandleFunc("GET /logo", api.NewLogo(cfg).Serve)
+	}
 
 	// 受会话保护的端点
 	authed := http.NewServeMux()

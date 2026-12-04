@@ -197,12 +197,18 @@ func (h *System) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 // ---------- 运行配置（只读脱敏） ----------
 
 // AppConfig GET /api/app-config —— 登录可读的应用展示配置（系统名称、
-// 公司名称、版本、密码最小长度）。前端登录页/logo/浏览器标题/页脚/
-// 改密表单校验从该端点取值；不含任何敏感信息。
+// 公司名称、Logo 地址、版本、密码最小长度）。前端登录页/logo/浏览器标题/
+// 页脚/改密表单校验从该端点取值；不含任何敏感信息。
 func (h *System) AppConfig(w http.ResponseWriter, r *http.Request) {
+	// logo_url：仅在配置 app.logo_file 时下发路由地址，空值 = 前端仅展示文字名称
+	logoURL := ""
+	if h.cfg.App.LogoFile != "" {
+		logoURL = "/logo"
+	}
 	JSON(w, http.StatusOK, map[string]any{
 		"name":                h.cfg.AppName(),
 		"company":             h.cfg.AppCompany(),
+		"logo_url":            logoURL,
 		"version":             version.Current(),
 		"password_min_length": h.cfg.Security.Password.MinLength,
 		"first_day_of_week":   settings.FirstDayOfWeek(h.handle),

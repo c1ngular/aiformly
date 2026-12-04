@@ -24,6 +24,8 @@ import api, {
   setAppName,
   getAppCompany,
   setAppCompany,
+  getAppLogoUrl,
+  setAppLogoUrl,
   getAppVersion,
   setAppVersion,
   getPasswordMinLength,
@@ -54,6 +56,8 @@ const appTitle = ref(getAppName())
 const appVersion = ref(getAppVersion())
 // 公司名称：页脚版权信息展示，留空回退通用文案
 const appCompany = ref(getAppCompany())
+// 品牌 Logo：配置 logo_file 后展示（与名称并列），留空仅显示文字名称
+const appLogoUrl = ref(getAppLogoUrl())
 const year = new Date().getFullYear()
 // 版权后缀：有公司名时 " 公司名."，空则仅年份（模板内联空格会被
 // Vue whitespace condense 吞掉，故用计算属性拼接保证空格稳定）
@@ -119,6 +123,8 @@ onMounted(async () => {
     appTitle.value = cfg.name
     setAppCompany(cfg.company)
     appCompany.value = getAppCompany()
+    setAppLogoUrl(cfg.logo_url || '')
+    appLogoUrl.value = getAppLogoUrl()
     setAppVersion(cfg.version)
     appVersion.value = getAppVersion()
     setPasswordMinLength(cfg.password_min_length)
@@ -339,6 +345,12 @@ async function changePassword() {
       >
         <template #logo>
           <div class="logo" @click="router.push('/dashboard')">
+            <img
+              v-if="appLogoUrl"
+              class="logo-img"
+              :src="appLogoUrl"
+              :alt="appTitle"
+            />
             <span class="logo-title">{{ appTitle }}</span>
           </div>
         </template>
@@ -532,6 +544,15 @@ async function changePassword() {
   font-size: var(--td-font-size-headline-small);
   font-weight: 600;
   color: var(--td-brand-color);
+}
+
+.logo-img {
+  /* 部署 Logo 宽高比不限：高/宽双向封顶 + contain 保形（宽词标按宽封顶、
+     高徽标按高封顶），不压缩不裁切；不可透明格式的白底问题见 app.yaml 注释 */
+  max-height: 32px;
+  max-width: 160px;
+  object-fit: contain;
+  margin-right: var(--td-comp-margin-s);
 }
 
 .header-operations {

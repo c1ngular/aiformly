@@ -37,6 +37,25 @@ export function setAppCompany(company) {
   }
 }
 
+// 品牌 Logo URL（app.yaml app.logo_file 配置后由服务端接管 GET /logo）：
+// 登录页/侧边栏头部展示（与名称并列），留空 = 仅展示文字名称。
+// 与名称同策略登录后拉取缓存；Logo 可被移除，故空值也写回清缓存
+const DEFAULT_LOGO_URL = ''
+let appLogoUrl = localStorage.getItem('aiformly_app_logo') || DEFAULT_LOGO_URL
+
+export function getAppLogoUrl() {
+  return appLogoUrl
+}
+
+export function setAppLogoUrl(url) {
+  appLogoUrl = typeof url === 'string' ? url : DEFAULT_LOGO_URL
+  if (appLogoUrl) {
+    localStorage.setItem('aiformly_app_logo', appLogoUrl)
+  } else {
+    localStorage.removeItem('aiformly_app_logo')
+  }
+}
+
 // 应用版本：从 /api/app-config 拉取（登录后端点才返回版本号），供页脚展示；
 // 不落 localStorage——重新部署后旧缓存会误导，刷新页面即随 layout 拉取更新
 let appVersion = ''

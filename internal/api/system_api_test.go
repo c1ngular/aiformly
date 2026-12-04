@@ -465,6 +465,7 @@ func TestSystemAppConfig(t *testing.T) {
 	cfg := newSSystemCfg(t)
 	cfg.App.Name = "测试系统"
 	cfg.App.Company = "  ACME  "
+	cfg.App.LogoFile = "/etc/aiformly/branding/logo.png"
 	cfg.Security.Password.MinLength = 8
 	if err := settings.Set(handle, settings.KeyFirstDayOfWeek, "0"); err != nil {
 		t.Fatalf("写设置: %v", err)
@@ -475,6 +476,7 @@ func TestSystemAppConfig(t *testing.T) {
 	var resp struct {
 		Name           string `json:"name"`
 		Company        string `json:"company"`
+		LogoURL        string `json:"logo_url"`
 		Version        string `json:"version"`
 		PasswordMinLen int    `json:"password_min_length"`
 		FirstDayOfWeek int    `json:"first_day_of_week"`
@@ -482,6 +484,9 @@ func TestSystemAppConfig(t *testing.T) {
 	getSSystemJSON(t, rec, http.StatusOK, &resp)
 	if resp.Name != "测试系统" || resp.Company != "ACME" {
 		t.Errorf("name/company = %s/%s", resp.Name, resp.Company)
+	}
+	if resp.LogoURL != "/logo" {
+		t.Errorf("logo_url = %q, want /logo", resp.LogoURL)
 	}
 	if resp.Version == "" || resp.Version != version.Current() {
 		t.Errorf("version = %q, want %q", resp.Version, version.Current())
@@ -501,6 +506,7 @@ func TestSystemAppConfig(t *testing.T) {
 	resp = struct {
 		Name           string `json:"name"`
 		Company        string `json:"company"`
+		LogoURL        string `json:"logo_url"`
 		Version        string `json:"version"`
 		PasswordMinLen int    `json:"password_min_length"`
 		FirstDayOfWeek int    `json:"first_day_of_week"`
@@ -508,6 +514,9 @@ func TestSystemAppConfig(t *testing.T) {
 	getSSystemJSON(t, rec, http.StatusOK, &resp)
 	if resp.Name != "内部信息管理系统" {
 		t.Errorf("缺省名 = %q", resp.Name)
+	}
+	if resp.LogoURL != "" {
+		t.Errorf("未配置 logo_file 时 logo_url 应为空, got %q", resp.LogoURL)
 	}
 	if resp.FirstDayOfWeek != 1 {
 		t.Errorf("未设置时周起始日应回退 1, got %d", resp.FirstDayOfWeek)

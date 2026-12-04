@@ -38,6 +38,11 @@ type AppConfig struct {
 	// Name 应用显示名称（部署后的应用名以 app.yaml 为准）：登录页/logo/浏览器标题展示；
 	// 未配置时回退项目中文名。
 	Name string `yaml:"name"`
+	// LogoFile 每部署品牌 Logo 文件路径（svg/png/jpg/webp/gif，宽高比不限）：
+	// 配置后由服务端接管 GET /logo（登录页与侧边栏头部展示，与名称并列）；
+	// 留空 = 仅显示文字名称。文件缺失/不可读时请求期回退内嵌缺省图标
+	//（fail-open，装饰性配置不阻断启动）。
+	LogoFile string `yaml:"logo_file"`
 	// Company 公司/组织名称：页脚版权信息展示；留空则只显示通用版权文案。
 	Company string `yaml:"company"`
 	// Theme 界面主题预设：themes/ 目录下的 CSS 文件名（不含扩展名，如 wechat-green）。
@@ -61,6 +66,11 @@ func (c *Config) AppName() string {
 		return AppDefaultName
 	}
 	return c.App.Name
+}
+
+// AppLogoFile 返回品牌 Logo 文件路径（已去除首尾空白；可为空 = 不启用 Logo）。
+func (c *Config) AppLogoFile() string {
+	return strings.TrimSpace(c.App.LogoFile)
 }
 
 // AppCompany 返回公司/组织名称（已去除首尾空白；可为空）。

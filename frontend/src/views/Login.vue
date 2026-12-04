@@ -3,12 +3,15 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { UserIcon, LockOnIcon } from 'tdesign-icons-vue-next'
-import api, { getAppName, setAppName } from '../api/client'
+import api, { getAppName, setAppName, getAppLogoUrl, setAppLogoUrl } from '../api/client'
 
 const router = useRouter()
 
 // 系统名称：优先缓存；挂载时尝试刷新（首次部署/改名后即时生效）
 const appTitle = ref(getAppName())
+// 品牌 Logo：配置 logo_file 后展示于名称上方，留空仅显示名称；
+// 未登录环境下 app-config 401 也无妨，沿用缓存（登录后即刷新）
+const appLogoUrl = ref(getAppLogoUrl())
 onMounted(async () => {
   try {
     const res = await fetch('/api/app-config', { credentials: 'same-origin' })
@@ -18,6 +21,8 @@ onMounted(async () => {
         setAppName(cfg.name)
         appTitle.value = cfg.name
       }
+      setAppLogoUrl(cfg.logo_url || '')
+      appLogoUrl.value = getAppLogoUrl()
     }
   } catch {
     // 未登录环境下 401 也无妨，沿用缓存/缺省名称
@@ -55,6 +60,12 @@ async function onSubmit({ validateResult }) {
 <template>
   <div class="login-page">
     <t-card class="login-card" hover-shadow>
+      <img
+        v-if="appLogoUrl"
+        class="login-logo"
+        :src="appLogoUrl"
+        :alt="appTitle"
+      />
       <h2 class="login-title">{{ appTitle }}</h2>
       <t-form
         ref="formRef"
@@ -118,6 +129,15 @@ async function onSubmit({ validateResult }) {
 
 .login-card {
   width: 400px;
+}
+
+.login-logo {
+  /* 登录页 Logo 宽高比不限：高/宽双向封顶 + contain 保形，居中展示于名称上方 */
+  display: block;
+  margin: 0 auto var(--td-comp-margin-s);
+  max-height: 56px;
+  max-width: 240px;
+  object-fit: contain;
 }
 
 .login-title {

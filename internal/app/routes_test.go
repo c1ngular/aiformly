@@ -412,6 +412,56 @@ func TestFaviconBranding(t *testing.T) {
 	}
 }
 
+// TestLogoBranding 每部署品牌 Logo：未配置由 SPA 兜底（前端按 logo_url 空值
+// 不会请求）；配置 app.logo_file 后接管（格式不限，按扩展名推断 Content-Type）；
+// 文件缺失回退内嵌缺省图标（fail-open）。
+func TestLogoBranding(t *testing.T) {
+	cfg, router, handle := newTestEnv(t)
+
+	// 未配置：路由不接管，请求落入 SPA 静态服务（未命中文件回退 index.html）
+	rec := doReq(t, router, cfg, http.MethodGet, "/logo", "", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("未配置 /logo = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Errorf("未配置 /logo Content-Type = %q, want SPA index.html", ct)
+	}
+
+	pmLocal, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 配置 logo_file（PNG 格式验证不限 SVG）：服务端接管，按扩展名下发 Content-Type
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	custom := filepath.Join(t.TempDir(), "logo.png")
+	if err := os.WriteFile(custom, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branded := *cfg
+	branded.App.LogoFile = custom
+	brandedRouter := newRouter(&branded, handle, license.NewManager(nil, "", nil), pmLocal)
+	rec = doReq(t, brandedRouter, &branded, http.MethodGet, "/logo", "", "", "")
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Errorf("自定义 /logo = %d % x, want 200 % x", rec.Code, rec.Body.Bytes(), pngBytes)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "image/png") {
+		t.Errorf("自定义 /logo Content-Type = %q, want image/png", ct)
+	}
+
+	// 配置指向的文件缺失：回退内嵌缺省图标（与 favicon 同 fail-open 策略）
+	missing := *cfg
+	missing.App.LogoFile = filepath.Join(t.TempDir(), "nope.png")
+	missingRouter := newRouter(&missing, handle, license.NewManager(nil, "", nil), pmLocal)
+	rec = doReq(t, missingRouter, &missing, http.MethodGet, "/logo", "", "", "")
+	if rec.Code != http.StatusOK {
+		t.Errorf("文件缺失回退 = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "svg") {
+		t.Errorf("文件缺失回退 Content-Type = %q, want svg", ct)
+	}
+}
+
 // TestSessionSlidingExpiry 滑动过期语义：超时会话拒绝访问。
 func TestSessionSlidingExpiry(t *testing.T) {
 	cfg, router, handle := newTestEnv(t)
