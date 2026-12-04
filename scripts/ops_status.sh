@@ -5,8 +5,8 @@
 # 扫描 ops/sites/*/site.yaml，输出每站点一行：
 #   台账列（本地读取）：站点/客户/license 剩余天数/HTTPS 证书剩余天数/台账版本
 #   探活列（仅 deployed.host 非空时 SSH）：可达/服务状态/在线版本/最近备份
-# 探活凭据取 config/cert.yaml deploy 段；远端路径取 config/server.yaml
-# （解析逻辑与 deploy_ssh.sh 的 sv_get 同款最小子集）。
+# 站点上下文（P0）：每站点优先 ops/sites/<站点>/cert.yaml（deploy 凭据）与
+# server.yaml（服务路径），缺失时回落 config/。
 #
 # 判定：
 #   FAIL（累计 → exit 1）：deployed.host 非空但 SSH 不可达、远端服务非 active、
@@ -38,37 +38,43 @@ yq_field() {
     ' "$2"
 }
 
+# 站点上下文解析（P0）：每站点优先 ops/sites/<站点>/{cert.yaml,server.yaml}，
+# 缺失时回落 config/。deploy 凭据取站点 cert.yaml deploy 段；
+# 服务路径取站点（或缺省）server.yaml。
 CERT_CONFIG="config/cert.yaml"
 SERVER_CONFIG="config/server.yaml"
-DEPLOY_HOST=$(yq_field deploy.host "$CERT_CONFIG")
-DEPLOY_PORT=$(yq_field deploy.port "$CERT_CONFIG")
-DEPLOY_USER=$(yq_field deploy.user "$CERT_CONFIG")
-DEPLOY_KEY=$(yq_field deploy.ssh_key "$CERT_CONFIG")
-DEPLOY_KEY=${DEPLOY_KEY/#\~/$HOME}
-SVC_NAME=$(yq_field service.name "$SERVER_CONFIG")
-SVC_USER=$(yq_field service.user "$SERVER_CONFIG")
-APP_DIR=$(yq_field directories.application "$SERVER_CONFIG")
-BACKUP_DIR=$(yq_field directories.backups "$SERVER_CONFIG")
 
-if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
-    echo "错误: cert.yaml deploy 段缺少 host/user" >&2
-    exit 1
-fi
+# site_probe <site_yaml> <host>: SSH 探活，输出 "svc|ver|last"。
+# 输出为空 = 不可达；exit 非 0 = 巡检配置错误（详情已打印到 stderr）。
+site_probe() {
+    site_yaml="$1"
+    host="$2"
+    site_dir=$(dirname "$site_yaml")
 
-SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=5 -p ${DEPLOY_PORT:-22} -i $DEPLOY_KEY"
+    cy="$site_dir/cert.yaml"; [ -f "$cy" ] || cy="$CERT_CONFIG"
+    sy="$site_dir/server.yaml"; [ -f "$sy" ] || sy="$SERVER_CONFIG"
 
-# ---------- 探活远端脚本（本地值内插，远端变量转义） ----------
-REMOTE_PROBE=$(cat <<EOF
-svc=\$(systemctl is-active '$SVC_NAME' 2>/dev/null || echo inactive)
-ver=\$(tr -d ' \t\n' < '$APP_DIR/current/VERSION' 2>/dev/null || echo '?')
-last=\$(sudo -n runuser -u '$SVC_USER' -- ls -t '$BACKUP_DIR' 2>/dev/null | head -1 || true)
+    p_user=$(yq_field deploy.user "$cy")
+    p_port=$(yq_field deploy.port "$cy")
+    p_key=$(yq_field deploy.ssh_key "$cy"); p_key=${p_key/#\~/$HOME}
+    if [ -z "$p_user" ] || [ -z "$p_key" ]; then
+        echo "site $site: cert.yaml deploy 段缺少 user/ssh_key（$cy）" >&2
+        return 2
+    fi
+
+    svc=$(yq_field service.name "$sy")
+    svcuser=$(yq_field service.user "$sy")
+    appdir=$(yq_field directories.application "$sy")
+    bakdir=$(yq_field directories.backups "$sy")
+
+    opts="-o BatchMode=yes -o ConnectTimeout=5 -p ${p_port:-22} -i $p_key"
+    printf '%s\n' "$(cat <<EOF
+svc=\$(systemctl is-active '$svc' 2>/dev/null || echo inactive)
+ver=\$(tr -d ' \t\n' < '$appdir/current/VERSION' 2>/dev/null || echo '?')
+last=\$(sudo -n runuser -u '$svcuser' -- ls -t '$bakdir' 2>/dev/null | head -1 || true)
 printf '%s|%s|%s\n' "\$svc" "\$ver" "\$last"
 EOF
-)
-
-# probe <host>: 输出 "svc|ver|last"，失败输出空（不可达）
-probe() {
-    printf '%s\n' "$REMOTE_PROBE" | ssh $SSH_OPTS "$DEPLOY_USER@$1" 'sh -s' 2>/dev/null
+)" | ssh $opts "$p_user@$host" 'sh -s' 2>/dev/null
 }
 
 # days_until <YYYY-MM-DD>: 剩余整数天数；解析失败输出空
@@ -100,7 +106,7 @@ if [ ! -d "$SITES_DIR" ] || [ -z "$(ls "$SITES_DIR" 2>/dev/null)" ]; then
 fi
 
 echo "== 多站点巡检（$(date "+%F %T")）=="
-echo "探活凭据: $DEPLOY_USER@$DEPLOY_HOST 段配置（单站点 host 以台账 deployed.host 为准）"
+echo "探活凭据: 每站点优先 ops/sites/<站点>/cert.yaml，缺省回落 config/cert.yaml（host 以台账 deployed.host 为准）"
 echo
 printf "%-14s %-10s %-4s %-8s %-16s %-10s %-10s %s\n" \
     "SITE" "CLIENT" "可达" "服务" "版本(在线/台账)" "LICENSE" "HTTPS证书" "最近备份"
@@ -131,7 +137,14 @@ for site_yaml in "$SITES_DIR"/*/site.yaml; do
         continue
     fi
 
-    result=$(probe "$host")
+    result=$(site_probe "$site_yaml" "$host")
+    if [ $? -ne 0 ]; then
+        printf "%-14s %-10s %-4s %-8s %-16s %-10s %-10s %s\n" \
+            "$site" "$client" "NO" "?" "?" "$lic_cell" "$https_cell" "?"
+        echo "  ↑ $site: 巡检配置错误（见上方提示）"
+        fails=$((fails+1))
+        continue
+    fi
     if [ -z "$result" ]; then
         printf "%-14s %-10s %-4s %-8s %-16s %-10s %-10s %s\n" \
             "$site" "$client" "NO" "?" "?" "$lic_cell" "$https_cell" "?"

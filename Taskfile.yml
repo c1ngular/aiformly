@@ -2,6 +2,9 @@ version: '3'
 
 # AIFormly 统一任务入口：薄封装现有脚本与 cert-tool，逻辑零迁移。
 # 依赖：brew install go-task
+# 多站点（P0）：带 SITE=<站点> 的任务把上下文指向 ops/sites/<站点>/
+# （cert.yaml/server.yaml/app.yaml/site.yaml），缺省回落 config/ 单站上下文。
+# 见 docs/multisite_ops_design.md 与 docs/ops_manual.md。
 vars:
   CERT_CONFIG: config/cert.yaml
 
@@ -42,31 +45,38 @@ tasks:
     desc: go vet 静态检查
     cmd: go vet ./...
 
-  # ---------- 证书（cert-tool 薄封装） ----------
+  # ---------- 证书（cert-tool 薄封装；SITE=<站点> 时上下文为 ops/sites/<站点>/cert.yaml，
+  #            证书材料落在该站点 certs/ 内，签发/轮换后自动回写台账到期日） ----------
   cert:ca:create:
     desc: 创建根 CA（ca.key + ca.crt）
-    cmd: go run ./cmd/cert-tool ca create --config {{.CERT_CONFIG}}
+    cmd: |
+      go run ./cmd/cert-tool ca create --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
+      {{if .SITE}}sh scripts/ops_writeback.sh cert {{.SITE}} ca ops/sites/{{.SITE}}/cert.yaml{{end}}
   cert:ca:recreate:
     desc: 归档旧 CA 后重新创建（之后需重建 Windows 客户端）
-    cmd: go run ./cmd/cert-tool ca recreate --config {{.CERT_CONFIG}}
+    cmd: |
+      go run ./cmd/cert-tool ca recreate --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
+      {{if .SITE}}sh scripts/ops_writeback.sh cert {{.SITE}} ca ops/sites/{{.SITE}}/cert.yaml{{end}}
   cert:ca:info:
     desc: 查看 CA 证书信息
-    cmd: go run ./cmd/cert-tool ca info --config {{.CERT_CONFIG}}
+    cmd: go run ./cmd/cert-tool ca info --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:ca:verify:
     desc: 校验 CA 私钥/证书匹配与自签链
-    cmd: go run ./cmd/cert-tool ca verify --config {{.CERT_CONFIG}}
+    cmd: go run ./cmd/cert-tool ca verify --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:https:create:
     desc: 生成服务端私钥与 CSR
-    cmd: go run ./cmd/cert-tool https create --config {{.CERT_CONFIG}}
+    cmd: go run ./cmd/cert-tool https create --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:https:recreate:
     desc: 归档旧文件后重新生成服务端 CSR
-    cmd: go run ./cmd/cert-tool https recreate --config {{.CERT_CONFIG}}
+    cmd: go run ./cmd/cert-tool https recreate --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:https:sign:
-    desc: 用本地 CA 签发服务端证书
-    cmd: go run ./cmd/cert-tool https sign --config {{.CERT_CONFIG}}
+    desc: 用本地 CA 签发服务端证书（SITE 给定时回写台账 https_expires）
+    cmd: |
+      go run ./cmd/cert-tool https sign --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
+      {{if .SITE}}sh scripts/ops_writeback.sh cert {{.SITE}} https ops/sites/{{.SITE}}/cert.yaml{{end}}
   cert:https:verify:
     desc: 校验服务端证书链、SAN 与私钥匹配
-    cmd: go run ./cmd/cert-tool https verify --config {{.CERT_CONFIG}}
+    cmd: go run ./cmd/cert-tool https verify --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:rotate:
     desc: 本地轮换服务端证书（recreate→sign→verify），之后 deploy:certs 推送
     cmds:
@@ -76,11 +86,13 @@ tasks:
 
   # ---------- 授权（licensegen 薄封装，操作 ops/ 站点台账，见 docs/license_design.md §7） ----------
   license:init:
-    desc: 新建站点脚手架（ops/sites/<site>/ 的 license.yaml + site.yaml 模板）
+    desc: 新建站点脚手架（ops/sites/<site>/ 的 license.yaml + site.yaml + cert/server/app.yaml 副本 + artifacts/）
     cmd: sh scripts/ops_init.sh {{.SITE}}
   license:issue:
-    desc: 给指定站点签发授权（读 ops/sites/<site>/license.yaml，写入该站点 keys/）
-    cmd: go run ./cmd/licensegen issue --site ops/sites/{{.SITE}}
+    desc: 给指定站点签发授权（读 ops/sites/<site>/license.yaml，写入该站点 keys/；完成后回写台账）
+    cmd: |
+      go run ./cmd/licensegen issue --site ops/sites/{{.SITE}}
+      sh scripts/ops_writeback.sh license {{.SITE}}
   license:info:
     desc: 查看 license 文件 claims 与到期时间
     cmd: go run ./cmd/licensegen info --file {{.FILE}}
@@ -103,6 +115,10 @@ tasks:
       - chmod 600 ops/vendor-key/license.ed25519.key.age
       - age -d ops/vendor-key/license.ed25519.key.age | go run ./cmd/licensegen verify-key --key -
       - echo "备份已生成并回验通过：ops/vendor-key/license.ed25519.key.age（请异地存放，口令另行 escrow）"
+  site:key:backup:
+    desc: 站点 CA 私钥 age 加密备份到 ops/sites/<站点>/keys/ 并回验（SITE 必填；建站清单强制步骤）
+    prompt: 生成站点 CA 私钥的加密备份（会提示输入两次口令）？
+    cmd: sh scripts/ops_key_backup.sh {{.SITE}}
 
   # ---------- 构建 ----------
   build:release:
@@ -112,45 +128,67 @@ tasks:
     desc: 强制重建 Release Bundle
     cmd: sh scripts/build_release.sh --force
   build:win-clients:
-    desc: 交叉编译 Windows CA 客户端（需 CA 已存在）
-    cmd: sh scripts/build_windows_clients.sh
+    desc: 交叉编译 Windows CA 客户端（需 CA 已存在；SITE=<站点> 时用该站点 cert.yaml，产物归档到站点 artifacts/）
+    cmd: sh scripts/build_windows_clients.sh {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{end}}
 
-  # ---------- 部署（deploy_ssh.sh 薄封装，变更类带确认） ----------
+  # ---------- 部署（deploy_ssh.sh 薄封装，变更类带确认；SITE=<站点> 指定 ops/sites/<站点>/ 上下文） ----------
   deploy:system:
-    desc: 系统供给（幂等，可重复执行）
+    desc: 系统供给（幂等，可重复执行；含每日备份 timer 安装）
     prompt: 对生产服务器执行系统供给？
-    cmd: sh scripts/deploy_ssh.sh system {{.CLI_ARGS}}
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh system {{.CLI_ARGS}}
   deploy:all:
     desc: 首次部署（system → certs → app）
     prompt: 执行首次部署（system → certs → app）？
-    cmd: sh scripts/deploy_ssh.sh all {{.CLI_ARGS}}
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh all {{.CLI_ARGS}}
   deploy:certs:
     desc: 推送/轮换证书并重启服务
     prompt: 推送证书到生产并重启服务？
-    cmd: sh scripts/deploy_ssh.sh certs {{.CLI_ARGS}}
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh certs {{.CLI_ARGS}}
   deploy:app:
-    desc: 部署新版本（--release 指定 bundle，缺省最新）
+    desc: 部署新版本（--release 指定 bundle，缺省最新；成功后自动回写站点台账 deployed 段）
     prompt: 部署新版本到生产？
-    cmd: sh scripts/deploy_ssh.sh app {{.CLI_ARGS}}
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh app {{.CLI_ARGS}}
+  deploy:config:
+    desc: 仅推送运行配置 app.yaml 并重启（备份旧配置→替换→校验→失败自动恢复，不动版本）
+    prompt: 推送运行配置并重启服务？
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh config {{.CLI_ARGS}}
+  deploy:backup:
+    desc: 手动触发一次远端 DB 快照（与升级前快照同一机制）
+    prompt: 手动触发远端数据库快照？
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh backup {{.CLI_ARGS}}
   deploy:rollback:
     desc: 回滚（--version 指定目标版本）
     prompt: 回滚生产版本？
-    cmd: sh scripts/deploy_ssh.sh rollback {{.CLI_ARGS}}
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh rollback {{.CLI_ARGS}}
   deploy:status:
     desc: 只读：当前版本/证书有效期/服务健康/最近备份
-    cmd: sh scripts/deploy_ssh.sh status
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh status
   deploy:verify:
     desc: 只读：部署后校验（失败 exit 1）
-    cmd: sh scripts/deploy_ssh.sh verify
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh verify
 
   deploy:logs:
     desc: 只读：生产服务日志（journalctl，参数透传如 -- -f / -- -n 100）
-    cmd: sh scripts/deploy_ssh.sh logs {{.CLI_ARGS}}
+    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh logs {{.CLI_ARGS}}
 
-  # ---------- 多站点巡检（拉模式，见 docs/deploy_design.md §9.2） ----------
+  site:upgrade:
+    desc: 升级编排（deploy:backup → deploy:app → deploy:verify）；SITE 必填，--release 等透传 deploy:app
+    prompt: 对站点执行升级编排（backup → deploy:app → verify）？
+    cmds:
+      - task: deploy:backup
+        vars: { SITE: '{{.SITE}}' }
+      - task: deploy:app
+        vars: { SITE: '{{.SITE}}', CLI_ARGS: '{{.CLI_ARGS}}' }
+      - task: deploy:verify
+        vars: { SITE: '{{.SITE}}' }
+
+  # ---------- 多站点巡检（拉模式，见 docs/deploy_design.md §9.2 与 docs/multisite_ops_design.md §8） ----------
   ops:status:
     desc: 只读：多站点巡检（台账+SSH 探活合并表；不可达/服务异常/授权过期 exit 1）
     cmd: sh scripts/ops_status.sh
+  ops:backup:pull:
+    desc: 只读：拉回站点备份归档到 ops/backups/<站点>/（SITE=<站点> 缺省全部已部署站点）
+    cmd: sh scripts/ops_backup_pull.sh {{.SITE}}
 
   # ---------- 数据库 ----------
   db:inspect:

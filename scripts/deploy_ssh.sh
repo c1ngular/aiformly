@@ -1,17 +1,21 @@
 #!/bin/sh
 # deploy_ssh.sh —— AIFormly 生产部署（SSH 推送，幂等，全程无 root 登录）。
 #
-# 连接: config/cert.yaml  deploy 段（host/port/user/ssh_key，用户为 aiformly-admin）
-# 供给: config/server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
+# 连接: cert.yaml  deploy 段（host/port/user/ssh_key，用户为 aiformly-admin）
+# 供给: server.yaml（用户/目录/权限/防火墙/SSH 加固/systemd 安全项）
+# 上下文: AIFORMLY_CONFIG_DIR（缺省 config/；多站点设为 ops/sites/<站点>/，
+#         该目录含 cert.yaml/server.yaml/app.yaml/site.yaml —— 见 docs/multisite_ops_design.md §4）
 #
 # 部署目标：systemd + RHEL 系 Linux（firewalld/SELinux 语义），amd64/arm64
 # —— 支持矩阵见 docs/deploy_design.md §1；其余发行版可手工部署（供给不承诺）。
 #
 # 子命令:
-#   system    系统供给（幂等 ensure，可重复执行）
+#   system    系统供给（幂等 ensure，可重复执行；含每日备份 timer）
 #   all       首次部署: system → certs → app
 #   certs     推送/轮换证书 → 归档旧证书 → 重启 → 校验
 #   app       部署新版本: 上传 → SHA256 → DB 快照 → 原子切换 → 验证 → 失败回滚
+#   config    仅推送运行配置 app.yaml（备份旧配置 → 替换 → 重启 → 校验，不动版本）
+#   backup    手动触发一次远端 DB 快照（同 app 部署前的快照）
 #   rollback  回滚（--version 指定目标版本，缺省自动选上一版本）
 #   status    只读: 当前版本、证书有效期、服务健康、最近备份
 #   verify    只读: 部署后校验（服务/health/证书/私钥/sshd/防火墙），失败 exit 1
@@ -20,6 +24,10 @@
 #   --dry-run          打印将执行的操作，不做任何变更
 #   --release <目录>   app 指定 Release Bundle（缺省取最新的）
 #   --version <v>      rollback 指定目标版本
+#
+# 多站点用法（Taskfile 已透传 SITE）: task deploy:app SITE=<站点>
+# 证书材料路径取 cert.yaml paths 段——站点 cert.yaml 的 paths 指向
+# ops/sites/<站点>/certs/（按站隔离），缺省 config/ 仍指向共享 certs/。
 #
 # 前提（一次性手动引导，之后本脚本全程无 root）:
 #   1. 目标服务器上已存在 cert.yaml deploy.user 指定的账号（aiformly-admin），
@@ -39,7 +47,7 @@ usage() {
 
 CMD="${1:-}"
 case "$CMD" in
-    system|all|certs|app|rollback|status|verify|logs) ;;
+    system|all|certs|app|config|backup|rollback|status|verify|logs) ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -92,7 +100,26 @@ fi
 
 # ==========================================
 # 配置解析（零硬编码：全部来自 cert.yaml / server.yaml）
+# 站点上下文：AIFORMLY_CONFIG_DIR（缺省 config/，多站点 = ops/sites/<站点>/）
 # ==========================================
+
+CONFIG_DIR="${AIFORMLY_CONFIG_DIR:-config}"
+if [ ! -f "$CONFIG_DIR/cert.yaml" ]; then
+    echo "错误: 配置目录缺少 cert.yaml: $CONFIG_DIR/cert.yaml（多站点用法: task deploy:<子命令> SITE=<站点>）" >&2
+    exit 1
+fi
+
+# cert_path <paths 段键>: cert.yaml paths 段的相对路径（如 server_cert → certs/https/server.crt）
+cert_path() {
+    awk -v field="$1" '
+        /^paths:/ { inp = 1; next }
+        inp && /^[^ \t#]/ { inp = 0 }
+        inp && $1 == field":" {
+            v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
+            print v; exit
+        }
+    ' "$CONFIG_DIR/cert.yaml"
+}
 
 # deploy_field <字段>: cert.yaml deploy 段的标量值
 deploy_field() {
@@ -103,7 +130,7 @@ deploy_field() {
             v=$0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
             print v; exit
         }
-    ' config/cert.yaml
+    ' "$CONFIG_DIR/cert.yaml"
 }
 
 # sv_get <点分路径> [字段]: server.yaml 标量值（基于缩进的通用解析）
@@ -122,7 +149,7 @@ sv_get() {
             path[++n]=key; ind[n]=indent
             if (full() == want && rest != "") { print rest; exit }
         }
-    ' config/server.yaml
+    ' "$CONFIG_DIR/server.yaml"
 }
 
 # sv_list <点分路径>: server.yaml 列表项（空格连接）
@@ -145,7 +172,7 @@ sv_list() {
             path[++n]=key; ind[n]=indent
             if (full() == want) { collect=1; collect_indent=indent }
         }
-    ' config/server.yaml
+    ' "$CONFIG_DIR/server.yaml"
     echo ""
 }
 
@@ -273,6 +300,41 @@ LIMITS_CONTENT=$(cat <<'EOF'
 EOF
 )
 
+# 每日备份 timer（server.yaml backup 段；缺省启用、03:30、保留 30 天）
+BK_ENABLED=$(sv_get backup enabled); BK_ENABLED=${BK_ENABLED:-true}
+BK_SCHEDULE=$(sv_get backup schedule); BK_SCHEDULE=${BK_SCHEDULE:-"*-*-* 03:30:00"}
+BK_RETENTION=$(sv_get backup retention_days); BK_RETENTION=${BK_RETENTION:-30}
+BAK_SERVICE_CONTENT=$(cat <<EOF
+# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+[Unit]
+Description=AIFormly scheduled backup
+
+[Service]
+Type=oneshot
+User=$SVC_USER
+Group=$SVC_GROUP
+ExecStart=$APP_DIR/current/aiformly -config $CONF_DIR/app.yaml -backup
+# 保留策略：清理超期备份文件（backup 目录属 aiformly，find 以服务用户身份执行）
+ExecStartPost=/usr/bin/find $BACKUP_DIR -type f -mtime +$BK_RETENTION -delete
+NoNewPrivileges=true
+PrivateTmp=true
+EOF
+)
+BAK_TIMER_CONTENT=$(cat <<EOF
+# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
+[Unit]
+Description=AIFormly daily backup timer
+
+[Timer]
+OnCalendar=$BK_SCHEDULE
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+EOF
+)
+
 # ==========================================
 # preflight
 # ==========================================
@@ -343,6 +405,10 @@ build_system_script() {
         printf 'UNIT_B64=%s\n' "$(printf '%s' "$UNIT_CONTENT" | base64)"
         printf 'SSHD_B64=%s\n' "$(printf '%s' "$SSHD_CONTENT" | base64)"
         printf 'LIMITS_B64=%s\n' "$(printf '%s' "$LIMITS_CONTENT" | base64)"
+        printf 'BK_ENABLED=%q\n' "$BK_ENABLED"
+        printf 'BK_RETENTION=%q\n' "$BK_RETENTION"
+        printf 'BAK_SERVICE_B64=%s\n' "$(printf '%s' "$BAK_SERVICE_CONTENT" | base64)"
+        printf 'BAK_TIMER_B64=%s\n' "$(printf '%s' "$BAK_TIMER_CONTENT" | base64)"
         cat <<'REMOTE'
 set -eu
 ensure_group_user() {
@@ -410,8 +476,18 @@ echo "  （此后部署命令免密，仅限白名单范围）"
 echo "-- systemd 单元 --"
 changed=0
 ensure_file "$UNIT_B64" "/etc/systemd/system/$SVC_NAME.service" root root 0644 ""
+if [ "$BK_ENABLED" = "true" ]; then
+    echo "-- 每日备份 timer（$BK_SCHEDULE，保留 $BK_RETENTION 天）--"
+    ensure_file "$BAK_SERVICE_B64" "/etc/systemd/system/$SVC_NAME-backup.service" root root 0644 ""
+    ensure_file "$BAK_TIMER_B64" "/etc/systemd/system/$SVC_NAME-backup.timer" root root 0644 ""
+fi
 if [ "$changed" = 1 ]; then
     sudo systemctl daemon-reload; echo "  [set] daemon-reload"
+fi
+if [ "$BK_ENABLED" = "true" ]; then
+    sudo systemctl enable --now "$SVC_NAME-backup.timer" >/dev/null 2>&1 \
+        && echo "  [ok] 备份 timer 已启用（systemctl list-timers $SVC_NAME-backup 查看）" \
+        || echo "  [warn] 备份 timer 启用失败（应用未部署时 ExecStart 会失败，属预期）"
 fi
 
 echo "-- SSH 加固 --"
@@ -725,13 +801,16 @@ run_system() {
 run_certs() {
         run_preflight
         # 本地门禁：证书存在且通过 cert-tool 校验（推送绝不签发）
-        if [ ! -f certs/https/server.crt ] || [ ! -f certs/https/server.key ]; then
-            echo "错误: 服务端证书/私钥缺失，请先执行: cert-tool https create && cert-tool https sign" >&2
+        # 证书材料路径取 cert.yaml paths 段（站点上下文 = ops/sites/<站点>/certs/）
+        SRV_CRT=$(cert_path server_cert)
+        SRV_KEY=$(cert_path server_key)
+        if [ ! -f "$SRV_CRT" ] || [ ! -f "$SRV_KEY" ]; then
+            echo "错误: 服务端证书/私钥缺失（$SRV_CRT / $SRV_KEY），请先执行: cert-tool https create && cert-tool https sign" >&2
             exit 1
         fi
         echo "本地校验服务端证书（链/SAN/有效期/私钥匹配）..."
-        go run ./cmd/cert-tool https verify
-        CERT_FP=$(openssl x509 -in certs/https/server.crt -noout -fingerprint -sha256 | cut -d= -f2)
+        go run ./cmd/cert-tool https verify --config "$CONFIG_DIR/cert.yaml"
+        CERT_FP=$(openssl x509 -in "$SRV_CRT" -noout -fingerprint -sha256 | cut -d= -f2)
         CERT_UPLOAD_DIR=""
         script=$(build_certs_script)
         if [ "$DRY_RUN" = 1 ]; then
@@ -744,7 +823,7 @@ run_certs() {
         CERT_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
         rm -f "$script"
         script=$(build_certs_script)
-        scp $SCP_OPTS certs/https/server.crt certs/https/server.key "$REMOTE:$CERT_UPLOAD_DIR/"
+        scp $SCP_OPTS "$SRV_CRT" "$SRV_KEY" "$REMOTE:$CERT_UPLOAD_DIR/"
         ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
         rm -f "$script"
 }
@@ -793,6 +872,113 @@ run_app() {
         fi
         ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
         rm -f "$script"
+        # 台账回写（P2）：CONFIG_DIR 为站点目录且含 site.yaml 时更新 deployed 段
+        if [ -f "$CONFIG_DIR/site.yaml" ]; then
+            sh scripts/ops_writeback.sh set "$CONFIG_DIR/site.yaml" deployed.version "$(cat "$bundle/VERSION")"
+            sh scripts/ops_writeback.sh set "$CONFIG_DIR/site.yaml" deployed.date "$(date '+%F')"
+            sh scripts/ops_writeback.sh set "$CONFIG_DIR/site.yaml" deployed.host "$DEPLOY_HOST"
+            echo "台账已回写: $CONFIG_DIR/site.yaml（deployed.version/date/host）"
+        fi
+}
+
+# ==========================================
+# config 子命令：仅推送运行配置 app.yaml（不动版本）
+# 备份旧配置 → 替换 → 重启 → 校验 → 失败自动恢复旧配置
+# ==========================================
+
+build_config_script() {
+    script=$(mktemp)
+    {
+        printf 'CONF_DIR=%q\n' "$CONF_DIR"
+        printf 'SVC_NAME=%q\n' "$SVC_NAME"
+        printf 'SVC_GROUP=%q\n' "$SVC_GROUP"
+        printf 'UPLOAD_DIR=%q\n' "$CFG_UPLOAD_DIR"
+        printf 'APPYAML_SHA=%q\n' "$APPYAML_SHA"
+        cat <<'REMOTE'
+set -eu
+td=$UPLOAD_DIR
+trap 'rm -rf "$td"' EXIT
+
+echo "-- SHA256 校验 --"
+actual=$(sha256sum "$td/app.yaml" | cut -d' ' -f1)
+[ "$actual" = "$APPYAML_SHA" ] || { echo "错误: app.yaml 校验和不匹配" >&2; exit 1; }
+echo "  [ok] app.yaml"
+
+if [ ! -f "$CONF_DIR/app.yaml" ]; then
+    echo "错误: 服务器尚无 $CONF_DIR/app.yaml（请先走 deploy:all 完成首次部署）" >&2
+    exit 1
+fi
+
+echo "-- 备份现有配置 --"
+bak="$CONF_DIR/app.yaml.bak.$(date -u +%Y%m%dT%H%M%S)"
+sudo install -m 0640 -o root -g "$SVC_GROUP" "$CONF_DIR/app.yaml" "$bak"
+echo "  [set] $bak"
+
+echo "-- 安装新配置 --"
+sudo install -m 0640 -o root -g "$SVC_GROUP" "$td/app.yaml" "$CONF_DIR/app.yaml"
+echo "  [set] $CONF_DIR/app.yaml"
+
+echo "-- 重启服务 --"
+sudo systemctl restart "$SVC_NAME"
+sleep 2
+if ! sudo systemctl is-active --quiet "$SVC_NAME"; then
+    echo "错误: $SVC_NAME 启动失败，恢复旧配置" >&2
+    sudo install -m 0640 -o root -g "$SVC_GROUP" "$bak" "$CONF_DIR/app.yaml"
+    sudo systemctl restart "$SVC_NAME" || true
+    exit 1
+fi
+echo "  [ok] $SVC_NAME 运行中"
+
+echo "-- 在线校验 --"
+health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null \
+    || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
+echo "  health: $health"
+echo "$health" | grep -q '"status":"ok"' || { echo "错误: health 校验失败" >&2; exit 1; }
+echo "config 更新完成（旧配置备份: $bak）"
+REMOTE
+    } > "$script"
+    printf '%s' "$script"
+}
+
+run_config() {
+        run_preflight
+        src="$CONFIG_DIR/app.yaml"
+        if [ ! -f "$src" ]; then
+            echo "错误: 运行配置不存在: $src（多站点先 task license:init SITE=<站点> 生成并编辑）" >&2
+            exit 1
+        fi
+        APPYAML_SHA=$("$SHA256" "$src" | cut -d' ' -f1)
+        CFG_UPLOAD_DIR=""
+        script=$(build_config_script)
+        if [ "$DRY_RUN" = 1 ]; then
+            echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
+            cat "$script"
+            rm -f "$script"
+            exit 0
+        fi
+        echo "== config（${REMOTE}）=="
+        CFG_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
+        rm -f "$script"
+        script=$(build_config_script)
+        scp $SCP_OPTS "$src" "$REMOTE:$CFG_UPLOAD_DIR/app.yaml"
+        ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+        rm -f "$script"
+}
+
+# ==========================================
+# backup 子命令：手动触发一次远端 DB 快照（与升级前快照同一机制）
+# ==========================================
+
+run_backup() {
+        run_preflight
+        if [ "$DRY_RUN" = 1 ]; then
+            echo "-- DRY-RUN: 将执行远端快照 --"
+            echo "  sudo runuser -u $SVC_USER -- $APP_DIR/current/aiformly -config $CONF_DIR/app.yaml -backup"
+            exit 0
+        fi
+        echo "== backup（${REMOTE}）=="
+        ssh $SSH_OPTS "$REMOTE" "sudo runuser -u '$SVC_USER' -- '$APP_DIR/current/aiformly' -config '$CONF_DIR/app.yaml' -backup"
+        echo "快照完成（目标目录见站点 app.yaml 的 backup.directory）"
 }
 
 # ==========================================
@@ -1026,6 +1212,8 @@ case "$CMD" in
     system) run_system ;;
     certs) run_certs ;;
     app) run_app ;;
+    config) run_config ;;
+    backup) run_backup ;;
     status) run_status ;;
     verify) run_verify ;;
     rollback) run_rollback ;;

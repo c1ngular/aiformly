@@ -1,24 +1,35 @@
 #!/bin/sh
 # 交叉编译 Windows CA 客户端安装/卸载程序。
 #
-# 构建参数读取自 config/cert.yaml 的 windows_client 段:
+# 用法: build_windows_clients.sh [cert.yaml]（缺省 config/cert.yaml；
+#       多站点传 ops/sites/<站点>/cert.yaml，产物落到该站点 artifacts/）
+#
+# 构建参数读取自 cert.yaml 的 windows_client 段:
 #   installer.source / uninstaller.source   -- go:embed 所在的 cmd 源码目录
 #   installer.output / uninstaller.output   -- 输出 exe 路径
 #   architecture                            -- 目标架构列表 (amd64/arm64)
 #
-# 两个 EXE 都内嵌 certs/ca/ca.crt，因此 ca recreate 重建 CA 后必须重新运行本脚本。
+# 两个 EXE 都内嵌 paths.ca_cert 指向的 CA 证书，因此 ca recreate 重建 CA 后必须重新运行本脚本。
 set -e
 cd "$(dirname "$0")/.."
-
-CA=certs/ca/ca.crt
-if [ ! -f "$CA" ]; then
-    echo "错误: 未找到 $CA，请先执行 cert-tool ca create" >&2
-    exit 1
-fi
 
 CFG=${1:-config/cert.yaml}
 if [ ! -f "$CFG" ]; then
     echo "错误: 配置文件不存在: $CFG" >&2
+    exit 1
+fi
+
+# CA 证书路径取 cert.yaml paths.ca_cert（站点上下文 = ops/sites/<站点>/certs/ca/ca.crt）
+CA=$(awk '
+    /^paths:/ { inp = 1; next }
+    inp && /^[^ \t#]/ { inp = 0 }
+    inp && $1 == "ca_cert:" {
+        v=$0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
+        print v; exit
+    }' "$CFG")
+CA=${CA:-certs/ca/ca.crt}
+if [ ! -f "$CA" ]; then
+    echo "错误: 未找到 $CA（cert.yaml paths.ca_cert），请先执行 cert-tool ca create" >&2
     exit 1
 fi
 

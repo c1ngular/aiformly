@@ -143,3 +143,11 @@ deployment:
   require_ssh_key: true
   verify_https_after_install: true
   rollback_on_failure: true
+
+# 每日备份 timer（deploy_ssh.sh system 阶段安装 <service>-backup.timer；
+# 执行应用内 -backup 快照到 backups 目录，并按 retention_days 清理超期文件。
+# 见 docs/multisite_ops_design.md §7.4；缺省值：启用、03:30、保留 30 天）
+backup:
+  enabled: true
+  schedule: "*-*-* 03:30:00"
+  retention_days: 30

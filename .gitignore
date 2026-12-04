@@ -18,6 +18,13 @@ cmd/ca-windows-client-uninstaller/ca.crt
 ops/*/keys/
 ops/vendor-key/
 
+# 站点本地证书材料与分发产物（多站点上下文隔离，docs/multisite_ops_design.md §4）
+ops/*/certs/
+ops/*/artifacts/
+
+# ops 机拉回的站点备份归档（task ops:backup:pull）
+ops/backups/
+
 # go-task 本地缓存
 .task/
 
