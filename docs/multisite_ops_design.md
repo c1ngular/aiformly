@@ -1,0 +1,169 @@
+# AIFormly 多站点全生命周期运维方案
+
+> 状态：方案定稿（2026-12-04）。文中每项均标注「已建成 / P0 / P1 / P2 / P3」；
+> 底层部署机制见 docs/deploy_design.md，站点台账模板见 docs/license_design.md §7。
+
+## 1. 范围与定位
+
+跨项目生命周期的多站点部署与管理：每个站点覆盖
+**建（create）→ 测（test）→ 部署（deploy）→ 更新（update）→ 升级（upgrade）→ 备份（backup）→ 维护（maintain）→ 追踪（track）**，
+支持分阶段（staging/prod）与分场景（仅证书 / 仅配置 / 整版本）选项。
+
+本方案是 deploy_design.md（单站部署机制）与 license_design.md §7（站点台账）之上的
+**编排层方案**，不重复底层机制，不引入新工具链。
+
+## 2. 已锁定的架构决策
+
+| # | 决策 | 内容 |
+|---|---|---|
+| 1 | 生产底座 | **systemd 裸机 + RHEL 系**；Docker 定格为测试/上线前演练角色（docker:fresh / docker:upgrade） |
+| 2 | 运维模式 | **厂商 SSH 托管**：deploy_ssh.sh 直推，无 root，sudoers 白名单 |
+| 3 | 更新粒度 | **粒度在编排层**（certs / system / config / app），产物不拆分；前端内嵌随版本走 |
+| 4 | 配置分层 | **部署配置** = `ops/sites/<site>/` per-site 文件；**业务配置**（workflow / 权限矩阵 / 字段配置）= 站点数据库运行时改，无需重新部署 |
+
+决策 3 的理由：单二进制自包含（前端 dist、迁移、公钥全内嵌），拆分前端独立部署
+等于「买粒度、卖原子性」——分开部署迟早产生前后端版本偏差，内嵌模型里一个版本号
+就是唯一事实，回滚也是原子的。
+
+## 3. 目标架构：一个事实源 + 一套动词 + 一条闭环
+
+```
+ops/sites/<site>/          Taskfile 编排层            执行层（薄封装脚本）         站点服务器 ×N
+（单一事实源）              site:<verb> 动词            （逻辑零迁移）              systemd + SQLite
+─────────────             ───────────────            ──────────────────         ─────────────
+site.yaml     台账    ──► site:init / test      ──► deploy_ssh.sh  ──SSH──► 原子切换/回滚
+app.yaml      身份         deploy:all/certs/app       cert-tool                  授权/证书
+server.yaml   供给         deploy:config (P0)         licensegen
+cert.yaml     证书         backup/restore (P1)        ops_status.sh ◄─拉模式探活─┘
+license.yaml  签发源       upgrade/maintain (P2)            │
+keys/         密钥         rollback / status                │ 台账自动回写 (P2)
+artifacts/    产物 (P0)          ▲                          └────────────────────┘
+                                 └── AIFORMLY_CONFIG_DIR 参数化 (P0) ──┘
+```
+
+核心原则：**repo 里 `ops/sites/<site>/` 是唯一事实源**——脚本从这里拿站点上下文，
+执行结果自动回写台账，巡检从台账读。整个生命周期没有第二个真相。
+
+## 4. 站点上下文层（P0 核心）
+
+现状：license 域已按站点组织（`ops/sites/<site>/{license.yaml,site.yaml,keys/}`，
+`task license:init` 脚手架），但部署链绑定 `config/cert.yaml` 单站上下文。
+
+P0 改造（最小形态，不做更复杂的）：
+
+1. **目录补全**：`ops/sites/<site>/` 增加站点身份配置副本 `app.yaml / server.yaml / cert.yaml`
+   （生产值）与 `artifacts/`（各站 Windows 安装器、CA 材料归档，gitignored）。
+   仓库 `config/` 保持 dev 实例 + 模板角色不变。
+2. **参数化**：`deploy_ssh.sh` / `ops_status.sh` 支持 `AIFORMLY_CONFIG_DIR`
+   环境变量（缺省 `config/`，向后兼容）；cert-tool / licensegen 本就吃 `--config`，
+   指向站点目录即可。不做完整解析层——第 3 个站点出现再演进。
+3. **staging 免费获得**：staging 就是一个 `stage: staging` 的站点条目，
+   确认强度（prompt 门禁）由 site.yaml 的 `stage` 字段决定。
+
+## 5. site:<verb> 动词矩阵
+
+| 动词 | 作用 | 状态 |
+|---|---|---|
+| `site:init` | 建站脚手架：ops 建档 + CA 签发 + license + **CA 私钥备份** | P0 扩展现有 license:init |
+| `site:test` | 上线前演练：docker:fresh（全新引导）/ docker:upgrade（迁移演练）+ verify | 已建成（docker:release / docker:fresh / docker:upgrade） |
+| `site:deploy:all` | 首次部署：system → certs → app | 已建成（deploy:all），P0 加 SITE 前缀 |
+| `site:deploy:system` | 仅系统供给（幂等，不动版本） | 已建成 |
+| `site:deploy:certs` | 仅证书：推送/轮换 → 重启 → 校验（不动版本） | 已建成 |
+| `site:deploy:app` | 版本原子部署：上传 → SHA256 → DB 快照 → 切换 → 验证 → 失败回滚 | 已建成 |
+| `site:deploy:config` | 仅配置：推送 app.yaml → 重启 → verify（不动版本） | **P0 新增** |
+| `site:rollback` | 版本回滚（软链切换；语义见 §6.3） | 已建成 |
+| `site:backup` / `ops:backup:pull` | 定时快照（30 天保留）/ ops 机定期拉回归档 | **P1 新增**（升级前快照已建成） |
+| `site:upgrade` | 编排动词 = backup → deploy:app → verify → 迁移确认 | **P2 新增**（串联已有原子操作） |
+| `site:maintain` | VACUUM / 孤儿清扫 / 审计清理触发 | **P2 新增入口**（API 已有，见 maintenance_design.md） |
+| `site:status` / `license:due` | 单站深查 / 全群到期台账 | 已建成（deploy:status / license:due） |
+| `ops:status` | 全群巡检：台账 + SSH 探活合并表，异常 exit 1 | 已建成 |
+| `SITE=all` 批量 | 仅**只读动词**（status/due/备份校验）；写动词禁止批量 | **P3** |
+
+选项约定：`--dry-run` 全动词透传（deploy_ssh.sh 已支持）；变更类动词带 prompt
+确认；每个变更动词后强制 verify 门禁（失败 exit 1）。
+
+## 6. 更新粒度模型
+
+### 6.1 粒度对照
+
+| 想单独更新的 | 入口 | 动版本？ |
+|---|---|---|
+| SSL/证书 | deploy:certs | 否 |
+| 系统供给 | deploy:system | 否 |
+| 配置 app.yaml | site:deploy:config（P0）；P0 前登服务器手改+重启+verify | 否 |
+| 前端+后端+themes+迁移 | deploy:app（内嵌整体） | 是 |
+| DB schema | 随二进制启动自动迁移（无选择性，见 §6.3） | 随版本 |
+
+### 6.2 配置更新
+
+deploy:app 上传 bundle 内 app.yaml 时，**服务器现有 app.yaml 与 bundle 不同则保留
+服务器版本并告警**（deploy_ssh.sh 现有保护逻辑）——per-site 配置不被发版覆盖。
+缺的反向通道是「改站点配置不发版」：`site:deploy:config`（P0）从
+`ops/sites/<site>/app.yaml` 推送，prompt 确认 + 替换前备份旧配置。
+
+### 6.3 回滚语义（硬约定）
+
+rollback 只切换 `releases/current` 软链，**不回数据库**。迁移为启动时自动执行的
+forward-only。因此：
+
+- **迁移默认 additive-only**（只加列/表，不改删）→ 旧二进制可跑新 schema，回滚安全。
+- 破坏性迁移（删列/改类型）的版本在发布说明中**显式标注「不可直接回滚」**，
+  回滚必须恢复升级前 DB 快照（deploy:app 已自动生成）。
+
+## 7. 全生命周期政策（四条硬约定）
+
+1. **有效期**：CA 10 年 / 服务端证书 1 年（cert:rotate 常态轮换，CA 重建为例外流程）；
+   cert-tool / licensegen / deploy **签发与变更时自动回写 site.yaml**（P2）——台账从手抄变事实。
+2. **CA 私钥托管**：建站清单强制「CA 私钥 age 加密备份」（复用 license:key:backup 模式，
+   P2 任务化 `site:key:backup`）。CA 私钥丢失 = 全站 Windows 客户端重装，是证书域最大单点。
+3. **迁移可加性**：见 §6.3。
+4. **备份三层**：升级前快照（已建成，/var/backups/aiformly/app）→
+   定时备份 30 天保留（P1，systemd timer）→ ops 机定期拉回归档（P1，ops:backup:pull）。
+
+## 8. 追踪与巡检
+
+### 8.1 site.yaml 字段与写入者（唯一台账）
+
+| 字段 | 写入者 | 现状 |
+|---|---|---|
+| client / app_name / tier / seats / license_id / license_expires | 人工建档填写 | 手填 |
+| deployed.version / deployed.date | deploy 脚本回写 | **手填，P2 自动化** |
+| deployed.host | 人工填写（填了 ops:status 才探活） | 手填 |
+| certs.ca_expires / certs.https_expires | cert-tool 回写 | **手填，P2 自动化** |
+| contact | 人工 | 手填 |
+
+### 8.2 三个只读视图
+
+| 视图 | 命令 | 回答的问题 | 语义 |
+|---|---|---|---|
+| 到期台账 | `task license:due` | 谁的 license/证书快到期？ | 剩余天数；≤90 天提示续期 |
+| 站点健康 | `task ops:status` | 谁不可达/服务异常/版本落后？ | FAIL（不可达/服务非 active/授权或证书过期）→ exit 1；WARN（license ≤90 天、证书 ≤30 天）仅提示 |
+| 单站深查 | `task deploy:status SITE=...` | 这站现在什么版本/证书/最近备份？ | 只读 |
+
+`ops:status` 对比台账 deployed.version 与 release/ 最新构建可标出版本漂移；
+cron 每日跑前两个视图即构成无人值守巡检（手册见 docs/ops_manual.md §2）。
+
+## 9. 分期落地计划
+
+| 期 | 内容 | 量级 |
+|---|---|---|
+| P0 | ops/sites/<site1>/ 建档补全（app/server/cert.yaml + artifacts/）；`AIFORMLY_CONFIG_DIR` 参数化；`site:deploy:config` 动词；Taskfile SITE 透传 | ~1 天 |
+| P1 | 备份 systemd timer + `ops:backup:pull` 拉回任务 | ~半天 |
+| P2 | 到期/版本自动回写（cert-tool、licensegen、deploy_ssh.sh）+ CA 私钥备份任务 + `site:upgrade`/`site:maintain` 编排 | ~半天 |
+| P3 | staging VM 全流程演练（deploy:all → verify → rollback → verify）；SITE=all 只读批量 | 演练 + ~1 天 |
+
+## 10. 明确不做（复杂度护栏）
+
+- 不拆前端独立部署（买粒度卖原子性）
+- 不上 Ansible/Terraform（单二进制 + SQLite 体量，bash + Taskfile 薄封装够用）
+- 生产不上 Docker（已拍板；离线站点镜像分发链是纯新增运维面）
+- 不做完整 site_ctx 解析层（CONFIG_DIR 参数化即全部，第 3 个站点再演进）
+- 不做站点间 migrate（真实需求出现再做；导出 Excel 已可应急搬数据）
+- 不按站点混用底座；写动词不批量（支持矩阵爆炸是运维债务之源）
+
+## 11. 相关文档
+
+- docs/deploy_design.md —— 部署流水线底层机制（bundle / 供给 / 原子切换）
+- docs/license_design.md §7 —— 站点台账模板与 license 域
+- docs/ops_manual.md —— 运维手册（面向使用者的接入与日常操作 runbook）
+- docs/versioning.md —— 版本与发布包约定
