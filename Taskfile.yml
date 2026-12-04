@@ -90,6 +90,19 @@ tasks:
   license:due:
     desc: 只读：各站点授权/证书到期台账（扫描 ops/sites/*/site.yaml）
     cmd: sh scripts/ops_due.sh
+  license:key:verify:
+    desc: 校验签发私钥与内嵌公钥匹配（FILE=私钥路径，- 为 stdin）
+    cmd: go run ./cmd/licensegen verify-key --key {{.FILE}}
+  license:key:backup:
+    desc: 加密备份签发私钥（age 口令加密 → ops/vendor-key/*.key.age）并回验备份可用；备份已存在则拒绝覆盖
+    prompt: 生成 vendor 签发私钥的加密备份（会提示输入两次口令）？
+    cmds:
+      - test -f ops/vendor-key/license.ed25519.key
+      - test ! -f ops/vendor-key/license.ed25519.key.age
+      - age -p -o ops/vendor-key/license.ed25519.key.age ops/vendor-key/license.ed25519.key
+      - chmod 600 ops/vendor-key/license.ed25519.key.age
+      - age -d ops/vendor-key/license.ed25519.key.age | go run ./cmd/licensegen verify-key --key -
+      - echo "备份已生成并回验通过：ops/vendor-key/license.ed25519.key.age（请异地存放，口令另行 escrow）"
 
   # ---------- 构建 ----------
   build:release:
@@ -133,6 +146,11 @@ tasks:
   deploy:logs:
     desc: 只读：生产服务日志（journalctl，参数透传如 -- -f / -- -n 100）
     cmd: sh scripts/deploy_ssh.sh logs {{.CLI_ARGS}}
+
+  # ---------- 多站点巡检（拉模式，见 docs/deploy_design.md §9.2） ----------
+  ops:status:
+    desc: 只读：多站点巡检（台账+SSH 探活合并表；不可达/服务异常/授权过期 exit 1）
+    cmd: sh scripts/ops_status.sh
 
   # ---------- 数据库 ----------
   db:inspect:

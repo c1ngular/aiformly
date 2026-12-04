@@ -2,9 +2,12 @@
 //
 // 子命令：
 //
-//	issue  --site ops/sites/<站点>  读取站点 license.yaml 签发 → 写入 <站点>/keys/license.json
-//	info   --file license.json     验签并展示 claims（用编译期内嵌公钥，保证与二进制同源）
-//	verify --file license.json     仅验签，静默（exit 0/1，供脚本门禁）
+//	issue      --site ops/sites/<站点>  读取站点 license.yaml 签发 → 写入 <站点>/keys/license.json
+//	info       --file license.json     验签并展示 claims（用编译期内嵌公钥，保证与二进制同源）
+//	verify     --file license.json     仅验签，静默（exit 0/1，供脚本门禁）
+//	verify-key --key <私钥路径>        私钥派生公钥与内嵌公钥比对（exit 0/1）。
+//	                                    私钥恢复/备份回验用：--key - 从 stdin 读 PEM
+//	                                    （age -d ... | licensegen verify-key --key -）
 //
 // 私钥默认路径 ops/vendor-key/license.ed25519.key（PKCS#8 Ed25519，gitignored，
 // openssl genpkey -algorithm ed25519 生成）。可用 --key 覆盖。
@@ -14,8 +17,10 @@ import (
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,21 +78,34 @@ func main() {
 		cmdInfo(os.Args[2:])
 	case "verify":
 		cmdVerify(os.Args[2:])
+	case "verify-key":
+		cmdVerifyKey(os.Args[2:])
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "用法: licensegen <issue|info|verify> [参数]\n  issue  --site <站点目录> [--key <私钥路径>]\n  info   --file <license.json>\n  verify --file <license.json>")
+	fmt.Fprintln(os.Stderr, "用法: licensegen <issue|info|verify|verify-key> [参数]\n  issue      --site <站点目录> [--key <私钥路径>]\n  info       --file <license.json>\n  verify     --file <license.json>\n  verify-key --key <私钥路径>（- 为 stdin）")
 	os.Exit(2)
 }
 
-// loadPrivateKey 读取 PEM PKCS#8 私钥（chmod 600，不入库）。
+// loadPrivateKey 读取 PEM PKCS#8 私钥（chmod 600，不入库）。path 为 "-"
+// 时从 stdin 读取（备份回验管道: age -d <备份> | licensegen verify-key --key -，
+// 明文私钥不落盘）。
 func loadPrivateKey(path string) (ed25519.PrivateKey, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取私钥 %s: %w", path, err)
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(os.Stdin)
+		if err != nil {
+			return nil, fmt.Errorf("读取 stdin: %w", err)
+		}
+	} else {
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("读取私钥 %s: %w", path, err)
+		}
 	}
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "PRIVATE KEY" {
@@ -210,6 +228,38 @@ func cmdVerify(args []string) {
 		fail("%v", err)
 	}
 	fmt.Println("签名有效")
+}
+
+func cmdVerifyKey(args []string) {
+	fs := flag.NewFlagSet("verify-key", flag.ExitOnError)
+	keyPath := fs.String("key", defaultKeyPath, "签发私钥路径（- 表示从 stdin 读 PEM）")
+	_ = fs.Parse(args)
+	priv, err := loadPrivateKey(*keyPath)
+	if err != nil {
+		fail("%v", err)
+	}
+	if err := verifyKeyMatch(priv); err != nil {
+		fail("%v", err)
+	}
+	fmt.Println("私钥与编译期内嵌公钥匹配")
+}
+
+// verifyKeyMatch 校验私钥派生公钥与编译期内嵌公钥一致。
+// 用途：签发私钥的加密备份回验、恢复演练——确认恢复出的私钥仍能签出
+// 可被现有二进制验证的授权。
+func verifyKeyMatch(priv ed25519.PrivateKey) error {
+	derived, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		return errors.New("派生公钥类型异常")
+	}
+	embedded, err := license.EmbeddedPublicKey()
+	if err != nil {
+		return fmt.Errorf("内嵌公钥解析: %w", err)
+	}
+	if !derived.Equal(embedded) {
+		return errors.New("私钥派生公钥与编译期内嵌公钥不匹配：该私钥签出的授权无法被现有二进制验证（私钥放错或公钥/私钥不同代？）")
+	}
+	return nil
 }
 
 func mustEmbeddedPub() ed25519.PublicKey {

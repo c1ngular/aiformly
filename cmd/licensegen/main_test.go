@@ -95,6 +95,50 @@ func mustMarshalPKCS8(t *testing.T, key any) []byte {
 	return der
 }
 
+// TestLoadPrivateKeyStdin 验证 --key - 从 stdin 读 PEM（备份回验管道用法）。
+func TestLoadPrivateKeyStdin(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = oldStdin; _ = r.Close() }()
+
+	go func() {
+		defer w.Close()
+		_, _ = w.Write(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	}()
+
+	got, err := loadPrivateKey("-")
+	if err != nil {
+		t.Fatalf("stdin 读取私钥: %v", err)
+	}
+	if !got.Equal(priv) {
+		t.Error("stdin 读回的私钥应与原私钥相等")
+	}
+}
+
+// TestVerifyKeyMatch 私钥↔内嵌公钥比对：随机私钥必然不匹配（内嵌公钥固定）。
+func TestVerifyKeyMatch(t *testing.T) {
+	_, wrong, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyKeyMatch(wrong); err == nil {
+		t.Error("随机私钥与内嵌公钥应不匹配")
+	}
+}
+
 func TestCheckUniqueLicenseID(t *testing.T) {
 	root := t.TempDir()
 	writeSite := func(name, id string) string {

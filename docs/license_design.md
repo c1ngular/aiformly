@@ -174,6 +174,8 @@ contact:
 - `task license:issue SITE=acme`（`cmd/licensegen` 薄封装）：读 `sites/acme/license.yaml` 签发 → 写入 `sites/acme/keys/license.json` → 交付客户（设置页上传，或部署时放入 keys 卷）。
 - 版本台账自动化：deploy 脚本成功后回写 `deployed.version/date`，否则台账必然腐化。
 - `keys/` 不入库但**必须加密备份**（age 等）：丢 `license.json` 可重签，丢站点 CA 私钥 = 重新签 CA + 逐台 Windows 重装信任。
+- **vendor 签发私钥加密备份**（单一最高价值资产：丢失 = 全部站点换 pubkey → 重建并重部署所有二进制 → 重签全部授权）：`task license:key:backup` 生成 `ops/vendor-key/license.ed25519.key.age`（age 口令加密、gitignored、已存在拒绝覆盖），并自动回验——解密后 `licensegen verify-key --key -` 与编译期内嵌公钥比对，明文不落盘。恢复演练：`age -d ops/vendor-key/license.ed25519.key.age | go run ./cmd/licensegen verify-key --key -` 输出"匹配"即恢复成功。口令与 `.age` 文件分开 escrow（口令在密码管理器，文件可在另一介质）。
+- **vendor 私钥丢失/泄露预案**：丢失 → 从备份恢复，`verify-key` 通过即无事，站点零动作；泄露 → 生成新密钥对并替换 `internal/license/pubkey.pem` → 全量重建 + 重新部署所有站点二进制 → 用新私钥重签全部站点授权（license ID 不变，见 `checkUniqueLicenseID`）→ 通知各客户上传新 `license.json`；升级完成前旧 pubkey 站点的旧授权仍有效（泄露私钥可伪造授权，故以最快速度全局轮换为上）。
 - **红线**：`ops/` 含全部客户商业数据——release 打包脚本必须确认不扫入 `ops/`；仓库若未来开放/共享，先迁移 `ops/` 并清理历史（git filter-repo）。
 
 `.gitignore` 新增：

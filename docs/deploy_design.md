@@ -157,3 +157,42 @@ alpine 写入 keys 卷（属主 10001:10001），全新引导零竞态；文件�
 - **卷名前缀**：compose 按项目目录给卷加前缀，实际卷名为 `docker_aiformly-data` /
   `docker_aiformly-backups` / `docker_aiformly-keys`。手工检查/修数据时若挂错裸名卷
   （`aiformly-data`），会得到一个空库——SQLite 驱动对不存在的文件静默建空库，极易误判。
+
+## 9. 密钥保管与多站点巡检（2026-12-04）
+
+### 9.1 备份加密密钥（backup.key）——单点风险治理
+
+`/etc/aiformly/keys/backup.key`（每站点一份，app.yaml `backup.encryption_key_file`）丢失 =
+该站点全部历史加密备份永久不可解密。服务在密钥缺失时会**自动生成新密钥**继续写加密备份，
+并以醒目多行日志告警（`internal/db/backup.go` loadOrCreateKey）——新密钥救不回历史备份，
+看到该日志必须立即排查是误删还是全新环境。
+
+**托管（escrow）约定**——三处分开保管，任丢其一仍可恢复：
+
+1. 站点服务器 `/etc/aiformly/keys/backup.key`（0600，运行时事实源）；
+2. 本仓库 `ops/sites/<site>/keys/backup.key.age`（gitignored，age 口令加密）；
+   拷贝：`ssh <site> 'cat /etc/aiformly/keys/backup.key' | age -p -o ops/sites/<site>/keys/backup.key.age`；
+3. 加密口令（密码管理器/纸质密封，**不与 .age 文件同处存放**）。
+
+**季度演练**：从 escrow 恢复 backup.key → 解密最近一份 `.enc` 备份 →
+`sqlite3 <明文库> "PRAGMA integrity_check"` 通过。
+
+**轮换程序**（默认不轮换；怀疑泄露或人员变动时执行）：
+
+1. 服务器上生成新密钥：
+   `umask 077 && openssl rand -hex 32 > /etc/aiformly/keys/backup.key.new && mv /etc/aiformly/keys/backup.key.new /etc/aiformly/keys/backup.key`
+   （旧密钥先留存本地一份供第 4 步）；
+2. 触发一次手动备份（管理后台备份页或 `aiformly -backup`），确认新产物为 `.enc` 且能用新密钥解密；
+3. escrow 新密钥（同上约定）；
+4. 旧密钥保留至旧备份全部滚出保留期（缺省 30 天）后销毁。
+
+### 9.2 多站点巡检（ops:status，拉模式）
+
+授权体系刻意离线（license 无 phone-home，见 license_design.md），站点健康靠供应商侧主动拉取，
+**不设站点回连端点**。两级工具：
+
+- `task license:due`（`scripts/ops_due.sh`）：纯台账汇总，无需 SSH——各站点 license/证书到期排序；
+- `task ops:status`（`scripts/ops_status.sh`）：台账 + 探活。扫描 `ops/sites/*/site.yaml`，
+  对配置了 `deployed.host` 的站点用 cert.yaml deploy 凭据 SSH 探测连通性、服务状态、在线版本、
+  最近备份，与台账字段合并输出；站点不可达、服务非 active、license 已过期 → exit 1。
+  挂 cron/定期手动执行，把"有人在看"制度化；单项深入诊断仍走 `task deploy:status`。

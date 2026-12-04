@@ -340,7 +340,15 @@ func loadOrCreateKey(path string) ([]byte, error) {
 	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)), 0o600); err != nil {
 		return nil, fmt.Errorf("写入密钥文件 %s: %w", path, err)
 	}
-	log.Printf("已生成新的备份加密密钥: %s（请妥善保管，丢失后备份将无法恢复）", path)
+	// 自动生成是"静默降级"事故的前兆：换环境/误删密钥后，服务会无声地用
+	// 新密钥继续写加密备份，而全部历史备份已永久不可解密。此处刻意用醒目
+	// 多行日志，保证在日志聚合/巡检中不可被淹没。
+	log.Printf("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+	log.Printf("!! 备份加密密钥不存在，已自动生成新密钥: %s", path)
+	log.Printf("!! 新密钥只能解密此后新产生的备份，此前全部历史加密备份已无法恢复！")
+	log.Printf("!! 若这是密钥丢失而非全新环境，历史备份数据已永久丢失，请立即排查。")
+	log.Printf("!! 无论何种情况，都请立即对该密钥文件做加密备份并异地存放（详见 docs/deploy_design.md 备份密钥章节）。")
+	log.Printf("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
 	return key, nil
 }
 
