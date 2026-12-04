@@ -231,8 +231,8 @@ tasks:
       if [ -f config/bootstrap.password ]; then
         docker volume create docker_aiformly-keys >/dev/null
         docker run --rm -v docker_aiformly-keys:/keys -v "$(pwd)/config:/src:ro" alpine:3.21 \
-          sh -c 'cp /src/bootstrap.password /keys/bootstrap.password && chown 10001:10001 /keys/bootstrap.password && chmod 600 /keys/bootstrap.password'
-        echo "bootstrap.password 已写入 keys 卷（属主 aiformly）"
+          sh -c 'chown 10001:10001 /keys && cp /src/bootstrap.password /keys/bootstrap.password && chown 10001:10001 /keys/bootstrap.password && chmod 600 /keys/bootstrap.password'
+        echo "bootstrap.password 已写入 keys 卷（属主 aiformly，卷根可写以便应用内备份落 backup.key）"
       fi
   docker:verify:
     desc: 部署后验证（80 重定向/health/前端/登录链路，任一失败 exit 1）
