@@ -1,8 +1,10 @@
 # AIFormly 站点运维手册
 
 > 面向：负责接入与管理站点的人（厂商侧运维）。
-> 配套设计：docs/multisite_ops_design.md（方案与落地状态）；底层机制 docs/deploy_design.md。
-> 标注约定：【可用】= 今天就能跑；【P0/P1/P2】= 规划中，落地前按「现状做法」一栏操作。
+> 配套设计：docs/multisite_ops_design.md；底层机制 docs/deploy_design.md。
+> 状态：P0–P2 已落地（2026-12-04）；标注【P3】的为规划项（SITE=all 批量）。
+> 上下文约定：部署类任务均支持 `SITE=<站点>` 选择 ops/sites/<站点>/ 上下文；
+> 不带 SITE 时作用于 config/ 单站上下文（dev/演练）。
 
 ## 0. 准备条件
 
@@ -37,26 +39,24 @@ task license:issue SITE=acme          # 产物 ops/sites/acme/keys/license.json
 task license:info --file ops/sites/acme/keys/license.json   # 回验 claims
 ```
 
-### Step 3 CA 与服务端证书【可用，单站上下文】
-
-P0 前 CA 材料在 `certs/ca/`（单站上下文，每接入新站前确认这是哪个客户的 CA）：
+### Step 3 CA 与服务端证书【可用，站点内隔离】
 
 ```sh
-task cert:ca:create          # 已有 CA 则跳过（cert:ca:info 查看）
-task cert:https:create && task cert:https:sign && task cert:https:verify
+task cert:ca:create SITE=acme        # 本站 CA → ops/sites/acme/certs/ca/，ca_expires 自动回写台账
+task cert:https:create SITE=acme
+task cert:https:sign SITE=acme       # https_expires 自动回写台账
+task cert:https:verify SITE=acme
 ```
 
-**现状做法**：把到期日手填进 `site.yaml` 的 `certs.ca_expires / https_expires`
-（P2 后 cert-tool 自动回写）。
+站点 cert.yaml 的 `paths` 段由脚手架生成时已指向站点内 `certs/`——各站证书材料
+按站隔离，互不覆盖。不带 SITE 时作用于共享 `certs/`（dev/单站上下文）。
 
 ### Step 4 Windows CA 客户端【可用】
 
 ```sh
-task build:win-clients       # 构建期注入 certs/ca/ca.crt，需 CA 已存在
+task build:win-clients SITE=acme     # 构建期注入本站 CA，产物归档 ops/sites/acme/artifacts/
 ```
 
-产物 `installer/windows/ca-windows-client-installer.exe`（+ uninstaller）。
-**现状做法**：手动归档到 `ops/sites/acme/artifacts/`（P0 后纳入建档），命名带站点与日期。
 注意：CA 重建（cert:ca:recreate）后必须重跑本脚本并重新分发全部客户端。
 
 ### Step 5 发布包 + 上线前演练【可用】
@@ -70,8 +70,8 @@ task docker:upgrade          # 升级演练（保留数据卷，验证 DB 迁移
 ### Step 6 首次部署【可用】
 
 ```sh
-task deploy:all -- --dry-run   # 先预演
-task deploy:all                # 确认后执行：system → certs → app
+task deploy:all SITE=acme -- --dry-run   # 先预演
+task deploy:all SITE=acme                # 确认后执行：system → certs → app
 ```
 
 app 段自动完成：上传 → SHA256 → **DB 快照** → 原子切换 → 验证 → 失败自动回滚。
@@ -79,21 +79,21 @@ app 段自动完成：上传 → SHA256 → **DB 快照** → 原子切换 → �
 ### Step 7 部署后校验与台账【可用】
 
 ```sh
-task deploy:verify           # 只读校验（服务/health/证书/私钥/sshd/防火墙），失败 exit 1
-task deploy:status           # 当前版本/证书有效期/服务健康/最近备份
+task deploy:verify SITE=acme           # 只读校验（服务/health/证书/私钥/sshd/防火墙），失败 exit 1
+task deploy:status SITE=acme           # 当前版本/证书有效期/服务健康/最近备份
 ```
 
-**现状做法**：手填 `site.yaml` 的 `deployed.version / date`（P2 后脚本自动回写）。
+`deploy:app SITE=acme` 成功后**自动回写** `site.yaml` 的
+`deployed.version / date / host`——无需手填；填了 host 巡检才会探活。
 
-### Step 8 私钥备份（不可跳过）【部分可用】
+### Step 8 私钥备份（不可跳过）【可用】
 
 ```sh
-task license:key:backup      # vendor 签发私钥 age 加密备份（口令另存 escrow）
+task license:key:backup                # vendor 签发私钥 age 加密备份（一次性，口令另存 escrow）
+task site:key:backup SITE=acme         # 站点 CA 私钥 age 加密备份 + 回验 → ops/sites/acme/keys/
 ```
 
-站点 CA 私钥（`certs/ca/` 下该站的 ca.key）**现状做法**：手动
-`age -p -o ops/sites/acme/keys/ca.key.age certs/ca/ca.key` 并异地存放。
-CA 私钥丢失 = 全站 Windows 客户端重装，这是最重的事故路径。
+CA 私钥丢失 = 全站 Windows 客户端重装，这是最重的事故路径——没有例外。
 
 ## 2. 日常巡检（无人值守）
 
@@ -105,56 +105,58 @@ ops 机 crontab（路径按实际改）：
 0 9 * * * cd /path/to/aiformly && task license:due  >> /tmp/ops_due.log  2>&1
 ```
 
-- `ops:status`【可用】：台账 + SSH 探活合并表。
+- `ops:status`【可用】：台账 + SSH 探活合并表（每站点优先 `ops/sites/<站点>/cert.yaml`
+  解析凭据，回落 `config/cert.yaml`）。
   FAIL（→ exit 1）：deployed.host 非空但 SSH 不可达、远端服务非 active、
   license/HTTPS 证书已过期；WARN（仅提示）：license ≤90 天、证书 ≤30 天；
   未部署站点（host 空）只报台账。
 - `license:due`【可用】：各站 license/CA/HTTPS 到期台账，负数 = 已过期。
-- `ops:backup:pull`【P1】：定期把各站备份拉回 ops 机归档；落地前按需手工 scp。
+- `ops:backup:pull`【可用】：把各站备份归档拉回 `ops/backups/<站点>/`
+  （SITE=<站点> 拉单站；远端经既有 sudoers 白名单内的 runuser 打包，不扩权）。
 
 ## 3. 例行操作
 
 ### 3.1 换证（每年）【可用】
 
 ```sh
-task cert:rotate             # recreate → sign → verify（本地）
-task deploy:certs            # 推送到站点 + 重启 + 校验（不动版本）
+task cert:rotate SITE=acme             # recreate → sign → verify（本站 certs/，https_expires 自动回写）
+task deploy:certs SITE=acme            # 推送到站点 + 重启 + 校验（不动版本）
 ```
-
-之后核对 `site.yaml` 的 `https_expires`（现状手填更新）。P0 后为
-`task site:deploy:certs SITE=acme`。
 
 ### 3.2 版本升级（每发版）【可用】
 
 ```sh
-task build:release                          # 新版本 Bundle
-task docker:upgrade                         # 迁移演练（DB 存活验证）
-task deploy:app -- --release release/v1.2.3 # 部署（自动快照→切换→失败回滚）
-task deploy:verify
+task build:release                                # 新版本 Bundle
+task docker:upgrade                               # 迁移演练（DB 存活验证）
+task site:upgrade SITE=acme -- --release release/v1.2.3
+# 等价于编排：deploy:backup → deploy:app → deploy:verify
+# deploy:app 成功后自动回写台账 deployed 段
 ```
 
-更新台账 `deployed.version/date`（现状手填）。发布说明含破坏性迁移时**不得直接回滚**，
-见 §5.4。
+发布说明含破坏性迁移时**不得直接回滚**，见 §5.4。
 
 ### 3.3 紧急回滚【可用】
 
 ```sh
-task deploy:status                       # 确认当前版本
-task deploy:rollback -- --version v1.2.2 # 软链切换，缺省自动选上一版本
-task deploy:verify
+task deploy:status SITE=acme                        # 确认当前版本
+task deploy:rollback SITE=acme -- --version v1.2.2  # 软链切换，缺省自动选上一版本
+task deploy:verify SITE=acme
 ```
 
-### 3.4 配置变更（不发版）【P0】
+### 3.4 配置变更（不发版）【可用】
 
-落地后：改 `ops/sites/<site>/app.yaml` → `task site:deploy:config SITE=acme`
-（prompt 确认 + 旧配置备份）。
-**现状做法**：登服务器手改 `$CONF_DIR/app.yaml` → `systemctl restart` → `task deploy:verify`。
+```sh
+# 编辑 ops/sites/acme/app.yaml 后：
+task deploy:config SITE=acme
+```
+
+自动完成：备份旧配置 → 替换 → 重启 → health 校验 → 失败自动恢复旧配置。
 注意 deploy:app 不会覆盖服务器上的 app.yaml（不同则保留并告警）。
 
 ### 3.5 授权续期（≤90 天）【可用】
 
 ```sh
-task license:issue SITE=acme   # 同 id 续期，产物 keys/license.json
+task license:issue SITE=acme   # 同 id 续期；license_expires 自动回写台账
 ```
 
 把新 `license.json` 上传到该站点管理后台的「授权」页，立即恢复（无需重启）。
@@ -162,7 +164,10 @@ task license:issue SITE=acme   # 同 id 续期，产物 keys/license.json
 
 ## 4. 站点追踪
 
-- **唯一台账**：`ops/sites/<site>/site.yaml`——台账只被脚本写（P2 后），人只读；
+- **唯一台账**：`ops/sites/<site>/site.yaml`——自动回写已落地：license 域
+  （`license:issue`）、证书域（`cert:ca:create` / `cert:https:sign`）、
+  部署域（`deploy:app` 成功后）全部由 `ops_writeback.sh` 更新；
+  仅 `client / app_name / deployed.host / contact` 需人工填写。
   字段与写入者见 docs/multisite_ops_design.md §8.1。
 - **三个只读视图**：`license:due`（到期）、`ops:status`（健康+探活）、
   `deploy:status`（单站深查）。
@@ -204,19 +209,20 @@ SSH 通吗（`ssh -p <port> <user>@<host>`）→ 不通查网络/防火墙/主�
 |---|---|---|
 | 本地开发/测试 | `task dev` / `task test` | 可用 |
 | 建站脚手架 | `task license:init SITE=<站点>` | 可用 |
-| 签发/续期授权 | `task license:issue SITE=<站点>` | 可用 |
-| CA/证书 | `task cert:ca:create` / `task cert:rotate` 等 | 可用 |
+| 签发/续期授权 | `task license:issue SITE=<站点>`（自动回写台账） | 可用 |
+| CA/证书（按站隔离） | `task cert:ca:create SITE=<站点>` / `task cert:rotate SITE=<站点>` 等 | 可用 |
 | 发布包 | `task build:release` | 可用 |
-| Windows 客户端 | `task build:win-clients` | 可用 |
-| 首次部署/换证/升级 | `task deploy:all` / `deploy:certs` / `deploy:app -- --release ...` | 可用 |
-| 回滚/状态/校验/日志 | `task deploy:rollback -- --version ...` / `deploy:status` / `deploy:verify` / `deploy:logs -- -n 100` | 可用 |
+| Windows 客户端 | `task build:win-clients SITE=<站点>`（产物归档站点 artifacts/） | 可用 |
+| 首次部署/换证/升级 | `task deploy:all SITE=...` / `deploy:certs SITE=...` / `deploy:app SITE=... -- --release ...` | 可用 |
+| 升级编排 | `task site:upgrade SITE=<站点> -- --release ...`（backup→app→verify） | 可用 |
+| 仅配置更新 | `task deploy:config SITE=<站点>` | 可用 |
+| 手动快照 | `task deploy:backup SITE=<站点>` | 可用 |
+| 回滚/状态/校验/日志 | `task deploy:rollback SITE=... -- --version ...` / `deploy:status` / `deploy:verify` / `deploy:logs` | 可用 |
 | 巡检 | `task ops:status` / `task license:due` | 可用 |
-| 发布 parity 演练 | `task docker:release` / `docker:fresh` / `docker:upgrade` | 可用 |
-| 仅配置更新 | `task site:deploy:config SITE=<站点>` | P0 |
-| 按站点选上下文 | `SITE=<站点>` 参数 / site: 前缀 | P0 |
-| 定时备份+拉回 | `site:backup` / `ops:backup:pull` | P1 |
-| 升级编排/维护触发 | `site:upgrade` / `site:maintain` | P2 |
-| 台账自动回写/CA 备份任务化 | cert-tool/licensegen/deploy 回写、`site:key:backup` | P2 |
+| 备份拉回 | `task ops:backup:pull SITE=<站点>`（缺省全部） | 可用 |
+| CA 私钥备份 | `task site:key:backup SITE=<站点>` | 可用 |
+| 台账自动回写 | `ops_writeback.sh`（license/cert/deploy 域） | 可用 |
+| 维护触发 | `site:maintain`（VACUUM/清扫入口） | 规划中 |
 | 只读批量 | `SITE=all`（仅 status/due） | P3 |
 
 ## 7. 红线

@@ -1,7 +1,9 @@
 # AIFormly 多站点全生命周期运维方案
 
-> 状态：方案定稿（2026-12-04）。文中每项均标注「已建成 / P0 / P1 / P2 / P3」；
-> 底层部署机制见 docs/deploy_design.md，站点台账模板见 docs/license_design.md §7。
+> 状态：方案定稿并已落地 P0–P2（2026-12-04，实现提交 1a0884e）。
+> 遗留规划项：`site:maintain` 维护入口、`SITE=all` 只读批量、staging 真机演练（P3）。
+> 底层部署机制见 docs/deploy_design.md，站点台账模板见 docs/license_design.md §7，
+> 使用手册见 docs/ops_manual.md。
 
 ## 1. 范围与定位
 
@@ -49,35 +51,41 @@ artifacts/    产物 (P0)          ▲                          └────�
 现状：license 域已按站点组织（`ops/sites/<site>/{license.yaml,site.yaml,keys/}`，
 `task license:init` 脚手架），但部署链绑定 `config/cert.yaml` 单站上下文。
 
-P0 改造（最小形态，不做更复杂的）：
+P0 改造（已落地）：
 
-1. **目录补全**：`ops/sites/<site>/` 增加站点身份配置副本 `app.yaml / server.yaml / cert.yaml`
-   （生产值）与 `artifacts/`（各站 Windows 安装器、CA 材料归档，gitignored）。
-   仓库 `config/` 保持 dev 实例 + 模板角色不变。
-2. **参数化**：`deploy_ssh.sh` / `ops_status.sh` 支持 `AIFORMLY_CONFIG_DIR`
-   环境变量（缺省 `config/`，向后兼容）；cert-tool / licensegen 本就吃 `--config`，
-   指向站点目录即可。不做完整解析层——第 3 个站点出现再演进。
-3. **staging 免费获得**：staging 就是一个 `stage: staging` 的站点条目，
-   确认强度（prompt 门禁）由 site.yaml 的 `stage` 字段决定。
+1. **目录补全**：`task license:init SITE=<站点>` 生成 `ops/sites/<site>/` 全量脚手架：
+   `license.yaml / site.yaml / keys/` + **`cert.yaml / server.yaml / app.yaml` 站点副本**
+   与 `artifacts/`（各站分发产物归档，gitignored）。仓库 `config/` 保持 dev 实例 + 模板角色不变。
+2. **参数化**：`deploy_ssh.sh` / `ops_status.sh` / `ops_backup_pull.sh` 支持
+   `AIFORMLY_CONFIG_DIR`（缺省 `config/`，向后兼容）；Taskfile 的部署类任务以
+   `SITE=<站点>` 透传。cert-tool / licensegen 本就吃 `--config`，cert 系列任务
+   以 SITE 解析为 `ops/sites/<站点>/cert.yaml`。
+3. **证书材料按站隔离**：脚手架生成站点 cert.yaml 时把 `paths.*` 与
+   `windows_client.*.output` 改写到 `ops/sites/<站点>/certs|artifacts/`——
+   各站 CA/服务端证书/安装器互不覆盖（`ops/*/certs/` gitignored）；
+   `build_windows_clients.sh` 的 CA 路径取自 cert.yaml `paths.ca_cert`。
+4. **staging 免费获得**：staging 就是一个 `stage: staging` 的站点条目，
+   确认强度（prompt 门禁）由 site.yaml 的 `stage` 字段决定（约定项，脚本暂按 Taskfile prompt）。
 
 ## 5. site:<verb> 动词矩阵
 
 | 动词 | 作用 | 状态 |
 |---|---|---|
-| `site:init` | 建站脚手架：ops 建档 + CA 签发 + license + **CA 私钥备份** | P0 扩展现有 license:init |
+| `site:init` | 建站脚手架：ops 建档 + 身份配置副本 + artifacts/（CA 签发与私钥备份见手册 Step 3/8） | 已建成（license:init） |
 | `site:test` | 上线前演练：docker:fresh（全新引导）/ docker:upgrade（迁移演练）+ verify | 已建成（docker:release / docker:fresh / docker:upgrade） |
-| `site:deploy:all` | 首次部署：system → certs → app | 已建成（deploy:all），P0 加 SITE 前缀 |
-| `site:deploy:system` | 仅系统供给（幂等，不动版本） | 已建成 |
-| `site:deploy:certs` | 仅证书：推送/轮换 → 重启 → 校验（不动版本） | 已建成 |
-| `site:deploy:app` | 版本原子部署：上传 → SHA256 → DB 快照 → 切换 → 验证 → 失败回滚 | 已建成 |
-| `site:deploy:config` | 仅配置：推送 app.yaml → 重启 → verify（不动版本） | **P0 新增** |
+| `site:deploy:all` | 首次部署：system → certs → app | 已建成（deploy:all + SITE） |
+| `site:deploy:system` | 仅系统供给（幂等，不动版本；含每日备份 timer 安装） | 已建成（deploy:system + SITE） |
+| `site:deploy:certs` | 仅证书：推送/轮换 → 重启 → 校验（不动版本） | 已建成（deploy:certs + SITE） |
+| `site:deploy:app` | 版本原子部署：上传 → SHA256 → DB 快照 → 切换 → 验证 → 失败回滚 → 台账回写 | 已建成（deploy:app + SITE） |
+| `site:deploy:config` | 仅配置：推送 app.yaml → 重启 → verify（备份旧配置，失败自动恢复，不动版本） | 已建成（deploy:config + SITE） |
+| `site:backup` | 手动远端快照 / 每日 timer / ops 机拉回归档 | 已建成（deploy:backup + system timer + ops:backup:pull） |
 | `site:rollback` | 版本回滚（软链切换；语义见 §6.3） | 已建成 |
-| `site:backup` / `ops:backup:pull` | 定时快照（30 天保留）/ ops 机定期拉回归档 | **P1 新增**（升级前快照已建成） |
-| `site:upgrade` | 编排动词 = backup → deploy:app → verify → 迁移确认 | **P2 新增**（串联已有原子操作） |
-| `site:maintain` | VACUUM / 孤儿清扫 / 审计清理触发 | **P2 新增入口**（API 已有，见 maintenance_design.md） |
+| `site:upgrade` | 编排动词 = backup → deploy:app → verify | 已建成（task site:upgrade） |
+| `site:key:backup` | 站点 CA 私钥 age 加密备份 + 回验 | 已建成（ops_key_backup.sh） |
+| `site:maintain` | VACUUM / 孤儿清扫 / 审计清理触发 | **规划中**（维护 API 已有，运维入口待接） |
 | `site:status` / `license:due` | 单站深查 / 全群到期台账 | 已建成（deploy:status / license:due） |
-| `ops:status` | 全群巡检：台账 + SSH 探活合并表，异常 exit 1 | 已建成 |
-| `SITE=all` 批量 | 仅**只读动词**（status/due/备份校验）；写动词禁止批量 | **P3** |
+| `ops:status` | 全群巡检：台账 + SSH 探活合并表（按站点解析凭据），异常 exit 1 | 已建成 |
+| `SITE=all` 批量 | 仅**只读动词**（status/due/备份校验）；写动词禁止批量 | **P3 规划中** |
 
 选项约定：`--dry-run` 全动词透传（deploy_ssh.sh 已支持）；变更类动词带 prompt
 确认；每个变更动词后强制 verify 门禁（失败 exit 1）。
@@ -113,24 +121,23 @@ forward-only。因此：
 ## 7. 全生命周期政策（四条硬约定）
 
 1. **有效期**：CA 10 年 / 服务端证书 1 年（cert:rotate 常态轮换，CA 重建为例外流程）；
-   cert-tool / licensegen / deploy **签发与变更时自动回写 site.yaml**（P2）——台账从手抄变事实。
+   cert-tool / licensegen / deploy **签发与变更时自动回写 site.yaml**（已落地）——台账从手抄变事实。
 2. **CA 私钥托管**：建站清单强制「CA 私钥 age 加密备份」（复用 license:key:backup 模式，
-   P2 任务化 `site:key:backup`）。CA 私钥丢失 = 全站 Windows 客户端重装，是证书域最大单点。
+   `task site:key:backup SITE=<站点>`）。CA 私钥丢失 = 全站 Windows 客户端重装，是证书域最大单点。
 3. **迁移可加性**：见 §6.3。
 4. **备份三层**：升级前快照（已建成，/var/backups/aiformly/app）→
-   定时备份 30 天保留（P1，systemd timer）→ ops 机定期拉回归档（P1，ops:backup:pull）。
+   定时备份 30 天保留（已落地，systemd timer）→ ops 机定期拉回归档（已落地，ops:backup:pull）。
 
 ## 8. 追踪与巡检
 
 ### 8.1 site.yaml 字段与写入者（唯一台账）
 
-| 字段 | 写入者 | 现状 |
+| 字段 | 写入者 | 状态 |
 |---|---|---|
-| client / app_name / tier / seats / license_id / license_expires | 人工建档填写 | 手填 |
-| deployed.version / deployed.date | deploy 脚本回写 | **手填，P2 自动化** |
-| deployed.host | 人工填写（填了 ops:status 才探活） | 手填 |
-| certs.ca_expires / certs.https_expires | cert-tool 回写 | **手填，P2 自动化** |
-| contact | 人工 | 手填 |
+| client / app_name / contact | 人工建档填写 | 手填 |
+| deployed.version / deployed.date / deployed.host | `deploy:app` 成功后 `ops_writeback.sh` 自动回写 | **已自动化**（host 亦自动，如需覆盖可手改） |
+| license_id / license_expires | `license:issue` 后 `ops_writeback.sh` 自动回写 | **已自动化** |
+| certs.ca_expires / certs.https_expires | `cert:ca:create` / `cert:https:sign` 后自动回写（SITE 给定时） | **已自动化** |
 
 ### 8.2 三个只读视图
 
@@ -145,12 +152,13 @@ cron 每日跑前两个视图即构成无人值守巡检（手册见 docs/ops_ma
 
 ## 9. 分期落地计划
 
-| 期 | 内容 | 量级 |
+| 期 | 内容 | 状态 |
 |---|---|---|
-| P0 | ops/sites/<site1>/ 建档补全（app/server/cert.yaml + artifacts/）；`AIFORMLY_CONFIG_DIR` 参数化；`site:deploy:config` 动词；Taskfile SITE 透传 | ~1 天 |
-| P1 | 备份 systemd timer + `ops:backup:pull` 拉回任务 | ~半天 |
-| P2 | 到期/版本自动回写（cert-tool、licensegen、deploy_ssh.sh）+ CA 私钥备份任务 + `site:upgrade`/`site:maintain` 编排 | ~半天 |
-| P3 | staging VM 全流程演练（deploy:all → verify → rollback → verify）；SITE=all 只读批量 | 演练 + ~1 天 |
+| P0 | ops/sites/<site>/ 建档补全（cert/server/app.yaml + artifacts/，证书材料按站隔离）；`AIFORMLY_CONFIG_DIR` 参数化；`deploy:config` 动词；Taskfile SITE 透传 | **已完成**（2026-12-04） |
+| P1 | 备份 systemd timer（server.yaml backup 段）+ `deploy:backup` + `ops:backup:pull` | **已完成**（2026-12-04） |
+| P2 | 台账自动回写（license/cert/deploy 域）+ `site:key:backup` + `site:upgrade` 编排 | **已完成**（2026-12-04） |
+| P3 | staging VM 全流程演练（deploy:all → verify → rollback → verify）；`SITE=all` 只读批量 | 待办（需 staging 主机） |
+| 后续 | `site:maintain` 维护入口（VACUUM/清扫 API 已有，待定运维凭据方式） | 待办 |
 
 ## 10. 明确不做（复杂度护栏）
 
