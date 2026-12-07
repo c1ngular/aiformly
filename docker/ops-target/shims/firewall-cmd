@@ -1,0 +1,28 @@
+#!/bin/sh
+# fake firewall-cmd（假 RHEL 目标机）：rich rules 落盘 /var/lib/aiformly-firewalld/rules。
+# deploy_ssh.sh system 阶段 add-rich-rule → verify 阶段 query-rich-rule，
+# 两侧字符串完全一致，落盘比对即可覆盖「规则齐全」断言。
+set -u
+RULES=/var/lib/aiformly-firewalld/rules
+touch "$RULES" 2>/dev/null || { echo "错误: 无法写 $RULES" >&2; exit 1; }
+
+query=""; add=0; val=""
+for a in "$@"; do
+    case "$a" in
+        --state) echo running; exit 0 ;;
+        --reload) exit 0 ;;
+        --query-rich-rule=*) query=${a#--query-rich-rule=} ;;
+        --add-rich-rule=*) val=${a#--add-rich-rule=}; add=1 ;;
+        *) ;;
+    esac
+done
+
+if [ "$add" = 1 ]; then
+    grep -Fqx "$val" "$RULES" || echo "$val" >> "$RULES"
+    exit 0
+fi
+if [ -n "$query" ]; then
+    grep -Fqx "$query" "$RULES"
+    exit $?
+fi
+exit 0

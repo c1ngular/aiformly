@@ -26,8 +26,13 @@ esac
 
 ROOT="ops/sites/$SITE"
 if [ -e "$ROOT" ]; then
-    echo "站点目录已存在，拒绝覆盖: $ROOT"
-    exit 1
+    # 接入单模式允许「先放置 intake.yaml 再 init」的手册流程（docs/ops_manual.md §1 Step 1）：
+    # 目录已存在但尚无站点文件（license/site.yaml）时放行；空白模式与
+    # 已有站点文件的一律拒绝覆盖，防止踩掉已建站点。
+    if [ -z "$TEMPLATE" ] || [ -f "$ROOT/license.yaml" ] || [ -f "$ROOT/site.yaml" ]; then
+        echo "站点目录已存在，拒绝覆盖: $ROOT"
+        exit 1
+    fi
 fi
 
 # ---------- 通用解析与改写工具（与 ops_status/ops_writeback 同源的最小 awk 子集） ----------

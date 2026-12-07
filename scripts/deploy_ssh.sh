@@ -248,7 +248,7 @@ SUDOERS_CONTENT=$(cat <<'EOF'
 Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = \
     /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
     /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \
-    /usr/bin/mv, /usr/bin/firewall-cmd, /usr/bin/systemctl, \
+    /usr/bin/mv, /usr/bin/ln, /usr/bin/firewall-cmd, /usr/bin/systemctl, \
     /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser, \
     /usr/bin/journalctl
 ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: AIFORMLY_DEPLOY_CMNDS
@@ -418,6 +418,7 @@ build_system_script() {
         printf 'SSHD_B64=%s\n' "$(printf '%s' "$SSHD_CONTENT" | base64)"
         printf 'LIMITS_B64=%s\n' "$(printf '%s' "$LIMITS_CONTENT" | base64)"
         printf 'BK_ENABLED=%q\n' "$BK_ENABLED"
+        printf 'BK_SCHEDULE=%q\n' "$BK_SCHEDULE"
         printf 'BK_RETENTION=%q\n' "$BK_RETENTION"
         printf 'BAK_SERVICE_B64=%s\n' "$(printf '%s' "$BAK_SERVICE_CONTENT" | base64)"
         printf 'BAK_TIMER_B64=%s\n' "$(printf '%s' "$BAK_TIMER_CONTENT" | base64)"
@@ -437,19 +438,23 @@ ensure_group_user() {
 }
 
 ensure_dir() { # $1=目录 $2=属主 $3=组 $4=权限
+    # 目录权限强制带属主 x 位：server.yaml 的 permissions.private_key (0600)
+    # 是文件权限，若原样套在 KEYS_DIR 目录上会导致无人可进入（服务读不到
+    # bootstrap.password / backup.key）。0600→0700，其余权限不变。
+    dperm=$(printf '%04o' $(( 0$4 | 0100 ))) || { echo "错误: 非法目录权限 $4" >&2; exit 1; }
     need=1
     if [ -d "$1" ] \
         && [ "$(stat -c %U "$1")" = "$2" ] && [ "$(stat -c %G "$1")" = "$3" ] \
-        && [ "$(stat -c %a "$1")" = "$4" ]; then
+        && [ "$(stat -c %a "$1")" = "$dperm" ]; then
         need=0
     fi
     if [ "$need" = 1 ]; then
         sudo mkdir -p "$1"
         sudo chown "$2:$3" "$1"
-        sudo chmod "$4" "$1"
-        echo "  [set] $1 ($2:$3 $4)"
+        sudo chmod "$dperm" "$1"
+        echo "  [set] $1 ($2:$3 $dperm)"
     else
-        echo "  [ok] $1 ($2:$3 $4)"
+        echo "  [ok] $1 ($2:$3 $dperm)"
     fi
 }
 
@@ -459,7 +464,10 @@ ensure_file() { # $1=b64内容 $2=目标 $3=属主 $4=组 $5=权限 $6=前置校
     if [ -n "$6" ] && ! sudo sh -c "$6 \"\$1\"" _ "$tmp"; then
         echo "错误: $2 前置校验失败" >&2; rm -f "$tmp"; exit 1
     fi
-    if [ -f "$2" ] && cmp -s "$tmp" "$2"; then
+    # 变更检测用 sha256sum（coreutils 随处可见）；cmp 在最小化安装的 RHEL 上
+    # 属 diffutils 包，可能缺失（演练在 rockylinux:9 minimal 上踩中）。
+    if [ -f "$2" ] \
+        && [ "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$(sha256sum "$2" | cut -d' ' -f1)" ]; then
         echo "  [ok] $2"; rm -f "$tmp"
     else
         sudo install -m "$5" -o "$3" -g "$4" "$tmp" "$2"
@@ -545,6 +553,8 @@ if command -v getenforce >/dev/null; then
 fi
 
 echo "system 供给完成。"
+# 显式 exit 收口：远端 sh 在任何交互式输入路径（如 pty stdin 仍开）下都不会逗留会话。
+exit 0
 REMOTE
     } > "$script"
     printf '%s' "$script"
@@ -598,12 +608,14 @@ cleanup() {
 trap cleanup EXIT
 
 echo "-- 归档旧证书 --"
-if [ -f "$CERTS_DIR/server.crt" ] || [ -f "$CERTS_DIR/server.key" ]; then
+# CERTS_DIR 为 aiformly:aiformly 0750：部署账号无法直接 stat，检查须经 runuser
+if sudo runuser -u "$SVC_USER" -- test -f "$CERTS_DIR/server.crt" \
+    || sudo runuser -u "$SVC_USER" -- test -f "$CERTS_DIR/server.key"; then
     ts=$(date -u +%Y%m%dT%H%M%S)
     archive_dir="$CERTS_DIR/archive/$ts"
     sudo mkdir -p "$archive_dir"
     for f in server.crt server.key; do
-        if [ -f "$CERTS_DIR/$f" ]; then
+        if sudo runuser -u "$SVC_USER" -- test -f "$CERTS_DIR/$f"; then
             sudo mv "$CERTS_DIR/$f" "$archive_dir/$f"
         fi
     done
@@ -728,8 +740,9 @@ rollback() {
     fi
     echo "-- 自动回滚 --"
     if [ -n "$prev" ]; then
-        ln -sfn "$prev" "$APP_DIR/.current.rollback"
-        sudo mv -f "$APP_DIR/.current.rollback" "$APP_DIR/current"
+        sudo ln -sfn "$prev" "$APP_DIR/.current.rollback"
+        # -T 必须：current 是指向目录的软链，无 -T 时 GNU mv 会把新链移入目标目录
+        sudo mv -fT "$APP_DIR/.current.rollback" "$APP_DIR/current"
         sudo systemctl restart "$SVC_NAME" && echo "  [set] 已回滚到 $prev"
     else
         echo "  首次部署失败，无回滚目标（现场保留排查）" >&2
@@ -765,7 +778,10 @@ fi
 echo "  [set] $rel_dir"
 
 echo "-- 证书就位（缺失时） --"
-if [ ! -f "$CERTS_DIR/server.crt" ]; then
+# CERTS_DIR 是 aiformly:aiformly 0750 —— 部署账号无法直接 stat 里面的文件，
+# 普通 [ -f ] 恒为假，会误把 Bundle 证书覆盖到站点证书上（演练在假 RHEL 目标机
+# 实测踩中）。用白名单内的 runuser 以服务用户视角检查。
+if ! sudo runuser -u "$SVC_USER" -- test -f "$CERTS_DIR/server.crt"; then
     sudo install -m 0600 -o "$SVC_USER" -g "$SVC_GROUP" "$td/server.crt" "$CERTS_DIR/server.crt"
     sudo install -m 0600 -o "$SVC_USER" -g "$SVC_GROUP" "$td/server.key" "$CERTS_DIR/server.key"
     echo "  [set] 首次部署，证书已从 Bundle 安装"
@@ -774,18 +790,23 @@ else
 fi
 
 echo "-- 运行配置 app.yaml --"
-if [ ! -f "$CONF_DIR/app.yaml" ]; then
+# CONF_DIR 为 root:aiformly 0750：存在性/一致性检查须经 runuser（服务用户视角），
+# 否则会误判「首次部署」并在每次 app 部署时覆盖服务器侧配置。
+if ! sudo runuser -u "$SVC_USER" -- test -f "$CONF_DIR/app.yaml"; then
     sudo install -m 0640 -o root -g "$SVC_GROUP" "$td/app.yaml" "$CONF_DIR/app.yaml"
     echo "  [set] 首次部署，已安装基线配置"
-elif cmp -s "$td/app.yaml" "$CONF_DIR/app.yaml"; then
+elif [ "$(sha256sum "$td/app.yaml" | cut -d' ' -f1)" = "$(sudo runuser -u "$SVC_USER" -- sha256sum "$CONF_DIR/app.yaml" | cut -d' ' -f1)" ]; then
     echo "  [ok] 配置与 Bundle 一致"
 else
     echo "  [warn] 服务器现有 app.yaml 与 Bundle 不同，保留服务器版本（请人工核对差异）"
 fi
 
 echo "-- 原子切换 current --"
-ln -sfn "$rel_dir" "$APP_DIR/.current.new"
-sudo mv -f "$APP_DIR/.current.new" "$APP_DIR/current"
+# APP_DIR 归 root:aiformly，部署账号无写权限 → 软链须 sudo 创建（ln 已入白名单）
+sudo ln -sfn "$rel_dir" "$APP_DIR/.current.new"
+# -T 必须：current 是指向目录的软链，无 -T 时 GNU mv 会把新链移入目标目录
+# （裸 mv -f 在第二次及以后的部署会静默失效 —— current 永远停在首次版本）
+sudo mv -fT "$APP_DIR/.current.new" "$APP_DIR/current"
 echo "  [set] current -> $rel_dir"
 
 echo "-- 重启服务 --"
@@ -835,9 +856,16 @@ run_system() {
             return 0
         fi
         echo "== system（${REMOTE}）=="
-        # -tt: 首次运行时允许 sudo 密码提示；白名单装好后全程免密
-        ssh $SSH_OPTS -tt "$REMOTE" sh -s < "$script"
+        # -tt: 首次运行时允许 sudo 密码提示；白名单装好后全程免密。
+        # 但脚本不能经 stdin 管给远端 `sh -s`：pty 的 canonical 缓冲约 4KB 且无背压，
+        # 大脚本会被静默截断（残句执行 + 转入交互 REPL 挂死会话）。
+        # 故先落盘到远端临时目录，再按路径执行（文件读取不受 tty 缓冲影响）。
+        remote_mktemp
+        scp $SCP_OPTS "$script" "$REMOTE:$REMOTE_TMP/system.sh"
+        ssh $SSH_OPTS -tt "$REMOTE" "sh '$REMOTE_TMP/system.sh'"
         rm -f "$script"
+        ssh $SSH_OPTS "$REMOTE" "rm -rf '$REMOTE_TMP'" >/dev/null 2>&1 || true
+        PENDING_REMOTE_TMP=""
 }
 
 run_certs() {
@@ -950,6 +978,7 @@ build_config_script() {
         printf 'CONF_DIR=%q\n' "$CONF_DIR"
         printf 'SVC_NAME=%q\n' "$SVC_NAME"
         printf 'SVC_GROUP=%q\n' "$SVC_GROUP"
+        printf 'SVC_USER=%q\n' "$SVC_USER"
         printf 'UPLOAD_DIR=%q\n' "$CFG_UPLOAD_DIR"
         printf 'APPYAML_SHA=%q\n' "$APPYAML_SHA"
         cat <<'REMOTE'
@@ -962,7 +991,7 @@ actual=$(sha256sum "$td/app.yaml" | cut -d' ' -f1)
 [ "$actual" = "$APPYAML_SHA" ] || { echo "错误: app.yaml 校验和不匹配" >&2; exit 1; }
 echo "  [ok] app.yaml"
 
-if [ ! -f "$CONF_DIR/app.yaml" ]; then
+if ! sudo runuser -u "$SVC_USER" -- test -f "$CONF_DIR/app.yaml"; then
     echo "错误: 服务器尚无 $CONF_DIR/app.yaml（请先走 deploy:all 完成首次部署）" >&2
     exit 1
 fi
@@ -1115,7 +1144,9 @@ check() { # $1=名称 $2=期望 $3=实际
 
 svc=$(systemctl is-active "$SVC_NAME" 2>/dev/null || echo inactive)
 check "服务运行状态" active "$svc"
-check "sudoers 白名单" present "$([ -f /etc/sudoers.d/aiformly-deploy ] && echo present || echo missing)"
+# /etc/sudoers.d 是 root 专属目录（0750），部署账号无法直接 stat 里面文件；
+# 用白名单内的 visudo 读+校验一举两得（present = 存在且语法合法）。
+check "sudoers 白名单" present "$(sudo visudo -cf /etc/sudoers.d/aiformly-deploy >/dev/null 2>&1 && echo present || echo missing)"
 
 health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
 if echo "$health" | grep -q '"status":"ok"'; then
@@ -1213,8 +1244,8 @@ sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/ap
     && echo "  [ok] 快照完成（当前新 schema 库的副本，用于回滚操作本身出错时兜底）" \
     || { echo "错误: 快照失败，中止回滚" >&2; exit 1; }
 
-ln -sfn "$target" "$APP_DIR/.rollback.new"
-sudo mv -f "$APP_DIR/.rollback.new" "$APP_DIR/current"
+sudo ln -sfn "$target" "$APP_DIR/.rollback.new"
+sudo mv -fT "$APP_DIR/.rollback.new" "$APP_DIR/current"
 echo "  [set] current -> $target"
 sudo systemctl restart "$SVC_NAME"
 sleep 2

@@ -1,0 +1,80 @@
+#!/bin/sh
+# aiformly-sv —— 假 systemd 的服务监督：按已安装的 unit 文件真起真停应用进程。
+# 用法: aiformly-sv start|stop|restart|status <服务名>
+# 语义:
+#   - 读 /etc/systemd/system/<svc>.service 的 WorkingDirectory/ExecStart/User 驱动，
+#     与 deploy_ssh.sh 生成的 unit 保持同一事实（改 unit 即生效）。
+#   - start: setcap 绑定特权端口（等价 systemd AmbientCapabilities）→
+#     runuser 以服务用户运行 → pidfile 记账（runuser 父进程号）。
+#   - start 返回前等待 health 就绪（等价「restart 返回时服务可用」，
+#     消除 deploy 脚本 restart→sleep 2→health 单次探测的竞态）。
+#   - stop: TERM 进程组与父进程，宽限 20s 后 KILL。
+set -u
+STATEDIR=/run/aiformly-sv
+LOG=/var/log/aiformly/journal.log
+mkdir -p -m 0755 "$STATEDIR" "$(dirname "$LOG")"
+
+pidfile() { echo "$STATEDIR/$1.pid"; }
+is_up() {
+    p=$(cat "$(pidfile "$1")" 2>/dev/null) || return 1
+    [ -n "$p" ] && [ -d "/proc/$p" ]
+}
+# field <unit> <key>: 读 unit 文件里的 Name=Value
+field() {
+    [ -f "$1" ] || return 1
+    sed -n "s/^$2=//p" "$1" | head -1
+}
+
+do_start() { # $1=svc
+    svc=$1
+    unit="/etc/systemd/system/$svc.service"
+    wd=$(field "$unit" WorkingDirectory)
+    execline=$(field "$unit" ExecStart)
+    user=$(field "$unit" User)
+    if [ -z "$wd" ] || [ -z "$execline" ] || [ -z "$user" ]; then
+        echo "aiformly-sv: unit $unit 缺少 WorkingDirectory/ExecStart/User" >&2
+        return 1
+    fi
+    bin=${execline%% *}
+    # 特权端口 80/443：unit 的 AmbientCapabilities 在容器里等价为文件能力
+    if [ -f "$bin" ] && setcap cap_net_bind_service=+ep "$bin" 2>/dev/null; then
+        runuser -u "$user" -- sh -c "cd '$wd' && exec $execline" >> "$LOG" 2>&1 &
+    else
+        echo "aiformly-sv: setcap 失败，$svc 以 root 运行（演练降级）" >&2
+        sh -c "cd '$wd' && exec $execline" >> "$LOG" 2>&1 &
+    fi
+    echo $! > "$(pidfile "$svc")"
+    i=0
+    while [ "$i" -lt 40 ]; do
+        if curl -sk https://127.0.0.1/api/health 2>/dev/null | grep -q '"status":"ok"'; then
+            return 0
+        fi
+        sleep 1; i=$((i + 1))
+    done
+    echo "aiformly-sv: $svc 启动后 health 40s 未就绪" >&2
+    return 1
+}
+
+do_stop() { # $1=svc
+    p=$(cat "$(pidfile "$1")" 2>/dev/null) || return 0
+    pkill -TERM -P "$p" 2>/dev/null || true
+    kill -TERM "$p" 2>/dev/null || true
+    i=0
+    while [ -d "/proc/$p" ] && [ "$i" -lt 20 ]; do
+        sleep 1; i=$((i + 1))
+    done
+    kill -KILL "$p" 2>/dev/null || true
+    rm -f "$(pidfile "$1")"
+}
+
+case "${1:-}" in
+    start)   is_up "$2" || do_start "$2" ;;
+    stop)    do_stop "$2" ;;
+    restart) do_stop "$2"; do_start "$2" ;;
+    status)
+        if is_up "$2"; then echo active; exit 0; else echo inactive; exit 3; fi ;;
+    *)
+        echo "usage: aiformly-sv start|stop|restart|status <svc>" >&2
+        exit 2
+        ;;
+esac

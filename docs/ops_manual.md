@@ -23,7 +23,7 @@ deploy 专用 SSH 私钥。
 ### Step 1 建档（接入单模式，推荐）【可用】
 
 ```sh
-cp config/site.intake.yaml ops/sites/acme/intake.yaml   # 目录可先不存在，init 会创建
+mkdir -p ops/sites/acme && cp config/site.intake.yaml ops/sites/acme/intake.yaml
 # 编辑 intake.yaml：meta / brand / license / deploy / cert / server 六组，注释即字段说明
 task license:init SITE=acme TEMPLATE=ops/sites/acme/intake.yaml
 ```

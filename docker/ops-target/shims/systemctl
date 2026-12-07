@@ -1,0 +1,73 @@
+#!/bin/sh
+# fake systemctl（假 RHEL 目标机）：
+#   restart/reload aiformly → aiformly-sv 真起真停（读已安装 unit 驱动）
+#   reload/restart sshd     → HUP 真实 sshd（重读 sshd_config.d 加固 drop-in）
+#   is-active               → /proc 探测（免 kill -0 的权限问题，deploy/巡检都会非 sudo 调用）
+#   is-enabled / enable     → /run/aiformly-sv 记账
+#   daemon-reload           → no-op
+set -u
+SV=/usr/local/aiformly-shims/aiformly-sv
+STATEDIR=/run/aiformly-sv
+mkdir -p -m 0755 "$STATEDIR"
+
+sub=${1:-}
+[ -n "$sub" ] || { echo "fake systemctl: 缺少子命令" >&2; exit 2; }
+shift
+
+case "$sub" in
+    daemon-reload)
+        exit 0 ;;
+    is-active)
+        quiet=0; svc=""
+        for a in "$@"; do
+            case "$a" in
+                --quiet) quiet=1 ;;
+                -*) ;;
+                *) svc="$a" ;;
+            esac
+        done
+        p=$(cat "$STATEDIR/$svc.pid" 2>/dev/null || echo "")
+        if [ -n "$p" ] && [ -d "/proc/$p" ]; then
+            [ "$quiet" = 1 ] || echo active
+            exit 0
+        fi
+        [ "$quiet" = 1 ] || echo inactive
+        exit 3 ;;
+    is-enabled)
+        svc=${1:-}
+        if [ -f "$STATEDIR/$svc.enabled" ]; then echo enabled; exit 0; fi
+        echo disabled
+        exit 1 ;;
+    enable)
+        now=0; unit=""
+        for a in "$@"; do
+            case "$a" in
+                --now) now=1 ;;
+                -*) ;;
+                *) unit="$a" ;;
+            esac
+        done
+        [ -n "$unit" ] || exit 1
+        touch "$STATEDIR/$unit.enabled"
+        exit 0 ;;
+    restart)
+        for a in "$@"; do
+            case "$a" in
+                sshd|sshd.service) pkill -HUP -x sshd 2>/dev/null || true ;;
+                *.timer) ;;                       # timer 无守护进程，仅记账
+                *) "$SV" restart "$a" ;;
+            esac
+        done
+        exit 0 ;;
+    reload)
+        for a in "$@"; do
+            case "$a" in
+                sshd|sshd.service) pkill -HUP -x sshd 2>/dev/null || true ;;
+                *) : ;;
+            esac
+        done
+        exit 0 ;;
+    *)
+        echo "fake systemctl: 不支持的子命令 $sub" >&2
+        exit 2 ;;
+esac

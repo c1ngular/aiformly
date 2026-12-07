@@ -61,10 +61,12 @@ set_field() {
 }
 
 # openssl notAfter → YYYY-MM-DD（BSD/GNU date 兜底）
+# LC_ALL=C 必加：zh_CN.UTF-8 等非英文 locale 下 %b 匹配不到 "Dec"，
+# openssl 输出恒为英文月名 + GMT（见 ops 域巡检/回写的同类问题）。
 cert_end_date() {
     end=$(openssl x509 -in "$1" -noout -enddate | cut -d= -f2)
-    date -j -f "%b %d %H:%M:%S %Y %Z" "$end" "+%F" 2>/dev/null \
-        || date -d "$end" "+%F" 2>/dev/null \
+    LC_ALL=C date -j -f "%b %d %H:%M:%S %Y %Z" "$end" "+%F" 2>/dev/null \
+        || LC_ALL=C date -d "$end" "+%F" 2>/dev/null \
         || { echo "错误: 无法解析证书到期时间: $end" >&2; exit 1; }
 }
 

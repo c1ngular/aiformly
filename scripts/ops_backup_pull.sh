@@ -62,8 +62,16 @@ pull_site() {
     mkdir -p "$out_dir"
     out="$out_dir/$(date "+%Y%m%dT%H%M%S").tar.gz"
     echo "  - $site ($host) → $out"
-    if ! ssh $opts "$DEPLOY_USER@$host" \
-            "sudo runuser -u '$SVC_USER' -- /usr/bin/tar -C '$BACKUP_DIR' -czf - ." > "$out"; then
+    # 先在远端落盘成 tar.gz 再 cat 出来（两阶段）：实测 `sudo runuser → tar -czf -`
+    # 直接流式输出时，sudo/runuser/ssh 链路会在 gzip 流尾部附加 NUL 填充，
+    # 导致本地 gzip -t 误判「归档完整性校验失败」；落盘后单写者流式回传无此问题。
+    if ! printf '%s\n' \
+            "set -eu" \
+            't=$(mktemp /tmp/aiformly-pull.XXXXXX)' \
+            "trap 'rm -f \"\$t\"' EXIT" \
+            "tar -C '$BACKUP_DIR' -czf \"\$t\" . && cat \"\$t\"" \
+            | ssh $opts "$DEPLOY_USER@$host" \
+                "sudo runuser -u '$SVC_USER' -- sh -s" > "$out"; then
         rm -f "$out"
         echo "    [fail] SSH 拉取失败"
         return 1

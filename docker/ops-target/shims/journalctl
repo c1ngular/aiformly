@@ -1,0 +1,31 @@
+#!/bin/sh
+# fake journalctl（假 RHEL 目标机）：应用日志由 aiformly-sv 重定向到
+# /var/log/aiformly/journal.log（等价 stderr → journald），这里读文件。
+# 支持 deploy:logs 的用法：journalctl -u <svc> --no-pager [-n N] [-f]
+set -u
+LOG=/var/log/aiformly/journal.log
+
+n=""
+follow=0
+prev=""
+for a in "$@"; do
+    case "$prev" in
+        -n) n=$a; prev=""; continue ;;
+    esac
+    case "$a" in
+        -n) prev="-n" ;;
+        -f|--follow) follow=1 ;;
+        -u|--unit|--no-pager) prev="" ;;
+        -*) prev="" ;;
+        *) prev="" ;;
+    esac
+done
+
+[ -f "$LOG" ] || exit 0
+if [ "$follow" = 1 ]; then
+    tail -f "$LOG"
+elif [ -n "$n" ]; then
+    tail -n "$n" "$LOG"
+else
+    cat "$LOG"
+fi
