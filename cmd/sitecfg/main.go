@@ -343,6 +343,13 @@ var bindings = []binding{
 	{"MGT_CIDRS", "server", "network.management_cidrs", kList, ""},
 	{"APP_CIDRS", "server", "network.application_cidrs", kList, ""},
 	{"ZONE", "server", "network.firewall.zone", kScalar, ""},
+	// 防火墙后端：auto = 部署时在目标机探测（firewalld > nftables > ufw）；
+	// firewalld/nftables/ufw = 显式固定（目标机缺对应命令时部署 fail-fast）。
+	// none 不是合法值——不托管防火墙请用 network.firewall.enabled=false。
+	{"FW_BACKEND", "server", "network.firewall.backend", kScalar, "auto"},
+	{"FW_ENABLED", "server", "network.firewall.enabled", kBool, "true"},
+	// ufw 适配器消费：false 时不设 default deny incoming（沿用宿主既有策略）
+	{"FW_DEFAULT_DENY", "server", "network.firewall.default_deny_inbound", kBool, "true"},
 	{"PORT_SSH", "server", "network.ports.ssh", kScalar, ""},
 	{"PORT_HTTP", "server", "network.ports.http", kScalar, ""},
 	{"PORT_HTTPS", "server", "network.ports.https", kScalar, ""},
@@ -830,6 +837,16 @@ func checkServer(file string, root *yaml.Node, p *problems) {
 	if v := c.requireScalar("network.firewall.zone"); v != "" && !zoneRE.MatchString(v) {
 		c.p.errf("%s: network.firewall.zone 只能由字母/数字/点/下划线/短横线组成，当前为 %q", file, v)
 	}
+	// 防火墙后端取值校验（探测发生在部署时目标机上，这里只卡取值面）
+	if v, ok := c.optionalScalar("network.firewall.backend"); ok {
+		switch v {
+		case "auto", "firewalld", "nftables", "ufw":
+		default:
+			c.p.errf("%s: network.firewall.backend 只能是 auto|firewalld|nftables|ufw，当前为 %q", file, v)
+		}
+	}
+	c.optionalBool("network.firewall.enabled")
+	c.optionalBool("network.firewall.default_deny_inbound")
 	for _, path := range []string{"network.management_cidrs", "network.application_cidrs"} {
 		for _, cidr := range c.requireList(path) {
 			prefix, err := netip.ParsePrefix(cidr)

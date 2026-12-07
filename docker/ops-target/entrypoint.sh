@@ -9,12 +9,13 @@
 set -eu
 
 DEPLOY_USER=${DEPLOY_USER:-aiformly-admin}
+SUDO_GROUP=${SUDO_GROUP:-wheel}
 PUBKEY_FILE=${PUBKEY_FILE:-/opt/drill/deploy.pub}
 BOOTSTRAP_FILE=${BOOTSTRAP_FILE:-/opt/drill/bootstrap.password}
 
-# 1) 部署账号
+# 1) 部署账号（sudo 组随发行版：RHEL 系 wheel / Debian 系 sudo，见 Dockerfile.debian）
 if ! id -u "$DEPLOY_USER" >/dev/null 2>&1; then
-    useradd -m -s /bin/bash -G wheel "$DEPLOY_USER"
+    useradd -m -s /bin/bash -G "$SUDO_GROUP" "$DEPLOY_USER"
 fi
 printf '%s ALL=(root) NOPASSWD: ALL\n' "$DEPLOY_USER" > /etc/sudoers.d/00-drill-bootstrap
 chmod 440 /etc/sudoers.d/00-drill-bootstrap

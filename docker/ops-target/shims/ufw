@@ -1,0 +1,55 @@
+#!/bin/sh
+# fake ufw（debian+ufw 演练剖面）：规则落盘 /var/lib/aiformly-ufw/。
+# deploy_ssh.sh 的 ufw 适配器用到的子命令（status/default/allow/enable），
+# 输出形态对齐真 ufw：status 首行 "Status: active|inactive"，规则行
+# "<port>/tcp ... ALLOW IN <cidr>" —— 供给与 verify 两侧按同一字符串比对。
+# 容器内无内核 netfilter，真 ufw 无法运行，与 systemctl/firewall-cmd shim 同理。
+set -u
+DIR=/var/lib/aiformly-ufw
+RULES=$DIR/rules
+STATE=$DIR/state
+mkdir -p "$DIR" 2>/dev/null || true
+touch "$RULES" "$STATE" 2>/dev/null || { echo "错误: 无法写 $DIR" >&2; exit 1; }
+active=$(cat "$STATE" 2>/dev/null)
+cmd=${1:-}
+
+case "$cmd" in
+    status)
+        echo "Status: ${active:-inactive}"
+        if [ "$active" = "active" ]; then
+            cat "$RULES"
+        fi
+        exit 0 ;;
+    default)
+        # default deny incoming 等：落盘留痕即可
+        shift
+        printf 'default %s\n' "$*" >> "$DIR/defaults" 2>/dev/null || true
+        exit 0 ;;
+    allow)
+        shift
+        from=""; port=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                from) from=$2; shift 2 ;;
+                port) port=$2; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        [ -n "$from" ] && [ -n "$port" ] || { echo "ufw shim: allow 参数解析失败" >&2; exit 1; }
+        line="$port/tcp ALLOW IN $from"
+        grep -Fqx "$line" "$RULES" || echo "$line" >> "$RULES"
+        exit 0 ;;
+    --force)
+        # "ufw --force enable"：丢弃 --force 后仅接受 enable（macOS /bin/sh 兼容写法）
+        [ "${2:-}" = "enable" ] || { echo "ufw shim: --force 后仅支持 enable" >&2; exit 1; }
+        echo active > "$STATE"
+        exit 0 ;;
+    enable)
+        echo active > "$STATE"
+        exit 0 ;;
+    version)
+        echo "ufw 0.36 (drill shim)"; exit 0 ;;
+    *)
+        echo "ufw shim: 不支持的子命令: ${cmd:-空}" >&2
+        exit 1 ;;
+esac

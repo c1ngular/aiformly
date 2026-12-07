@@ -8,10 +8,17 @@
 - **配置即真相**：脚本零硬编码。SSH 连接来自 `config/cert.yaml` 的 `deploy` 段；系统供给来自 `config/server.yaml`；应用运行时来自 `config/app.yaml`（配置三分法不变）。
 - **支持矩阵（项目级一次声明，全局对齐）**：
   - **运行时（二进制）**：任何 Linux，amd64/arm64（CGO=0 静态，无发行版依赖）。
-  - **自动供给（deploy:system / server.yaml）**：systemd + RHEL 系发行版
-    （openEuler / Rocky / Alma 等，firewalld + SELinux 语义）。
-  - 其余发行版：可用 Bundle + 手工 systemd 单元部署（运行时无碍），
-    供给脚本不承诺；新增发行版支持 = 扩展供给脚本，属显式决策。
+  - **自动供给（deploy:system / server.yaml）**：systemd + Linux，防火墙按能力
+    探测适配（`network.firewall.backend`，缺省 auto，解析顺序
+    firewalld > nftables > ufw）。分层承诺：
+    - **Tier 1**（承诺 + 实弹演练）：systemd + firewalld（RHEL 系——
+      openEuler / Rocky / Alma；假 RHEL 演练 `task ops:drill` 覆盖）。
+    - **Tier 2**（承诺 + 演练剖面）：systemd + nftables / ufw
+      （Debian 系等；`task ops:drill -- TARGET_PROFILE=debian` 覆盖 ufw）。
+    - **Tier 3**（不承诺）：无 systemd（Alpine/OpenRC 等）——可用 Bundle +
+      手工服务单元部署，或使用容器发布镜像。
+  - 供给脚本**不安装任何软件包**：缺依赖一律 fail-fast 并给出安装提示；
+    新增发行版/后端支持 = 扩展适配器 + 补演练剖面，属显式决策。
 - **幂等**：所有供给步骤写成"ensure"声明式操作（ensure 用户存在、ensure 目录+权限），任何命令可安全重跑。
 - **数据红线**：`/var/lib/aiformly`（SQLite）在安装/回滚中绝不触碰，唯一例外是升级前快照到 `/var/backups/aiformly/app`。
 - **显式优于魔法**：在未初始化的服务器上运行 `app`/`certs` 必须在 preflight 快速失败并提示 `deploy_ssh.sh all`，而不是自动补跑 system 阶段。回滚只逆转当前命令造成的变更。

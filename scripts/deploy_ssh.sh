@@ -6,8 +6,12 @@
 # 上下文: AIFORMLY_CONFIG_DIR（缺省 config/；多站点设为 ops/sites/<站点>/，
 #         该目录含 cert.yaml/server.yaml/app.yaml/site.yaml —— 见 docs/multisite_ops_design.md §4）
 #
-# 部署目标：systemd + RHEL 系 Linux（firewalld/SELinux 语义），amd64/arm64
-# —— 支持矩阵见 docs/deploy_design.md §1；其余发行版可手工部署（供给不承诺）。
+# 部署目标：systemd + Linux（amd64/arm64）。防火墙按能力探测适配：
+#   firewalld（RHEL 系，Tier 1，已实弹演练）→ nftables / ufw（Tier 2），
+#   server.yaml network.firewall.backend 可显式固定（缺省 auto 探测，
+#   解析顺序 firewalld > nftables > ufw）；无任何后端或非 systemd 在
+#   preflight/system 阶段 fail-fast。分层承诺见 docs/deploy_design.md §1。
+# 供给脚本不安装任何软件包（红线）：缺依赖时提示装什么，绝不代装。
 #
 # 子命令:
 #   system    系统供给（幂等 ensure，可重复执行；含每日备份 timer）
@@ -238,23 +242,51 @@ local_cleanup() {
 trap local_cleanup EXIT
 
 # ==========================================
+# 防火墙后端解析（能力探测，不发发行版）
+# auto：远端探测 firewalld > nftables > ufw；显式固定：校验该命令存在。
+# enabled=false 时解析为 none，system/verify 跳过防火墙管理。
+# 结果写全局 RESOLVED_FW，供 sudoers 白名单（最小化，只放行所选后端命令）
+# 与远端适配器使用。必须在 build_system_script / build_verify_script 之前调用。
+# ==========================================
+
+resolve_fw_backend() {
+    RESOLVED_FW=""
+    if [ "$FW_ENABLED" != "true" ]; then
+        RESOLVED_FW=none
+        return 0
+    fi
+    detected=$(ssh $SSH_OPTS "$REMOTE" '
+        # 绝对路径探测：Debian 普通用户 PATH 不含 /usr/sbin，command -v 会漏报
+        if [ -x /usr/bin/firewall-cmd ]; then echo firewalld
+        elif [ -x /usr/sbin/nft ]; then echo nftables
+        elif [ -x /usr/sbin/ufw ]; then echo ufw
+        else echo none; fi' 2>/dev/null || echo none)
+    case "$FW_BACKEND" in
+        auto|"") RESOLVED_FW=$detected ;;
+        *) RESOLVED_FW=$FW_BACKEND ;;
+    esac
+    case "$RESOLVED_FW" in
+        firewalld|nftables|ufw)
+            if [ "$RESOLVED_FW" != "$detected" ]; then
+                echo "错误: server.yaml 指定 network.firewall.backend=$FW_BACKEND, 但目标机探测到 $detected （对应命令缺失）" >&2
+                return 1
+            fi ;;
+        none)
+            echo "错误: 目标机没有可用防火墙后端（firewalld/nftables/ufw 均未安装）。" >&2
+            echo "      供给脚本不代装软件包（红线）：请安装其一，或在 server.yaml 设 network.firewall.enabled=false。" >&2
+            return 1 ;;
+        *) echo "错误: network.firewall.backend 取值非法: $FW_BACKEND （auto|firewalld|nftables|ufw）" >&2; return 1 ;;
+    esac
+    return 0
+}
+
+# ==========================================
 # 生成远端安装文件内容（本地生成，base64 传给远端，规避引号问题）
 # ==========================================
 
-# sudoers 命令白名单：仅限部署所需命令（deployment_commands 范围）
-SUDOERS_CONTENT=$(cat <<'EOF'
-# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。
-# 限定 aiformly-admin 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。
-Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = \
-    /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, \
-    /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, \
-    /usr/bin/mv, /usr/bin/ln, /usr/bin/firewall-cmd, /usr/bin/systemctl, \
-    /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser, \
-    /usr/bin/journalctl
-ADMIN_PLACEHOLDER ALL=(root) NOPASSWD: AIFORMLY_DEPLOY_CMNDS
-EOF
-)
-SUDOERS_CONTENT=$(printf '%s\n' "$SUDOERS_CONTENT" | sed "s/ADMIN_PLACEHOLDER/$ADMIN_USER/")
+# sudoers 命令白名单（build_system_script 里 printf 装配）：仅限部署所需命令
+# （deployment_commands 范围）。注意不要用 heredoc 写多行 alias——macOS /bin/sh
+# （bash 3.2）在 $() 内会把 `\<换行>` 当续行吞掉（折叠成单行），printf 装配规避。
 
 # systemd 单元（安全项全部来自 server.yaml service.security）
 UNIT_CONTENT=$(cat <<EOF
@@ -364,7 +396,12 @@ run_preflight() {
             echo "  arch        = $arch"
             case "$arch" in x86_64|aarch64) ;; *) echo "不支持的架构: $arch" >&2; exit 1 ;; esac
             [ -d /run/systemd/system ] && echo "  systemd     = ok" || { echo "错误: 无 systemd" >&2; exit 1; }
-            command -v firewall-cmd >/dev/null && echo "  firewalld   = ok" || { echo "错误: 缺少 firewalld" >&2; exit 1; }
+            fw=""
+            if [ -x /usr/bin/firewall-cmd ]; then fw=firewalld
+            elif [ -x /usr/sbin/nft ]; then fw=nftables
+            elif [ -x /usr/sbin/ufw ]; then fw=ufw
+            fi
+            echo "  firewall    = ${fw:-none}（auto 解析顺序 firewalld > nftables > ufw；绝对路径探测）"
             command -v getenforce >/dev/null && echo "  selinux     = $(getenforce)" || echo "  selinux     = 不可用"
             if sudo -n true 2>/dev/null; then
                 echo "  sudo        = 免密可用"
@@ -382,6 +419,21 @@ CHECKS
 
 build_system_script() {
     script=$(mktemp)
+    # sudoers 白名单 printf 装配（勿用 heredoc：bash 3.2 在 $() 内吞 `\<换行>`，
+    # 见模板注释）。防火墙命令按解析后端收口：只放行所选后端的那一个命令；
+    # enabled=false（none）时不含防火墙命令。
+    case "$RESOLVED_FW" in
+        firewalld) fw_cmd="/usr/bin/firewall-cmd" ;;
+        nftables)  fw_cmd="/usr/sbin/nft" ;;
+        ufw)       fw_cmd="/usr/sbin/ufw" ;;
+        *)         fw_cmd="" ;;
+    esac
+    sudoers_content=$(printf '%s\n' \
+        "# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。" \
+        "# 限定 $ADMIN_USER 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。" \
+        "# 防火墙命令仅放行所选后端 （network.firewall.backend=$RESOLVED_FW ）。" \
+        "Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, /usr/bin/mv, /usr/bin/ln, /usr/bin/systemctl, /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser, /usr/bin/journalctl${fw_cmd:+, $fw_cmd}" \
+        "$ADMIN_USER ALL=(root) NOPASSWD: AIFORMLY_DEPLOY_CMNDS")
     {
         # 值与文件内容经 base64/单行变量传入，远端脚本本体不做本地展开
         printf 'ADMIN_USER=%q\n' "$ADMIN_USER"
@@ -405,6 +457,8 @@ build_system_script() {
         printf 'MGT_CIDRS=%q\n' "$MGT_CIDRS"
         printf 'APP_CIDRS=%q\n' "$APP_CIDRS"
         printf 'ZONE=%q\n' "$ZONE"
+        printf 'FW_BACKEND=%q\n' "$RESOLVED_FW"
+        printf 'FW_DEFAULT_DENY=%q\n' "$FW_DEFAULT_DENY"
         printf 'PORT_SSH=%q\n' "$PORT_SSH"
         printf 'PORT_HTTP=%q\n' "$PORT_HTTP"
         printf 'PORT_HTTPS=%q\n' "$PORT_HTTPS"
@@ -413,7 +467,7 @@ build_system_script() {
         printf 'SELINUX_AUTO=%q\n' "$SELINUX_AUTO"
         printf 'CORE_DUMPS_DISABLE=%q\n' "$CORE_DUMPS_DISABLE"
         printf 'SSHD_MODIFY=%q\n' "$SSHD_MODIFY"
-        printf 'SUDOERS_B64=%s\n' "$(printf '%s' "$SUDOERS_CONTENT" | base64)"
+        printf 'SUDOERS_B64=%s\n' "$(printf '%s' "$sudoers_content" | base64)"
         printf 'UNIT_B64=%s\n' "$(printf '%s' "$UNIT_CONTENT" | base64)"
         printf 'SSHD_B64=%s\n' "$(printf '%s' "$SSHD_CONTENT" | base64)"
         printf 'LIMITS_B64=%s\n' "$(printf '%s' "$LIMITS_CONTENT" | base64)"
@@ -522,26 +576,105 @@ if [ "$CORE_DUMPS_DISABLE" = "true" ]; then
     ensure_file "$LIMITS_B64" "/etc/security/limits.d/aiformly.conf" root root 0644 ""
 fi
 
-echo "-- 防火墙 --"
+echo "-- 防火墙（backend=$FW_BACKEND）--"
+# 三类适配器实现同一组 ensure 语义（幂等 ensure：存在即 [ok]，缺失才 [set]）：
+#   firewalld —— rich rule（zone 来自 server.yaml）
+#   nftables —— 独立 aiformly_guard 表（policy accept，只追加 ACCEPT，
+#              不接管宿主默认策略；持久化 /etc/nftables.d + include）
+#   ufw —— default deny incoming + 显式 allow（先加规则后 enable，避免自锁 SSH）
 changed_fw=0
-ensure_rule() { # $1=rich rule
-    if sudo firewall-cmd --zone="$ZONE" --query-rich-rule="$1" >/dev/null 2>&1; then
-        echo "  [ok] $1"
-    else
-        sudo firewall-cmd --permanent --zone="$ZONE" --add-rich-rule="$1" >/dev/null
-        echo "  [set] $1"; changed_fw=1
-    fi
-}
-for cidr in $MGT_CIDRS; do
-    ensure_rule "family=ipv4 source address=$cidr port port=$PORT_SSH protocol=tcp accept"
-done
-for cidr in $APP_CIDRS; do
-    ensure_rule "family=ipv4 source address=$cidr port port=$PORT_HTTP protocol=tcp accept"
-    ensure_rule "family=ipv4 source address=$cidr port port=$PORT_HTTPS protocol=tcp accept"
-done
-if [ "$changed_fw" = 1 ]; then
-    sudo firewall-cmd --reload >/dev/null; echo "  [set] firewall-cmd --reload"
-fi
+case "$FW_BACKEND" in
+    firewalld)
+        ensure_rule() { # $1=rich rule
+            if sudo firewall-cmd --zone="$ZONE" --query-rich-rule="$1" >/dev/null 2>&1; then
+                echo "  [ok] $1"
+            else
+                sudo firewall-cmd --permanent --zone="$ZONE" --add-rich-rule="$1" >/dev/null
+                echo "  [set] $1"; changed_fw=1
+            fi
+        }
+        for cidr in $MGT_CIDRS; do
+            ensure_rule "family=ipv4 source address=$cidr port port=$PORT_SSH protocol=tcp accept"
+        done
+        for cidr in $APP_CIDRS; do
+            ensure_rule "family=ipv4 source address=$cidr port port=$PORT_HTTP protocol=tcp accept"
+            ensure_rule "family=ipv4 source address=$cidr port port=$PORT_HTTPS protocol=tcp accept"
+        done
+        if [ "$changed_fw" = 1 ]; then
+            sudo firewall-cmd --reload >/dev/null; echo "  [set] firewall-cmd --reload"
+        fi
+        ;;
+    nftables)
+        # add/delete/add 三段式幂等重建整表：表已存在时 add 为 no-op，delete 必然成功
+        fw_conf=$(mktemp)
+        {
+            echo "# 由 AIFormly deploy_ssh.sh 管理：仅追加 ACCEPT 规则，不接管宿主默认策略"
+            echo "table inet aiformly_guard"
+            echo "delete table inet aiformly_guard"
+            echo "table inet aiformly_guard {"
+            echo "    chain input {"
+            echo "        type filter hook input priority -10; policy accept;"
+            for cidr in $MGT_CIDRS; do
+                echo "        ip saddr $cidr tcp dport $PORT_SSH accept"
+            done
+            for cidr in $APP_CIDRS; do
+                echo "        ip saddr $cidr tcp dport $PORT_HTTP accept"
+                echo "        ip saddr $cidr tcp dport $PORT_HTTPS accept"
+            done
+            echo "    }"
+            echo "}"
+        } > "$fw_conf"
+        sudo nft -f "$fw_conf"
+        echo "  [set] nft 表 aiformly_guard 已应用（input hook priority -10）"
+        # 持久化：RHEL 9 的 /etc/sysconfig/nftables.conf 默认已 include
+        # /etc/nftables.d/*.conf；Debian 的 /etc/nftables.conf 需追加 include 行。
+        # 追加走白名单内 runuser（与脚本既有 runuser 用法同一原语）。
+        sudo install -m 0640 -o root -g root "$fw_conf" /etc/nftables.d/aiformly.conf
+        rm -f "$fw_conf"
+        persist_conf=""
+        [ -f /etc/sysconfig/nftables.conf ] && persist_conf=/etc/sysconfig/nftables.conf
+        [ -z "$persist_conf" ] && [ -f /etc/nftables.conf ] && persist_conf=/etc/nftables.conf
+        if [ -n "$persist_conf" ] && ! sudo grep -qF "nftables.d/aiformly.conf" "$persist_conf"; then
+            sudo runuser -u root -- sh -c "printf 'include \"/etc/nftables.d/aiformly.conf\"\n' >> '$persist_conf'"
+            echo "  [set] 持久化 include 写入 $persist_conf"
+        fi
+        if ! sudo systemctl enable nftables >/dev/null 2>&1; then
+            echo "  [warn] nftables.service 启用失败（重启后规则不自动恢复，请人工确认）"
+        fi
+        ;;
+    ufw)
+        ensure_ufw() { # $1=cidr $2=port
+            if sudo ufw status | grep -F "$2/tcp" | grep -qF "$1"; then
+                echo "  [ok] allow $1 -> $2/tcp"
+            else
+                sudo ufw allow from "$1" to any port "$2" proto tcp >/dev/null
+                echo "  [set] allow $1 -> $2/tcp"; changed_fw=1
+            fi
+        }
+        if [ "$FW_DEFAULT_DENY" = "true" ]; then
+            sudo ufw default deny incoming >/dev/null
+        fi
+        # 先加规则后 enable：default deny 生效前 SSH allow 必须已就位
+        for cidr in $MGT_CIDRS; do
+            ensure_ufw "$cidr" "$PORT_SSH"
+        done
+        for cidr in $APP_CIDRS; do
+            ensure_ufw "$cidr" "$PORT_HTTP"
+            ensure_ufw "$cidr" "$PORT_HTTPS"
+        done
+        if ! sudo ufw status | grep -q "Status: active"; then
+            sudo ufw --force enable >/dev/null
+            echo "  [set] ufw enable（default deny incoming，SSH allow 已就位）"
+            changed_fw=1
+        fi
+        if [ "$changed_fw" = 0 ]; then
+            echo "  [ok] ufw 规则齐全"
+        fi
+        ;;
+    *)
+        echo "  [skip] network.firewall.enabled=false，跳过防火墙管理"
+        ;;
+esac
 
 echo "-- SELinux --"
 if command -v getenforce >/dev/null; then
@@ -848,6 +981,7 @@ REMOTE
 
 run_system() {
         run_preflight
+        resolve_fw_backend || exit 1
         script=$(build_system_script)
         LOCAL_SCRIPT=$script
         if [ "$DRY_RUN" = 1 ]; then
@@ -1128,6 +1262,7 @@ build_verify_script() {
         printf 'SVC_NAME=%q\n' "$SVC_NAME"
         printf 'SVC_USER=%q\n' "$SVC_USER"
         printf 'ZONE=%q\n' "$ZONE"
+        printf 'FW_BACKEND=%q\n' "$RESOLVED_FW"
         printf 'MGT_CIDRS=%q\n' "$MGT_CIDRS"
         printf 'APP_CIDRS=%q\n' "$APP_CIDRS"
         printf 'PORT_SSH=%q\n' "$PORT_SSH"
@@ -1182,16 +1317,44 @@ check "sshd 禁止 root 登录" no "$sshd_root"
 sshd_pwd=$(sudo sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')
 check "sshd 禁止密码登录" no "$sshd_pwd"
 
-rule_ok=1
-for cidr in $MGT_CIDRS; do
-    sudo firewall-cmd --zone="$ZONE" --query-rich-rule="family=ipv4 source address=$cidr port port=$PORT_SSH protocol=tcp accept" >/dev/null 2>&1 || rule_ok=0
-done
-for cidr in $APP_CIDRS; do
-    for p in $PORT_HTTP $PORT_HTTPS; do
-        sudo firewall-cmd --zone="$ZONE" --query-rich-rule="family=ipv4 source address=$cidr port port=$p protocol=tcp accept" >/dev/null 2>&1 || rule_ok=0
-    done
-done
-check "防火墙规则齐全" 1 "$rule_ok"
+# 防火墙规则齐全性按后端检查（与 system 阶段同一套语义）
+fw_ok=1
+case "$FW_BACKEND" in
+    firewalld)
+        for cidr in $MGT_CIDRS; do
+            sudo firewall-cmd --zone="$ZONE" --query-rich-rule="family=ipv4 source address=$cidr port port=$PORT_SSH protocol=tcp accept" >/dev/null 2>&1 || fw_ok=0
+        done
+        for cidr in $APP_CIDRS; do
+            for p in $PORT_HTTP $PORT_HTTPS; do
+                sudo firewall-cmd --zone="$ZONE" --query-rich-rule="family=ipv4 source address=$cidr port port=$p protocol=tcp accept" >/dev/null 2>&1 || fw_ok=0
+            done
+        done
+        ;;
+    nftables)
+        for cidr in $MGT_CIDRS; do
+            sudo nft list table inet aiformly_guard 2>/dev/null | grep -qF "ip saddr $cidr tcp dport $PORT_SSH accept" || fw_ok=0
+        done
+        for cidr in $APP_CIDRS; do
+            for p in $PORT_HTTP $PORT_HTTPS; do
+                sudo nft list table inet aiformly_guard 2>/dev/null | grep -qF "ip saddr $cidr tcp dport $p accept" || fw_ok=0
+            done
+        done
+        ;;
+    ufw)
+        for cidr in $MGT_CIDRS; do
+            sudo ufw status | grep -F "$PORT_SSH/tcp" | grep -qF "$cidr" || fw_ok=0
+        done
+        for cidr in $APP_CIDRS; do
+            for p in $PORT_HTTP $PORT_HTTPS; do
+                sudo ufw status | grep -F "$p/tcp" | grep -qF "$cidr" || fw_ok=0
+            done
+        done
+        ;;
+    *)
+        echo "  [skip] 防火墙未托管（backend=$FW_BACKEND），跳过规则检查"
+        ;;
+esac
+check "防火墙规则齐全" 1 "$fw_ok"
 
 echo
 if [ "$fail" -gt 0 ]; then
@@ -1332,6 +1495,7 @@ run_status() {
 }
 
 run_verify() {
+    resolve_fw_backend || exit 1
     script=$(build_verify_script)
     if [ "$DRY_RUN" = 1 ]; then
         echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"

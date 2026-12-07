@@ -1,0 +1,42 @@
+# docker/ops-target/Dockerfile.debian —— 演练目标机第二剖面：Debian 12 + ufw。
+#
+# 与 Dockerfile（rockylinux:9，firewalld 剖面）共用 entrypoint.sh 与演练约定，
+# 差异仅在发行版 userland：sudo 组名 sudo、apt 包管理、防火墙 shim 是 ufw。
+# 目的：证明 deploy_ssh.sh 的能力探测 + 防火墙后端适配器在 Debian 系上成立
+# （docs/deploy_design.md §1 Tier 2；rocky 剖面 = Tier 1）。
+#
+# 包清单与 rocky 剖面对齐（openssh-server/sudo/openssl/tar/gzip/util-linux/
+# sqlite3/procps/curl）+ ufw。curl 是 aiformly-sv 健康检查与 deploy:verify 的
+# 远端依赖（rocky 基础镜像自带、debian 需显式安装——本次演练暴露）。
+# 容器内无内核 netfilter，ufw 与 systemctl/firewall-cmd
+# 一样走 shim（规则落盘比对，供给与 verify 两侧字符串一致）。
+FROM debian:12
+
+# 构建期代理（可选）：与 ops_drill.sh build 阶段的 proxy_args 对应
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+ARG http_proxy=""
+ARG https_proxy=""
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        openssh-server sudo ufw bash util-linux openssl tar gzip sqlite3 procps curl \
+        libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /run/sshd /run/systemd/system /var/lib/aiformly-ufw /var/log/aiformly
+
+COPY shims/ /usr/local/aiformly-shims/
+# deploy_ssh.sh 的 sudoers 白名单固定引用绝对路径：/usr/bin/{systemctl,journalctl}
+# 与 /usr/sbin/ufw（Debian 的 systemctl 常在 /usr/bin，两个路径都落符号链接以稳妥）
+RUN chmod 755 /usr/local/aiformly-shims/* \
+    && ln -sf /usr/local/aiformly-shims/systemctl /usr/bin/systemctl \
+    && ln -sf /usr/local/aiformly-shims/systemctl /usr/sbin/systemctl \
+    && ln -sf /usr/local/aiformly-shims/ufw /usr/sbin/ufw \
+    && ln -sf /usr/local/aiformly-shims/journalctl /usr/bin/journalctl
+
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod 755 /entrypoint.sh
+
+EXPOSE 22 80 443
+ENTRYPOINT ["/entrypoint.sh"]

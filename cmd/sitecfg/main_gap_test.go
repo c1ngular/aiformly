@@ -558,6 +558,54 @@ func TestRunGet(t *testing.T) {
 }
 
 // TestRunCheck 校验子命令：合法通过、警告不影响退出码、错误退出 1、解析失败退出 1。
+// 防火墙后端绑定：缺省 auto 透出 env；合法值原样透出；非法值 check 报错。
+// （探测发生在部署时目标机上，sitecfg 只负责取值面与透传。）
+func TestFirewallBackend(t *testing.T) {
+	setBackend := func(t *testing.T, dir, line string) {
+		t.Helper()
+		server := strings.Replace(goodServer, "    zone: \"public\"", line, 1)
+		writeFile(t, dir, "server.yaml", server)
+	}
+
+	t.Run("缺省auto", func(t *testing.T) {
+		dir := writeFullSiteDir(t)
+		var code int
+		out, _ := captureBoth(t, func() { code = runEnv([]string{"--dir", dir}) })
+		if code != 0 {
+			t.Fatalf("退出码 = %d, want 0", code)
+		}
+		if !strings.Contains(out, "FW_BACKEND='auto'") {
+			t.Errorf("env 输出缺少 FW_BACKEND='auto': %q", out)
+		}
+	})
+
+	t.Run("显式ufw原样透出", func(t *testing.T) {
+		dir := writeFullSiteDir(t)
+		setBackend(t, dir, "    zone: \"public\"\n    backend: \"ufw\"")
+		var code int
+		out, _ := captureBoth(t, func() { code = runEnv([]string{"--dir", dir}) })
+		if code != 0 {
+			t.Fatalf("退出码 = %d, want 0", code)
+		}
+		if !strings.Contains(out, "FW_BACKEND='ufw'") {
+			t.Errorf("env 输出缺少 FW_BACKEND='ufw': %q", out)
+		}
+	})
+
+	t.Run("非法取值check报错", func(t *testing.T) {
+		dir := writeFullSiteDir(t)
+		setBackend(t, dir, "    zone: \"public\"\n    backend: \"iptables\"")
+		var code int
+		errOut := captureStderr(t, func() { code = runCheck([]string{"--dir", dir}) })
+		if code != 1 {
+			t.Fatalf("退出码 = %d, want 1", code)
+		}
+		if !strings.Contains(errOut, "network.firewall.backend") {
+			t.Errorf("stderr 缺少键名: %q", errOut)
+		}
+	})
+}
+
 func TestRunCheck(t *testing.T) {
 	t.Run("合法目录通过", func(t *testing.T) {
 		dir := writeFullSiteDir(t)

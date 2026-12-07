@@ -1,10 +1,10 @@
 # ==========================================
 # AIFormly - Server System Configuration
 # ==========================================
-# 自动供给目标：systemd + RHEL 系发行版（firewalld/SELinux 语义），
-# 架构 amd64/arm64 —— 项目级支持矩阵见 docs/deploy_design.md §1。
-# 运行时二进制本身无发行版依赖（CGO=0 静态），其余 Linux 发行版
-# 可用 Bundle + 手工 systemd 单元部署。
+# 自动供给目标：systemd + Linux（amd64/arm64），防火墙按能力探测适配
+# （firewalld → nftables → ufw，见 network.firewall.backend）——分层支持矩阵
+# 见 docs/deploy_design.md §1。运行时二进制本身无发行版依赖（CGO=0 静态），
+# 无 systemd 的环境可用 Bundle + 手工服务单元部署。
 
 # 网络配置
 network:
@@ -21,6 +21,12 @@ network:
 
   firewall:
     enabled: true
+    # 防火墙后端（能力探测适配，deploy:system 在目标机上解析）：
+    #   auto      缺省。探测顺序 firewalld > nftables > ufw，无可用后端即 fail-fast
+    #   firewalld RHEL 系（Tier 1，假 RHEL 演练覆盖）；zone 段仅此后台生效
+    #   nftables  独立 aiformly_guard 表只追加 ACCEPT，不接管宿主默认策略
+    #   ufw       default deny incoming + 显式 allow（先加规则后 enable）
+    # 供给脚本不代装软件包；enabled: false 则完全跳过防火墙管理。
     backend: "firewalld"
     zone: "public"
     default_deny_inbound: true

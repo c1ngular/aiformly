@@ -11,8 +11,8 @@
 #   s2_certs       站点 CA/服务端证书签发（材料落 ops/sites/acme/certs/）+
 #                  台账自动回写 ca_expires/https_expires
 #   s3_keybackup   CA 私钥 age 加密备份 + 回验（expect 驱动交互口令）
-#   s4_server      假 RHEL 目标机：sshd + 真 sudo/runuser + systemctl/firewalld
-#                  shim（应用真起真停）；密钥探测 + SSH 连通
+#   s4_server      假目标机两剖面（rocky+firewalld / debian+ufw）：sshd + 真
+#                  sudo/runuser + shim（应用真起真停）；密钥探测 + SSH 连通
 #   s5_deploy_all  deploy:all（system→certs→app）实弹：sudoers 白名单/systemd unit/
 #                  备份 timer/证书/current 软链/health/台账自动回写 deployed 段
 #   s6_verify_status  deploy:verify 全 pass + deploy:status + license.json 推送并
@@ -33,6 +33,8 @@
 # 用法:
 #   task ops:drill                          # 全流程
 #   task ops:drill -- STAGE=s5_deploy_all   # 单跑某阶段（读沙箱现场续跑）
+#   task ops:drill -- TARGET_PROFILE=debian # 目标机剖面：rocky+firewalld（默认，
+#                                           # Tier 1）/ debian+ufw（Tier 2）
 #
 # macOS /bin/sh 约定：中文一律不进 $()；命令输出全部落文件后 grep 断言。
 set -eu
@@ -45,8 +47,6 @@ ROOT=$(pwd)
 # 演练现场一律绝对路径：大量子步骤会 cd 进沙箱，相对路径会在沙箱内错位
 RUN="$ROOT/docker/ops-run"
 SB="$RUN/sandbox"
-TARGET_NAME=aiformly-ops-target
-TARGET_IMG=aiformly:ops-target
 SSH_PORT=2222
 APP_PORT=8443
 SITE=acme
@@ -99,6 +99,34 @@ scp_d() { (cd "$SB" && scp -P "$SSH_PORT" -i "ops/sites/$SITE/deploy_key" "$@" )
 curl_c() { (cd "$SB" && curl -sS --cacert "ops/sites/$SITE/certs/ca/ca.crt" "$@"); }
 # site_get <站点> <点分键>: 沙箱台账/站点配置读取（bin/sitecfg 预编译）
 site_get() { (cd "$SB" && bin/sitecfg get --file "ops/sites/$1/site.yaml" "$2"); }
+
+# ---------- 目标机剖面（rocky+firewalld / debian+ufw） ----------
+# 位置参数兼容：task ops:drill -- TARGET_PROFILE=debian 时 CLI_ARGS 以位置参数
+# 到达（POSIX 里 var=value 在脚本名之后不是赋值）；env 同名变量同样接受。
+for _arg in "$@"; do
+    case "$_arg" in
+        STAGE=*) STAGE=${_arg#STAGE=} ;;
+        TARGET_PROFILE=*) TARGET_PROFILE=${_arg#TARGET_PROFILE=} ;;
+    esac
+done
+TARGET_PROFILE="${TARGET_PROFILE:-rocky}"
+case "$TARGET_PROFILE" in
+    rocky)  TARGET_NAME=aiformly-ops-target;        TARGET_IMG=aiformly:ops-target ;;
+    debian) TARGET_NAME=aiformly-ops-target-debian; TARGET_IMG=aiformly:ops-target-debian ;;
+    *) log "unknown TARGET_PROFILE=$TARGET_PROFILE (rocky/debian)" >&2
+       exit 2 ;;
+esac
+# 剖面归一：debian 剖面的目标机只有 ufw shim，站点 server.yaml 的
+# firewall.backend 固定值必须改为 auto（探测→ufw）；rocky 剖面保持 firewalld。
+# 剖面切换不改写真实仓库 config/（沙箱内的站点文件独立）。
+normalize_fw_backend_for_profile() {
+    _sv="$SB/ops/sites/$SITE/server.yaml"
+    [ -f "$_sv" ] || return 0
+    grep -q 'backend: "firewalld"' "$_sv" || return 0
+    [ "$TARGET_PROFILE" = "debian" ] || return 0
+    sed 's|backend: "firewalld"|backend: "auto"|' "$_sv" > "$RUN/sed.tmp" \
+        && mv "$RUN/sed.tmp" "$_sv"
+}
 # future_date <天数>: 今天 + N 天（BSD/GNU 通用）
 future_date() {
     _t=$(( $(date +%s) + $1 * 86400 ))
@@ -185,14 +213,16 @@ stage_preflight() {
     fi
     (cd "$SB" && go build -o bin/sitecfg ./cmd/sitecfg) || die "sandbox bin/sitecfg build failed"
 
-    # ssh/scp wrapper：known_hosts 收进演练目录，不污染用户 ~/.ssh
+    # ssh/scp wrapper：known_hosts 收进演练目录（按剖面分文件，剖面切换不撞
+    # host key），不污染用户 ~/.ssh
+    KNOWN_HOSTS="$RUN/known_hosts.$TARGET_PROFILE"
     cat > "$RUN/bin/ssh" <<EOF
 #!/bin/sh
-exec /usr/bin/ssh -o UserKnownHostsFile="$RUN/known_hosts" -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR "\$@"
+exec /usr/bin/ssh -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR "\$@"
 EOF
     cat > "$RUN/bin/scp" <<EOF
 #!/bin/sh
-exec /usr/bin/scp -o UserKnownHostsFile="$RUN/known_hosts" -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR "\$@"
+exec /usr/bin/scp -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR "\$@"
 EOF
     chmod 755 "$RUN/bin/ssh" "$RUN/bin/scp"
     export PATH="$RUN/bin:$PATH"
@@ -213,24 +243,28 @@ stage_build() {
     done
     if ! docker image inspect "$TARGET_IMG" >/dev/null 2>&1; then
         # 基础镜像：Docker Hub 直连失败时回落镜像源（与既有 daocloud 用法一致）
-        if ! docker image inspect rockylinux:9 >/dev/null 2>&1; then
-            if docker pull rockylinux:9 > "$RUN/pull-base.log" 2>&1; then
+        case "$TARGET_PROFILE" in
+            rocky)  base=rockylinux:9; base_mirror=docker.m.daocloud.io/library/rockylinux:9; df=Dockerfile ;;
+            debian) base=debian:12;    base_mirror=docker.m.daocloud.io/library/debian:12;    df=Dockerfile.debian ;;
+        esac
+        if ! docker image inspect "$base" >/dev/null 2>&1; then
+            if docker pull "$base" > "$RUN/pull-base.log" 2>&1; then
                 :
-            elif docker pull docker.m.daocloud.io/library/rockylinux:9 >> "$RUN/pull-base.log" 2>&1; then
-                docker tag docker.m.daocloud.io/library/rockylinux:9 rockylinux:9
+            elif docker pull "$base_mirror" >> "$RUN/pull-base.log" 2>&1; then
+                docker tag "$base_mirror" "$base"
             else
-                die "rockylinux:9 pull failed（直连与镜像源均失败，见 $RUN/pull-base.log）"
+                die "$base pull failed（直连与镜像源均失败，见 $RUN/pull-base.log）"
             fi
         fi
-        # dnf 安装走代理（10808 在线则注入 build-arg，否则直连；仅作用于构建期 RUN）
+        # dnf/apt 安装走代理（10808 在线则注入 build-arg，否则直连；仅作用于构建期 RUN）
         proxy_args=""
         if nc -z -w 2 localhost 10808 2>/dev/null; then
             proxy_args="--build-arg HTTP_PROXY=http://host.docker.internal:10808 --build-arg HTTPS_PROXY=http://host.docker.internal:10808 --build-arg http_proxy=http://host.docker.internal:10808 --build-arg https_proxy=http://host.docker.internal:10808"
         fi
         # shellcheck disable=SC2086
-        docker build $proxy_args -t "$TARGET_IMG" "$ROOT/docker/ops-target" \
-            > "$RUN/build-target.log" 2>&1 \
-            || die "target image build failed（见 $RUN/build-target.log）"
+        docker build $proxy_args -t "$TARGET_IMG" -f "$ROOT/docker/ops-target/$df" \
+            "$ROOT/docker/ops-target" > "$RUN/build-target-$TARGET_PROFILE.log" 2>&1 \
+            || die "target image build failed（见 $RUN/build-target-$TARGET_PROFILE.log）"
     fi
     ok "target image $TARGET_IMG ready"
 }
@@ -284,7 +318,8 @@ EOF
     for f in license.yaml site.yaml cert.yaml server.yaml app.yaml; do
         [ -f "$SB/ops/sites/$SITE/$f" ] || die "缺站点文件 $f"
     done
-    ok "站点文件齐全（license/site/cert/server/app.yaml）"
+    normalize_fw_backend_for_profile
+    ok "站点文件齐全（license/site/cert/server/app.yaml；fw backend 已归一至剖面 $TARGET_PROFILE ）"
 
     # 负例 1：重复建站拒绝
     rc=0; (cd "$SB" && sh scripts/ops_init.sh acme) >/dev/null 2>&1 || rc=$?
@@ -422,6 +457,7 @@ stage_s3_keybackup() {
 # ---------- s4_server 假 RHEL 目标机 ----------
 stage_s4_server() {
     log "== stage s4_server"
+    normalize_fw_backend_for_profile
     [ -f "$SB/ops/sites/$SITE/deploy_key" ] || {
         ssh-keygen -q -t ed25519 -N "" -f "$SB/ops/sites/$SITE/deploy_key" \
             -C "ops-drill" >/dev/null
@@ -429,18 +465,24 @@ stage_s4_server() {
     }
     if ! docker ps --format '{{.Names}}' | grep -qx "$TARGET_NAME"; then
         docker rm -f "$TARGET_NAME" >/dev/null 2>&1 || true
+        # sudo 组名随发行版：RHEL 系 wheel / Debian 系 sudo（entrypoint 消费）
+        case "$TARGET_PROFILE" in
+            rocky)  sudo_group=wheel ;;
+            debian) sudo_group=sudo ;;
+        esac
         docker run -d --name "$TARGET_NAME" \
             -p "127.0.0.1:$SSH_PORT:22" -p "127.0.0.1:$APP_PORT:443" \
+            -e "SUDO_GROUP=$sudo_group" \
             -v "$SB/ops/sites/$SITE/deploy_key.pub:/opt/drill/deploy.pub:ro" \
             -v "$SB/config/bootstrap.password:/opt/drill/bootstrap.password:ro" \
             "$TARGET_IMG" > /dev/null || die "target container up failed"
     fi
     i=0
-    until ssh-keyscan -p "$SSH_PORT" 127.0.0.1 > "$RUN/known_hosts" 2>/dev/null; do
+    until ssh-keyscan -p "$SSH_PORT" 127.0.0.1 > "$RUN/known_hosts.$TARGET_PROFILE" 2>/dev/null; do
         [ "$i" -ge 30 ] && die "ssh-keyscan timeout"
         sleep 1; i=$((i + 1))
     done
-    ok "目标机 sshd 就绪 (127.0.0.1:$SSH_PORT; known_hosts: $RUN)"
+    ok "目标机 sshd 就绪 (127.0.0.1:$SSH_PORT; 剖面 $TARGET_PROFILE; known_hosts: $RUN)"
     ssh_d 'echo ok' > "$RUN/s4_probe.log" 2>&1 || die "SSH 连通失败（见 $RUN/s4_probe.log）"
     ok "SSH 密钥登录连通（aiformly-admin@127.0.0.1）"
     [ "$FAIL_N" -eq 0 ] || die "s4_server assertions failed"
@@ -706,13 +748,8 @@ stage_s13_teardown() {
 # ============================================================
 # 编排
 # ============================================================
-# task ops:drill -- STAGE=x 时，CLI_ARGS 以位置参数到达（POSIX 里 var=value 出现在
-# 脚本名之后只是位置参数而非赋值）；这里同时兼容 env STAGE=x 与位置参数两种来源。
-for _arg in "$@"; do
-    case "$_arg" in
-        STAGE=*) STAGE=${_arg#STAGE=} ;;
-    esac
-done
+# STAGE/TARGET_PROFILE 的位置参数解析已提前到剖面定义处（需先于 die 使用
+# TARGET_NAME）；这里只补 env 缺省。
 STAGE="${STAGE:-all}"
 t0=$(date +%s)
 case "$STAGE" in

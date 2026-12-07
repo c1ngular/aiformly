@@ -53,7 +53,9 @@ case "$sub" in
     restart)
         for a in "$@"; do
             case "$a" in
-                sshd|sshd.service) pkill -HUP -x sshd 2>/dev/null || true ;;
+                # 只 HUP 最老的 sshd（监听主进程）；子进程 comm 同为 sshd，
+                # 全量 pkill 会连会话一起杀（Debian 实测断连）
+                sshd|sshd.service) pkill -HUP -x -o sshd 2>/dev/null || true ;;
                 *.timer) ;;                       # timer 无守护进程，仅记账
                 *) "$SV" restart "$a" ;;
             esac
@@ -62,7 +64,7 @@ case "$sub" in
     reload)
         for a in "$@"; do
             case "$a" in
-                sshd|sshd.service) pkill -HUP -x sshd 2>/dev/null || true ;;
+                sshd|sshd.service) pkill -HUP -x -o sshd 2>/dev/null || true ;;
                 *) : ;;
             esac
         done
