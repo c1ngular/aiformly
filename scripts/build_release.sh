@@ -26,7 +26,9 @@ if [ "${1:-}" = "--force" ]; then
 fi
 
 # ---------- 版本 ----------
-VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(date +%Y%m%d%H%M%S)")
+# AIFORMLY_VERSION 环境变量可覆盖（docker/lifecycle.sh 升级/回滚演练需要
+# 两个不同版本号的 Bundle）；缺省仍取 git describe。
+VERSION="${AIFORMLY_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(date +%Y%m%d%H%M%S)")}"
 
 # ---------- 校验和工具（macOS/Linux 通吃） ----------
 if command -v sha256sum >/dev/null 2>&1; then

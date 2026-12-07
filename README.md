@@ -115,6 +115,7 @@ task docker:release     # 构建发布包 → Bundle 镜像 → 起容器 → 4 
 task docker:fresh       # 全新安装演练（清卷重建，重新生成初始管理员）
 task docker:upgrade     # 升级演练（换镜像保留数据卷，验证迁移与数据存活）
 task docker:verify      # 部署后验证（80 跳转/health/前端/登录链路）
+task docker:lifecycle   # 站点全生命周期 E2E 演练（全新安装→开通→备份→升级→授权三态→恢复→证书轮换→回滚→退役，-- STAGE=x 单跑某阶段）
 task docker:logs        # 跟踪容器日志（随机生成密码时含初始密码）
 ```
 
