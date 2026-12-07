@@ -3,6 +3,16 @@
 import { reactive, ref } from 'vue'
 import api from '../api/client'
 
+// inferSetKind 由选项列表推断选项集结构（kind）。
+//
+// 填报表单渲染改走 GET /api/registry-types/{id}/options 后不再下发选项集元信息
+// （GET /api/option-sets/{id} 已收口到 option_admin），只能从选项自身推断：
+// 任一选项带 parent_id 即为树形。全部为根节点的树形集合会被当作平铺渲染
+// （取值不变，仅控件形态与层级选择差异）。
+export function inferSetKind(list) {
+  return (list || []).some((o) => o.parent_id) ? 'tree' : 'list'
+}
+
 export function useEntryDisplay() {
   const fields = ref([])
   const usersList = ref([])
@@ -10,7 +20,8 @@ export function useEntryDisplay() {
   const uploadNamesMap = reactive({}) // upload id -> 原始文件名
 
   // 字段定义按后端排序返回（sort_order, id），仅保留启用字段；
-  // 关联选项集（含 kind/leafOnly 元信息）按需拉取并缓存
+  // 选项按「类型 → 其启用字段引用的选项集」一次性拉取（GET /api/registry-types/{id}/options，
+  // 按该类型 view 作用域收口），按需缓存
   async function loadFields(typeId) {
     if (!typeId) {
       fields.value = []
@@ -18,26 +29,29 @@ export function useEntryDisplay() {
     }
     fields.value = await api.get(`/api/registry-types/${typeId}/fields`)
     fields.value = fields.value.filter((f) => f.enabled)
-    for (const f of fields.value) {
-      if (f.option_set_id && !optionsBySet[f.option_set_id]) {
-        // 选项与集合元信息（kind）并行拉取；kind 必须取真实值，不能靠首条选项的 parent_id 推断
-        const [list, setInfo] = await Promise.all([
-          api.get(`/api/option-sets/${f.option_set_id}/options`),
-          api.get(`/api/option-sets/${f.option_set_id}`),
-        ])
-        const byValue = {}
-        const byId = {}
-        for (const o of list) {
-          byValue[o.value] = o
-          byId[o.id] = o
-        }
-        optionsBySet[f.option_set_id] = {
-          kind: setInfo?.kind === 'tree' ? 'tree' : 'list',
-          leafOnly: setInfo?.leaf_only !== false,
-          list,
-          byValue,
-          byId,
-        }
+    const setIds = [...new Set(fields.value.map((f) => f.option_set_id).filter(Boolean))]
+    if (!setIds.length) return
+    // 已缓存的集合不再重复请求（字段列表每次重拉，选项集走缓存）
+    if (setIds.every((id) => optionsBySet[id])) return
+    const bySet = await api.get(`/api/registry-types/${typeId}/options`)
+    const sets = bySet?.sets || {}
+    for (const id of setIds) {
+      const meta = sets[String(id)]
+      const list = meta?.options || []
+      const byValue = {}
+      const byId = {}
+      for (const o of list) {
+        byValue[o.value] = o
+        byId[o.id] = o
+      }
+      optionsBySet[id] = {
+        // 集合元信息（kind / leaf_only）由后端下发：leaf_only=false 的树形集合
+        // 允许选择任意层级，缺了元信息会被误渲染成「仅叶子可选」
+        kind: meta?.kind || inferSetKind(list),
+        leafOnly: meta?.leaf_only ?? true,
+        list,
+        byValue,
+        byId,
       }
     }
   }
@@ -85,9 +99,10 @@ export function useEntryDisplay() {
     return parts.join(' / ')
   }
 
+  // 人员选项只返回 id/display_name（username 是登录标识，不再下发）
   function userName(id) {
     const u = usersList.value.find((x) => String(x.id) === String(id))
-    return u ? u.display_name || u.username : `#${id}`
+    return u ? u.display_name || `#${id}` : `#${id}`
   }
 
   function uploadName(id) {

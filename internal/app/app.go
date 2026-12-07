@@ -105,7 +105,7 @@ func Run(cfg *config.Config) error {
 		go licenseLoop(ctx, licMgr)
 	}
 
-	handler := newRouter(cfg, handle, licMgr, permMgr)
+	handler, _ := newRouter(cfg, handle, licMgr, permMgr)
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)),

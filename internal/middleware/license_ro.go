@@ -8,14 +8,14 @@ import (
 )
 
 // ReadOnly 授权只读守卫：license expired 状态下拦截写方法（POST/PUT/PATCH/DELETE），
-// 豁免续期与登出通道（license.WriteExemptPaths）。API 层是唯一可信执行点，
+// 豁免续期/登出/导出通道（license.WriteExempt）。API 层是唯一可信执行点，
 // 前端灰按钮仅为展示层。响应体 error 前缀 license_expired_readonly 供前端识别渲染。
 func ReadOnly(mgr *license.Manager) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isWriteMethod(r.Method) &&
 				mgr.State() == license.StateExpired &&
-				!license.WriteExemptPaths[r.URL.Path] {
+				!license.WriteExempt(r.URL.Path) {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(map[string]string{

@@ -11,6 +11,7 @@ import (
 
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/db"
+	"github.com/c1ngular/aiformly/internal/permissions"
 	"github.com/c1ngular/aiformly/migrations"
 
 	_ "modernc.org/sqlite"
@@ -58,7 +59,11 @@ func newROptionsDB(t *testing.T) *sql.DB {
 // newROptions 构造 Options 处理器（审计关闭）。
 func newROptions(t *testing.T, handle *sql.DB) *Options {
 	t.Helper()
-	return NewOptions(&config.Config{}, handle)
+	pm, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载权限矩阵: %v", err)
+	}
+	return NewOptions(&config.Config{}, handle, pm)
 }
 
 // getRSetList 调 ListSets 并解析集合数组。

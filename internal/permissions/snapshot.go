@@ -35,8 +35,10 @@ func (m *Manager) Snapshot(handle *sql.DB, role string) (*Snapshot, error) {
 		s.Modules[mod.Name] = actions
 	}
 
+	// 不过滤 enabled：停用与归档类型的类型级覆盖仍需下发前端，
+	// 否则前端回落模块级（偏宽），与服务端按覆盖拦截不一致。
 	rows, err := handle.Query(
-		`SELECT id, config FROM registry_types WHERE enabled = 1`)
+		`SELECT id, config FROM registry_types`)
 	if err != nil {
 		return nil, err
 	}

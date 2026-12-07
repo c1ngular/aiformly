@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/c1ngular/aiformly/internal/middleware"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 )
 
 // Stats 概览统计接口。
@@ -26,6 +28,10 @@ type Stats struct {
 func NewStats(handle *sql.DB, pm *permissions.Manager) *Stats {
 	return &Stats{handle: handle, pm: pm}
 }
+
+// pol 按当前 pm 构造判定器。Policy 只持两个指针，构造无实质开销；
+// 不缓存成字段是为了避免 pm 被替换/重载后判定器仍持有旧引用。
+func (h *Stats) pol() *policy.Policy { return policy.New(h.handle, h.pm) }
 
 const layoutSec = "2006-01-02 15:04:05"
 
@@ -64,27 +70,80 @@ func (h *Stats) count(where string, args ...any) (int, error) {
 	return n, err
 }
 
+// scopeClause 当前用户可见记录的 SQL 条件与参数：
+// view=all 的类型全量可见，view=own 的类型仅本人记录，deny 类型不入列。
+//
+// 概览统计原先对计数类接口（summary/trend）保留「团队全局视角」特例，
+// 只限制 type_id。现在统一为一条规则——所有接口都按 view 作用域收口。
+// 特例的代价是永久的认知负担：全项目其他入口都按作用域收口，只有这里不是，
+// 下一个开发者必然再次踩坑；而「全局视角」本就由 view=all 正式表达。
+func (h *Stats) scopeClause(u *middleware.User) (string, []any, error) {
+	vis, err := h.pol().VisibleTypes(u.Role, u.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	var clauses []string
+	var args []any
+	if len(vis.AllTypes) > 0 {
+		ph, ids := inPlaceholders(vis.AllTypes)
+		clauses = append(clauses, "e.registry_type_id IN ("+ph+")")
+		args = append(args, ids...)
+	}
+	if len(vis.OwnTypes) > 0 {
+		ph, ids := inPlaceholders(vis.OwnTypes)
+		clauses = append(clauses, "(e.registry_type_id IN ("+ph+") AND e.created_by = ?)")
+		args = append(args, ids...)
+		args = append(args, u.ID)
+	}
+	if len(clauses) == 0 {
+		return "1=0", nil, nil // 无可见类型：条件恒假
+	}
+	return "(" + strings.Join(clauses, " OR ") + ")", args, nil
+}
+
 // typeFilter 解析可选 type_id 查询参数（多类型概览按类型过滤）。
 // 非法值静默忽略（回退全类型）。
-func typeFilter(r *http.Request) (string, []any) {
+//
+// 指定类型时校验当前用户对该类型可见：deny / 不存在一律 403。
+// 停用与归档类型的历史数据可读，故仍可统计（见 internal/policy 生命周期说明）。
+func (h *Stats) typeFilter(w http.ResponseWriter, r *http.Request) (string, []any, bool) {
 	v := r.URL.Query().Get("type_id")
 	if v == "" {
-		return "", nil
+		return "", nil, true
 	}
 	id, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || id < 1 {
-		return "", nil
+		return "", nil, true
 	}
-	return "AND e.registry_type_id = ?", []any{id}
+	u := currentUser(r)
+	visible, err := h.pol().CanViewType(u.Role, id)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return "", nil, false
+	}
+	if !visible {
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
+		return "", nil, false
+	}
+	return "AND e.registry_type_id = ?", []any{id}, true
 }
 
 // Summary GET /api/stats/summary —— 概览统计卡片。
-// 返回 global（全局）与 mine（当前用户）两块；普通用户可见全局汇总，
+// 返回 global（当前用户可见范围内的全部记录）与 mine（本人）两块；
 // 用户排行等明细由独立的管理员接口提供。
 func (h *Stats) Summary(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	today, weekStart, monthStart, prevMonthStart := localBoundaries(now)
-	typeWhere, typeArgs := typeFilter(r)
+	typeWhere, typeArgs, ok := h.typeFilter(w, r)
+	if !ok {
+		return
+	}
+	u := currentUser(r)
+	scope, scopeArgs, err := h.scopeClause(u)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return
+	}
 
 	type card struct {
 		Total int `json:"total"`
@@ -114,28 +173,27 @@ func (h *Stats) Summary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var global, mine card
-	var err error
-	if global, err = load(typeWhere, typeArgs...); err != nil {
+	if global, err = load("AND "+scope+" "+typeWhere,
+		append(append([]any{}, scopeArgs...), typeArgs...)...); err != nil {
 		Error(w, http.StatusInternalServerError, "统计填报总量失败")
 		return
 	}
-	u := currentUser(r)
-	if mine, err = load("AND e.created_by = ? "+typeWhere,
-		append([]any{u.ID}, typeArgs...)...); err != nil {
+	if mine, err = load("AND e.created_by = ? AND "+scope+" "+typeWhere,
+		append(append([]any{u.ID}, scopeArgs...), typeArgs...)...); err != nil {
 		Error(w, http.StatusInternalServerError, "统计个人填报失败")
 		return
 	}
 
 	var prevMonth, activeUsers int
 	if err := h.handle.QueryRow(
-		`SELECT COUNT(*) FROM entries e WHERE e.created_at >= ? AND e.created_at < ? `+typeWhere,
-		append([]any{boundaryUTC(prevMonthStart), boundaryUTC(monthStart)}, typeArgs...)...).Scan(&prevMonth); err != nil {
+		`SELECT COUNT(*) FROM entries e WHERE e.created_at >= ? AND e.created_at < ? AND `+scope+" "+typeWhere,
+		append(append([]any{boundaryUTC(prevMonthStart), boundaryUTC(monthStart)}, scopeArgs...), typeArgs...)...).Scan(&prevMonth); err != nil {
 		Error(w, http.StatusInternalServerError, "统计上月填报失败")
 		return
 	}
 	if err := h.handle.QueryRow(
-		`SELECT COUNT(DISTINCT e.created_by) FROM entries e WHERE e.created_at >= ? `+typeWhere,
-		append([]any{boundaryUTC(monthStart)}, typeArgs...)...).Scan(&activeUsers); err != nil {
+		`SELECT COUNT(DISTINCT e.created_by) FROM entries e WHERE e.created_at >= ? AND `+scope+" "+typeWhere,
+		append(append([]any{boundaryUTC(monthStart)}, scopeArgs...), typeArgs...)...).Scan(&activeUsers); err != nil {
 		Error(w, http.StatusInternalServerError, "统计活跃人数失败")
 		return
 	}
@@ -154,13 +212,23 @@ func (h *Stats) Summary(w http.ResponseWriter, r *http.Request) {
 }
 
 // Trend GET /api/stats/trend?granularity=day|month&from=&to=
-// 返回 global 与 mine 两条等长序列；缺省 day=近30日、month=近12个月。
+// 返回 global（当前用户可见范围）与 mine（本人）两条等长序列；
+// 缺省 day=近30日、month=近12个月。
 func (h *Stats) Trend(w http.ResponseWriter, r *http.Request) {
 	granularity := r.URL.Query().Get("granularity")
 	if granularity != "day" && granularity != "month" {
 		granularity = "day"
 	}
-	typeWhere, typeArgs := typeFilter(r)
+	typeWhere, typeArgs, ok := h.typeFilter(w, r)
+	if !ok {
+		return
+	}
+	u := currentUser(r)
+	scope, scopeArgs, err := h.scopeClause(u)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return
+	}
 	subLen := 10 // day 桶截取 YYYY-MM-DD
 	defRange := 30
 	if granularity == "month" {
@@ -260,14 +328,14 @@ func (h *Stats) Trend(w http.ResponseWriter, r *http.Request) {
 		return out, nil
 	}
 
-	global, err := fill(typeWhere, typeArgs...)
+	global, err := fill("AND "+scope+" "+typeWhere,
+		append(append([]any{}, scopeArgs...), typeArgs...)...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "统计填报趋势失败")
 		return
 	}
-	u := currentUser(r)
-	mine, err := fill("AND e.created_by = ? "+typeWhere,
-		append([]any{u.ID}, typeArgs...)...)
+	mine, err := fill("AND e.created_by = ? AND "+scope+" "+typeWhere,
+		append(append([]any{u.ID}, scopeArgs...), typeArgs...)...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "统计个人趋势失败")
 		return
@@ -289,10 +357,23 @@ func (h *Stats) ByUser(w http.ResponseWriter, r *http.Request) {
 		where += " AND " + b
 		args = rangeArgs(r)
 	}
-	if tw, ta := typeFilter(r); tw != "" {
+	tw, ta, ok := h.typeFilter(w, r)
+	if !ok {
+		return
+	}
+	if tw != "" {
 		where += " " + tw
 		args = append(args, ta...)
 	}
+	// 与其他统计接口同口径按 view 作用域收口：仅 users.view 不足以看到
+	// view=deny 类型的逐人条数。
+	scope, scopeArgs, err := h.scopeClause(currentUser(r))
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return
+	}
+	where += " AND " + scope
+	args = append(args, scopeArgs...)
 	rows, err := h.handle.Query(`
 		SELECT u.id, u.display_name, u.username, COUNT(*) AS cnt
 		FROM entries e JOIN users u ON u.id = e.created_by
@@ -327,6 +408,10 @@ func (h *Stats) ByUser(w http.ResponseWriter, r *http.Request) {
 
 // Distribution GET /api/stats/distribution?field_id=&from=&to=
 // 选项字段值分布（select/multiselect），按选项 label 聚合，返回 Top 10。
+//
+// 权限：值分布可反推敏感取值（某选项被谁选了多少次），因此按字段所属类型的
+// view 作用域收口——deny/停用 403，own 追加 created_by。不做校验时任意登录
+// 用户可拿到 view=deny 类型字段的全量分布。
 func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 	fieldID, err := strconv.ParseInt(r.URL.Query().Get("field_id"), 10, 64)
 	if err != nil || fieldID < 1 {
@@ -335,9 +420,10 @@ func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 	}
 	var fieldType string
 	var optionSetID sql.NullInt64
+	var fieldTypeID int64
 	err = h.handle.QueryRow(
-		`SELECT field_type, option_set_id FROM fields WHERE id = ? AND enabled = 1`,
-		fieldID).Scan(&fieldType, &optionSetID)
+		`SELECT field_type, option_set_id, registry_type_id FROM fields WHERE id = ? AND enabled = 1`,
+		fieldID).Scan(&fieldType, &optionSetID, &fieldTypeID)
 	if err == sql.ErrNoRows {
 		Error(w, http.StatusNotFound, "字段不存在或未启用")
 		return
@@ -350,13 +436,32 @@ func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	u := currentUser(r)
+	scope, err := h.pol().EntryScopeForType(u.Role, fieldTypeID, "view")
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return
+	}
+	if scope == permissions.ValueDeny {
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
+		return
+	}
+
 	where := "v.field_id = ?"
 	args := []any{fieldID}
 	if b := rangeClause(r); b != "" {
 		where += " AND e.created_at >= ? AND e.created_at <= ?"
 		args = append(args, rangeArgs(r)...)
 	}
-	if tw, ta := typeFilter(r); tw != "" {
+	if scope == permissions.ValueOwn {
+		where += " AND e.created_by = ?"
+		args = append(args, u.ID)
+	}
+	tw, ta, ok := h.typeFilter(w, r)
+	if !ok {
+		return
+	}
+	if tw != "" {
 		// 别名 e 指向 entries（JOIN），与 range 条件同源
 		where += " " + tw
 		args = append(args, ta...)
@@ -425,21 +530,17 @@ func (h *Stats) Distribution(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, items)
 }
 
-// Recent GET /api/stats/recent?limit=10&type_id= —— 最近填报动态（登录即可）。
+// Recent GET /api/stats/recent?limit=10&type_id= —— 最近填报动态。
 // summary 取该类型排序最前的文本类字段值（截断 40 字）。
-// own 可见性模式下普通用户仅见本人记录；汇总类统计（summary/trend 等）
-// 保持全局口径，不泄漏记录内容。
+//
+// 权限：摘要即记录内容，必须逐类型按 view 作用域收口——deny/停用类型剔除，
+// own 类型仅本人。此前只判模块级矩阵（EntryScope(role, nil, "view")），
+// 类型级 view=deny 的记录摘要仍会下发。
 func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 	limit := queryInt(r, "limit", 10)
 	if limit < 1 || limit > 50 {
 		limit = 10
 	}
-	tw, ta := typeFilter(r)
-	where := "rt.enabled = 1"
-	if tw != "" {
-		where += " " + tw
-	}
-	args := append([]any{}, ta...)
 	type recentRow struct {
 		ID            int64  `json:"id"`
 		CreatedAt     string `json:"created_at"`
@@ -450,15 +551,40 @@ func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 		Summary       string `json:"summary"`
 	}
 	u := currentUser(r)
-	// 最近动态含记录内容摘要：矩阵 entries.view deny 的用户返回空列表；
-	// own 作用域（无类型级上下文，取模块级矩阵）仅见本人记录
-	if h.pm.Access(u.Role, permissions.ModuleEntries, "view") == permissions.ValueDeny {
+	vis, err := h.pol().VisibleTypes(u.Role, u.ID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return
+	}
+	tw, ta, ok := h.typeFilter(w, r)
+	if !ok {
+		return
+	}
+
+	// 可见性条件：all 类型全量；own 类型限本人；deny/停用不入列。
+	clauses := []string{}
+	args := []any{}
+	if len(vis.AllTypes) > 0 {
+		ph, ids := inPlaceholders(vis.AllTypes)
+		clauses = append(clauses, "e.registry_type_id IN ("+ph+")")
+		args = append(args, ids...)
+	}
+	if len(vis.OwnTypes) > 0 {
+		ph, ids := inPlaceholders(vis.OwnTypes)
+		clauses = append(clauses, "(e.registry_type_id IN ("+ph+") AND e.created_by = ?)")
+		args = append(args, ids...)
+		args = append(args, u.ID)
+	}
+	if len(clauses) == 0 {
 		JSON(w, http.StatusOK, []recentRow{})
 		return
 	}
-	if h.pm.EntryScope(u.Role, nil, "view") == permissions.ValueOwn {
-		where += " AND e.created_by = ?"
-		args = append(args, u.ID)
+	// 不加 rt.enabled = 1：停用与归档类型的历史数据仍属「最近填报」，
+	// 与 Summary/Trend/搜索/我的填报同口径（否则记录在计数里出现、在动态里消失）。
+	where := "(" + strings.Join(clauses, " OR ") + ")"
+	if tw != "" {
+		where += " " + tw
+		args = append(args, ta...)
 	}
 	rows, err := h.handle.Query(`
 		SELECT e.id, e.created_at, e.created_by, cu.display_name, rt.id, rt.name
@@ -531,6 +657,15 @@ func (h *Stats) Recent(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- 内部辅助 ----------
+
+// inPlaceholders 生成 "?,?,?" 占位符与对应参数。
+func inPlaceholders(ids []int64) (string, []any) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ","), args
+}
 
 // rangeClause 解析 from/to 本地日期并生成 UTC 比较条件（空范围返回空串）。
 func rangeClause(r *http.Request) string {

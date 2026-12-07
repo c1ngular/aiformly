@@ -52,7 +52,7 @@ func newTestEnv(t *testing.T) (*config.Config, http.Handler, *sql.DB) {
 	if err != nil {
 		t.Fatalf("加载权限矩阵: %v", err)
 	}
-	router := newRouter(cfg, handle, license.NewManager(nil, cfg.License.File, nil), pm)
+	router, _ := newRouter(cfg, handle, license.NewManager(nil, cfg.License.File, nil), pm)
 	return cfg, router, handle
 }
 
@@ -396,7 +396,7 @@ func TestFaviconBranding(t *testing.T) {
 	}
 	branded := *cfg
 	branded.App.FaviconFile = custom
-	brandedRouter := newRouter(&branded, handle, license.NewManager(nil, "", nil), pmLocal)
+	brandedRouter, _ := newRouter(&branded, handle, license.NewManager(nil, "", nil), pmLocal)
 	rec = doReq(t, brandedRouter, &branded, http.MethodGet, "/favicon.svg", "", "", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != customSVG {
 		t.Errorf("自定义 favicon = %d %q, want 200 %q", rec.Code, rec.Body.String(), customSVG)
@@ -405,7 +405,7 @@ func TestFaviconBranding(t *testing.T) {
 	// 配置指向的文件缺失：回退内嵌缺省图标
 	missing := *cfg
 	missing.App.FaviconFile = filepath.Join(t.TempDir(), "nope.svg")
-	missingRouter := newRouter(&missing, handle, license.NewManager(nil, "", nil), pmLocal)
+	missingRouter, _ := newRouter(&missing, handle, license.NewManager(nil, "", nil), pmLocal)
 	rec = doReq(t, missingRouter, &missing, http.MethodGet, "/favicon.svg", "", "", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != defaultBody {
 		t.Errorf("文件缺失回退 = %d, want 200 内嵌缺省内容", rec.Code)
@@ -440,7 +440,7 @@ func TestLogoBranding(t *testing.T) {
 	}
 	branded := *cfg
 	branded.App.LogoFile = custom
-	brandedRouter := newRouter(&branded, handle, license.NewManager(nil, "", nil), pmLocal)
+	brandedRouter, _ := newRouter(&branded, handle, license.NewManager(nil, "", nil), pmLocal)
 	rec = doReq(t, brandedRouter, &branded, http.MethodGet, "/logo", "", "", "")
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngBytes) {
 		t.Errorf("自定义 /logo = %d % x, want 200 % x", rec.Code, rec.Body.Bytes(), pngBytes)
@@ -452,7 +452,7 @@ func TestLogoBranding(t *testing.T) {
 	// 配置指向的文件缺失：回退内嵌缺省图标（与 favicon 同 fail-open 策略）
 	missing := *cfg
 	missing.App.LogoFile = filepath.Join(t.TempDir(), "nope.png")
-	missingRouter := newRouter(&missing, handle, license.NewManager(nil, "", nil), pmLocal)
+	missingRouter, _ := newRouter(&missing, handle, license.NewManager(nil, "", nil), pmLocal)
 	rec = doReq(t, missingRouter, &missing, http.MethodGet, "/logo", "", "", "")
 	if rec.Code != http.StatusOK {
 		t.Errorf("文件缺失回退 = %d, want 200", rec.Code)

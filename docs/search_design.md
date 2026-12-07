@@ -15,7 +15,7 @@ tokenize = 'trigram case_sensitive 0'
 
 | 维度 | unicode61（默认） | trigram（采用） |
 |---|---|---|
-| 中文分词 | 整段连续汉字算 1 个 token，搜「登记」匹配不到 | 滑动三元组，任意 ≥3 字子串可命中 |
+| 中文分词 | 整段连续汉字算 1 个 token，搜「填报」匹配不到 | 滑动三元组，任意 ≥3 字子串可命中 |
 | 英文/数字 | 按词切分 | 子串匹配（`log` 命中 `login`），搜索框场景反而符合直觉 |
 | 最短查询词 | 无限制 | ≥3 字符；更短走 LIKE 兜底 |
 | 索引体积 | 约 1x 原文 | 约 3x 原文 |
@@ -79,14 +79,17 @@ q → 拆分 token → 每个用双引号包裹（防 FTS5 语法注入）
   → 否则 MATCH entries_fts
   → JOIN entries 取元数据（type_id / created_by / updated_at / state）
   → 服务端权限过滤（永远后置于 MATCH，权限不入索引）：
-      类型 view=deny → 排除；类型停用 → 排除
+      类型 view=deny → 排除；类型不存在 → 排除
       作用域 own → created_by = 当前用户
   → 可选 ?type_id= / ?state= 过滤
   → ORDER BY bm25(entries_fts, 4.0, 1.0)   -- title 权重 > 正文
   → LIMIT / OFFSET + snippet(entries_fts, 0, '<mark>', '</mark>', '…', 12)
 ```
 
-- 权限口径与列表页完全一致（复用 `EntryScope` 解析），搜索结果与列表可见性零分歧。
+- 权限口径与列表页一致（经 `internal/policy.VisibleTypes` 解析 view 作用域），
+  搜索结果与列表可见性零分歧（`internal/api/search_handler.go:108-121`）。
+- **不再按 `enabled = 1` 过滤**（迁移 0026 后已修正）：停用与归档类型的历史记录
+  仍会出现在搜索结果里，与记录列表/详情/导出/概览统计同口径。
 - 空白查询 → 400；结果带 type_id / type_name / title / snippet / updated_at。
 
 ## 6. API
@@ -94,7 +97,7 @@ q → 拆分 token → 每个用双引号包裹（防 FTS5 语法注入）
 | 端点 | 权限 | 说明 |
 |---|---|---|
 | `GET /api/search?q=&type_id=&state=&limit=&offset=` | 登录 | 全局搜索；权限后置过滤 |
-| `POST /api/maintenance/rebuild-search` | systemadmin | 全量重建 FTS 索引（维护页动作） |
+| `POST /api/maintenance/search/rebuild` | 矩阵 `system.admin` | 全量重建 FTS 索引（维护页动作） |
 
 ## 7. 前端
 
@@ -132,5 +135,5 @@ CREATE VIRTUAL TABLE entries_fts USING fts5(...);
 - API 测试：搜索端点权限矩阵、type_id/state 过滤、空查询 400。
 - 迁移测试：entries_fts 表与 trigram 分词器、searchable 缺省回填（显式值保留）、
   中文子串 MATCH。
-- 门禁：gofmt / vet / build / `go test ./... -race` / npm test + build；
+- 门禁：npm test + build / gofmt / vet / `go test -race ./...`（见 `.github/workflows/ci.yml`）；
   dev 环境浏览器端到端（中文关键词、短词兜底、结果点击进详情、维护页重建）。

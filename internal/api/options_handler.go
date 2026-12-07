@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 	"github.com/c1ngular/aiformly/internal/search"
 )
 
@@ -19,10 +21,111 @@ import (
 type Options struct {
 	cfg    *config.Config
 	handle *sql.DB
+	pm     *permissions.Manager
 }
 
-func NewOptions(cfg *config.Config, handle *sql.DB) *Options {
-	return &Options{cfg: cfg, handle: handle}
+func NewOptions(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Options {
+	return &Options{cfg: cfg, handle: handle, pm: pm}
+}
+
+// pol 按当前 pm 构造判定器（不缓存，避免 pm 替换/重载后持有旧引用）。
+func (h *Options) pol() *policy.Policy { return policy.New(h.handle, h.pm) }
+
+// OptionsForType GET /api/registry-types/{id}/options
+//
+// 填报表单渲染 select/multiselect 所需的选项，按「类型 → 其字段引用的选项集」
+// 一次性返回，形状为 {"sets": {"<选项集ID>": {kind, leaf_only, options: [...]}}}。
+//
+// 这是填报表单的专用入口，取代原先让普通用户直接调 GET /api/option-sets
+// 与 /api/option-sets/{id}/options：后两者是管理视图（列表/详情），对非管理员
+// 开放等于给了任意登录用户枚举全部选项集的手段。现在三个管理读端点统一收口到
+// option_admin.admin，表单渲染只走本端点——按类型 view 作用域收口，
+// 用户只能拿到自己看得见的类型所引用的选项。
+//
+// 必须同时下发选项集元信息（kind / leaf_only）：渲染树形集合需要 parent_id
+// 层级与「是否仅叶子可选」，缺了会把 leaf_only=false 的集合误渲染成仅叶子可选。
+func (h *Options) OptionsForType(w http.ResponseWriter, r *http.Request) {
+	typeID, err := pathID(r)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "无效的信息类型 ID")
+		return
+	}
+	u := currentUser(r)
+	visible, err := h.pol().CanViewType(u.Role, typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return
+	}
+	if !visible {
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
+		return
+	}
+
+	type setMeta struct {
+		Kind     string   `json:"kind"`
+		LeafOnly bool     `json:"leaf_only"`
+		Options  []Option `json:"options"`
+	}
+	out := map[string]*setMeta{}
+
+	// 先取该类型启用字段引用的选项集元信息
+	setRows, err := h.handle.Query(`
+		SELECT DISTINCT s.id, s.kind, s.leaf_only
+		FROM option_sets s
+		JOIN fields f ON f.option_set_id = s.id
+		WHERE f.registry_type_id = ? AND f.enabled = 1`, typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询选项集失败")
+		return
+	}
+	for setRows.Next() {
+		var id int64
+		var kind string
+		var leafOnly int
+		if err := setRows.Scan(&id, &kind, &leafOnly); err != nil {
+			setRows.Close()
+			Error(w, http.StatusInternalServerError, "读取选项集失败")
+			return
+		}
+		out[strconv.FormatInt(id, 10)] = &setMeta{
+			Kind: kind, LeafOnly: leafOnly != 0, Options: []Option{},
+		}
+	}
+	if err := setRows.Err(); err != nil {
+		setRows.Close()
+		Error(w, http.StatusInternalServerError, "读取选项集失败")
+		return
+	}
+	setRows.Close()
+
+	rows, err := h.handle.Query(`
+		SELECT DISTINCT o.id, o.option_set_id, o.parent_id, o.label, o.value, o.color,
+		       o.sort_order, o.enabled
+		FROM options o
+		JOIN fields f ON f.option_set_id = o.option_set_id
+		WHERE f.registry_type_id = ? AND f.enabled = 1
+		ORDER BY o.option_set_id, o.sort_order, o.id`, typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "查询选项失败")
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		o, err := scanOption(rows)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "读取选项失败")
+			return
+		}
+		if m := out[strconv.FormatInt(o.OptionSetID, 10)]; m != nil {
+			m.Options = append(m.Options, o)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		Error(w, http.StatusInternalServerError, "读取选项失败")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"sets": out})
 }
 
 type OptionSet struct {
@@ -80,7 +183,8 @@ func (h *Options) ListSets(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, list)
 }
 
-// GetSet GET /api/option-sets/{id} — 登录用户可读，前端渲染单选/多选时需要 kind。
+// GetSet GET /api/option-sets/{id} — 管理视图，路由层已收口到 option_admin.admin；
+// 填报表单渲染改走 OptionsForType（按类型 view 作用域收口）。
 func (h *Options) GetSet(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {

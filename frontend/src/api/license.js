@@ -1,6 +1,7 @@
 // 授权状态前端 store：/api/license 的轻量缓存，横幅与只读态共享
 //（server 端 API 层是唯一可信执行点，此处状态仅供 UI 展示）
 import { computed, ref } from 'vue'
+import { MessagePlugin } from 'tdesign-vue-next'
 import api from './client'
 
 const state = ref('disabled') // disabled/valid/grace/expired（与服务端状态机同名）
@@ -11,6 +12,17 @@ const loaded = ref(false)
 export const licenseReadonly = computed(
   () => loaded.value && state.value === 'expired',
 )
+
+// 只读态统一提示文案（灰化按钮的 tooltip 与写操作拦截共用）
+export const LICENSE_READONLY_TIP = '授权已过期，系统为只读模式'
+
+// blockIfReadonly 写操作前置拦截：只读态返回 true 并提示，调用方应立即 return。
+// 灰按钮只是展示层，这里保证对话框确认、快捷键等旁路同样被挡住（服务端仍会 403 兜底）。
+export function blockIfReadonly() {
+  if (!licenseReadonly.value) return false
+  MessagePlugin.warning(LICENSE_READONLY_TIP)
+  return true
+}
 
 export const licenseState = state
 export const licenseInfo = info

@@ -8,6 +8,7 @@ import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, ChevronRightIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
+import { fmtShortTime } from '../utils/format'
 
 const router = useRouter()
 
@@ -27,14 +28,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-}
-
-// created_at 为 UTC 文本，转换为本地时区展示（与概览页同口径）
-function fmtTime(s) {
-  const d = new Date(String(s).replace(' ', 'T') + 'Z')
-  if (Number.isNaN(d.getTime())) return s
-  const p = (n) => String(n).padStart(2, '0')
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 // 查看全部：跳列表页，mine=1 让列表页自动带上「只看我的」筛选
@@ -105,7 +98,7 @@ onMounted(load)
             <t-list-item v-for="item in t.recent" :key="item.id">
               <div class="recent-row" @click="goDetail(t, item)">
                 <span class="recent-summary" :title="item.summary">{{ item.summary }}</span>
-                <span class="recent-meta">{{ fmtTime(item.updated_at) }}</span>
+                <span class="recent-meta">{{ fmtShortTime(item.updated_at) }}</span>
                 <chevron-right-icon class="recent-arrow" />
               </div>
             </t-list-item>

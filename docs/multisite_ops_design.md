@@ -1,7 +1,9 @@
 # AIFormly 多站点全生命周期运维方案
 
 > 状态：方案定稿并已落地 P0–P2（2026-12-04，实现提交 1a0884e）。
-> 遗留规划项：`site:maintain` 维护入口、`SITE=all` 只读批量、staging 真机演练（P3）。
+> 后续补齐（2026-12-04）：`site:maintain` 维护入口、`SITE=all` 只读批量（写动词一律拒绝）、
+> 破坏性迁移 CI 门禁（`scripts/check_migrations.sh`）、回滚显式提示。
+> 唯一遗留规划项：**staging 真机演练**（deploy:all → verify → rollback → verify，需 staging 主机）。
 > 底层部署机制见 docs/deploy_design.md，站点台账模板见 docs/license_design.md §7，
 > 使用手册见 docs/ops_manual.md。
 
@@ -56,10 +58,14 @@ P0 改造（已落地）：
 1. **目录补全**：`task license:init SITE=<站点>` 生成 `ops/sites/<site>/` 全量脚手架：
    `license.yaml / site.yaml / keys/` + **`cert.yaml / server.yaml / app.yaml` 站点副本**
    与 `artifacts/`（各站分发产物归档，gitignored）。仓库 `config/` 保持 dev 实例 + 模板角色不变。
-2. **参数化**：`deploy_ssh.sh` / `ops_status.sh` / `ops_backup_pull.sh` 支持
-   `AIFORMLY_CONFIG_DIR`（缺省 `config/`，向后兼容）；Taskfile 的部署类任务以
-   `SITE=<站点>` 透传。cert-tool / licensegen 本就吃 `--config`，cert 系列任务
-   以 SITE 解析为 `ops/sites/<站点>/cert.yaml`。
+2. **参数化**：`deploy_ssh.sh` 支持 `AIFORMLY_CONFIG_DIR`（缺省 `config/`，向后兼容；
+   `scripts/deploy_ssh.sh:117-122`），Taskfile 的部署类任务以 `SITE=<站点>` 透传为该变量。
+   **巡检/拉备份两个脚本不吃这个变量**：`ops_status.sh` 与 `ops_backup_pull.sh` 自己按站点
+   解析上下文——每站点优先 `ops/sites/<站点>/{cert.yaml,server.yaml}`，缺失回落 `config/`
+   （`scripts/ops_status.sh:36-39,109-116`、`scripts/ops_backup_pull.sh:28-42`），
+   配置解析统一走 `cmd/sitecfg`（预编译 `bin/sitecfg` 优先，回落 `go run`）。
+   cert-tool / licensegen 本就吃 `--config`，cert 系列任务以 SITE 解析为
+   `ops/sites/<站点>/cert.yaml`。
 3. **证书材料按站隔离**：脚手架生成站点 cert.yaml 时把 `paths.*` 与
    `windows_client.*.output` 改写到 `ops/sites/<站点>/certs|artifacts/`——
    各站 CA/服务端证书/安装器互不覆盖（`ops/*/certs/` gitignored）；
@@ -87,10 +93,10 @@ P0 改造（已落地）：
 | `site:rollback` | 版本回滚（软链切换；语义见 §6.3） | 已建成 |
 | `site:upgrade` | 编排动词 = backup → deploy:app → verify | 已建成（task site:upgrade） |
 | `site:key:backup` | 站点 CA 私钥 age 加密备份 + 回验 | 已建成（ops_key_backup.sh） |
-| `site:maintain` | VACUUM / 孤儿清扫 / 审计清理触发 | **规划中**（维护 API 已有，运维入口待接） |
+| `site:maintain` | VACUUM / 孤儿清扫 / 审计清理触发 | 已建成（`scripts/site_maintain.sh` + `task site:maintain SITE=<站点>`）：经既有 deploy SSH 账号在服务器本机调维护 API（`POST /api/maintenance/db/vacuum`、`/uploads/purge-orphans`、`/audit-logs/purge`、`/db/wal-checkpoint`、`/db/check`、`/search/rebuild`，均需矩阵 `system.admin`），不新增网络暴露面；服务非 active 或 health 不 ok 时拒绝执行；全部动作幂等 |
 | `site:status` / `license:due` | 单站深查 / 全群到期台账 | 已建成（deploy:status / license:due） |
-| `ops:status` | 全群巡检：台账 + SSH 探活合并表（按站点解析凭据），异常 exit 1 | 已建成 |
-| `SITE=all` 批量 | 仅**只读动词**（status/due/备份校验）；写动词禁止批量 | **P3 规划中** |
+| `ops:status` | 全群巡检：台账 + SSH 探活合并表（按站点解析凭据） | 已建成（退出码 0 正常/1 预警/2 临界/3 不可读，见 ops_manual §2） |
+| `SITE=all` 批量 | 仅**只读动词**（status/verify/due/备份拉回）；写动词禁止批量 | 已建成（`scripts/site_batch.sh` 逐站点表格 + `scripts/site_guard.sh` 白名单）：写动词遇 `SITE=all` **报错退出**，不会静默回落 `config/` |
 
 选项约定：`--dry-run` 全动词透传（deploy_ssh.sh 已支持）；变更类动词带 prompt
 确认；每个变更动词后强制 verify 门禁（失败 exit 1）。
@@ -123,6 +129,27 @@ forward-only。因此：
 - 破坏性迁移（删列/改类型）的版本在发布说明中**显式标注「不可直接回滚」**，
   回滚必须恢复升级前 DB 快照（deploy:app 已自动生成）。
 
+**执行现状**：
+
+- additive-only 已由 **CI 门禁强制**：`scripts/check_migrations.sh`（接入
+  `.github/workflows/ci.yml`）跨迁移累积表结构模型，拦截 `drop_column` /
+  `rename_column` / `rename_table`（源表已存在）/ `drop_table`（非同迁移内重建）/
+  `rebuild_drops_column` / `notnull_no_default`。**放行** `*_new|old|backup` 工件
+  与同文件自建自删的表——因此 0011/0015/0026 这类「建新表→复制→DROP→RENAME」
+  的合法重建不会被误报。本地可用 `sh scripts/check_migrations.sh` 预检。
+- **基线**（`AIFORMLY_MIGRATION_BASELINE`，缺省 `0025`）：基线及之前的迁移视为
+  历史、不做破坏性检查——项目尚未部署，`0004` 按设计整体移除 RBAC 四表是既成事实，
+  不需要逐条手写豁免理由。基线**之后**的迁移（含当前最新 0026 与今后新增的）必然受检。
+  首次真正部署后若要放宽基线必须评审：基线之后的历史已不可再改。
+- 「只加列/表，不改删」的字面口径不适用于表重建：`0026` 为去掉写死的角色 CHECK
+  重建了 `users` 与 `role_module_permissions`（数据不丢，结构上是 DROP + RENAME）。
+  真正判断依据是**「旧二进制能否跑新 schema」**——0026 新增 `roles` 表与
+  `registry_types.archived` 列，旧二进制不认识 `archived`（归档/停用类型的历史
+  可读性会退回旧口径），故该版本按「不可直接回滚」处理：走 §5.4 恢复升级前
+  DB 快照，而非只切软链。
+- `deploy:rollback` 现在**显式打印**「数据库未回滚」+ 库已应用迁移与目标二进制
+  内嵌清单的差异 + 快照位置与恢复命令，不再静默留下更新的 schema。
+
 ## 7. 全生命周期政策（四条硬约定）
 
 1. **有效期**：CA 10 年 / 服务端证书 1 年（cert:rotate 常态轮换，CA 重建为例外流程）；
@@ -149,7 +176,7 @@ forward-only。因此：
 | 视图 | 命令 | 回答的问题 | 语义 |
 |---|---|---|---|
 | 到期台账 | `task license:due` | 谁的 license/证书快到期？ | 剩余天数；≤90 天提示续期 |
-| 站点健康 | `task ops:status` | 谁不可达/服务异常/版本落后？ | FAIL（不可达/服务非 active/授权或证书过期）→ exit 1；WARN（license ≤90 天、证书 ≤30 天）仅提示 |
+| 站点健康 | `task ops:status` | 谁不可达/服务异常/版本落后？ | CRITICAL（不可达/服务非 active/授权或证书过期/配置解析失败）→ exit 2；WARNING（license ≤90 天、证书 ≤30 天）→ exit 1；台账不可读或无站点 → exit 3（UNKNOWN，绝不降级为 OK） |
 | 单站深查 | `task deploy:status SITE=...` | 这站现在什么版本/证书/最近备份？ | 只读 |
 
 `ops:status` 对比台账 deployed.version 与 release/ 最新构建可标出版本漂移；
@@ -159,20 +186,21 @@ cron 每日跑前两个视图即构成无人值守巡检（手册见 docs/ops_ma
 
 | 期 | 内容 | 状态 |
 |---|---|---|
-| P0 | ops/sites/<site>/ 建档补全（cert/server/app.yaml + artifacts/，证书材料按站隔离）；`AIFORMLY_CONFIG_DIR` 参数化；`deploy:config` 动词；Taskfile SITE 透传 | **已完成**（2026-12-04） |
+| P0 | ops/sites/<site>/ 建档补全（cert/server/app.yaml + artifacts/，证书材料按站隔离）；`AIFORMLY_CONFIG_DIR` 参数化（仅 deploy_ssh.sh）；`deploy:config` 动词；Taskfile SITE 透传 | **已完成**（2026-12-04） |
 | P1 | 备份 systemd timer（server.yaml backup 段）+ `deploy:backup` + `ops:backup:pull` | **已完成**（2026-12-04） |
 | P2 | 台账自动回写（license/cert/deploy 域）+ `site:key:backup` + `site:upgrade` 编排 | **已完成**（2026-12-04） |
-| P3 | staging VM 全流程演练（deploy:all → verify → rollback → verify）；`SITE=all` 只读批量 | 待办（需 staging 主机） |
-| 后续 | `site:maintain` 维护入口（VACUUM/清扫 API 已有，待定运维凭据方式） | 待办 |
+| P3 | staging VM 全流程演练（deploy:all → verify → rollback → verify）；`SITE=all` 只读批量 | `SITE=all` **已完成**；staging 演练待办（需 staging 主机） |
+| 后续 | `site:maintain` 维护入口（VACUUM/清扫 API 已有） | **已完成**（`scripts/site_maintain.sh`；凭据方案：复用 deploy SSH 账号 + 站点专用运维账号短会话） |
+| 后续 | 破坏性迁移 CI 门禁（拒绝 DROP/改类型类迁移）+ 回滚提示 | **已完成**（`scripts/check_migrations.sh` 接入 CI；回滚输出显式声明「数据库未回滚」+ 快照位置与恢复命令） |
 
 ## 10. 明确不做（复杂度护栏）
 
 - 不拆前端独立部署（买粒度卖原子性）
 - 不上 Ansible/Terraform（单二进制 + SQLite 体量，bash + Taskfile 薄封装够用）
 - 生产不上 Docker（已拍板；离线站点镜像分发链是纯新增运维面）
-- 不做完整 site_ctx 解析层（CONFIG_DIR 参数化即全部，第 3 个站点再演进）
+- 不做完整 site_ctx 解析层（deploy 侧 CONFIG_DIR 参数化 + 巡检侧按站点目录解析即全部，第 3 个站点再演进）
 - 不做站点间 migrate（真实需求出现再做；导出 Excel 已可应急搬数据）
-- 不按站点混用底座；写动词不批量（支持矩阵爆炸是运维债务之源）
+- 不按站点混用底座；写动词不批量（支持矩阵爆炸是运维债务之源）——Taskfile 确实没有任何写动词循环
 
 ## 11. 相关文档
 

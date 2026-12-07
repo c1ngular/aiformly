@@ -83,6 +83,10 @@ directories:
   backups: "/var/backups/aiformly"
   certificates: "/opt/aiformly/certs"
   keys: "/etc/aiformly/keys"
+  # 应用日志走 stderr → systemd journal（见 config/app.yaml 注释，无 logging 配置段），
+  # 本目录不由应用写入；预置为运维保留位（重定向日志、core dump 等）。
+  # deploy:system 的 ensure_dir 与 sitecfg check 均要求此键存在，缺失会让供给失败。
+  logs: "/var/log/aiformly"
 
 # 文件权限
 permissions:
@@ -92,6 +96,7 @@ permissions:
   backups: "0700"
   certificates: "0750"
   private_key: "0600"
+  logs: "0750"
 
 # systemd 服务
 service:

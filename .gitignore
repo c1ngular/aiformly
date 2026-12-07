@@ -15,12 +15,13 @@ cmd/ca-windows-client-installer/ca.crt
 cmd/ca-windows-client-uninstaller/ca.crt
 
 # 授权签发私钥与站点密钥：本地持有，不入库（docs/license_design.md §7）
-ops/*/keys/
+# 站点密钥与分发产物：ops/ 下任意深度的 keys/ artifacts/ certs/ 一律不入库。
+# 原先只写 ops/*/keys/（单层），实际站点在 ops/sites/<站点>/keys/（两层），
+# git check-ignore 实测不覆盖——站点 CA 私钥与签发产物有入库风险。
+ops/**/keys/
+ops/**/artifacts/
+ops/**/certs/
 ops/vendor-key/
-
-# 站点本地证书材料与分发产物（多站点上下文隔离，docs/multisite_ops_design.md §4）
-ops/*/certs/
-ops/*/artifacts/
 
 # ops 机拉回的站点备份归档（task ops:backup:pull）
 ops/backups/

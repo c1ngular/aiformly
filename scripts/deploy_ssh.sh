@@ -16,7 +16,9 @@
 #   app       部署新版本: 上传 → SHA256 → DB 快照 → 原子切换 → 验证 → 失败回滚
 #   config    仅推送运行配置 app.yaml（备份旧配置 → 替换 → 重启 → 校验，不动版本）
 #   backup    手动触发一次远端 DB 快照（同 app 部署前的快照）
-#   rollback  回滚（--version 指定目标版本，缺省自动选上一版本）
+#   rollback  回滚（--version 指定目标版本，缺省自动选上一版本）；
+#             只切换 releases/current 软链，**不回滚数据库**（迁移 forward-only），
+#             输出会显式说明库未回滚、快照位置与恢复方式
 #   status    只读: 当前版本、证书有效期、服务健康、最近备份
 #   verify    只读: 部署后校验（服务/health/证书/私钥/sshd/防火墙），失败 exit 1
 #   logs      只读: 服务日志（journalctl，参数透传，如 -f / -n 100）
@@ -24,6 +26,14 @@
 #   --dry-run          打印将执行的操作，不做任何变更
 #   --release <目录>   app 指定 Release Bundle（缺省取最新的）
 #   --version <v>      rollback 指定目标版本
+#
+# 环境变量:
+#   AIFORMLY_CONFIG_DIR  站点配置目录（缺省 config/）
+#   AIFORMLY_CLI_ARGS    CLI 参数透传（Taskfile 用它代替 {{.CLI_ARGS}} 插值，
+#                        避免参数里的空格/元字符被 shell 二次解释；本脚本用
+#                        set -f + 空白分词还原成位置参数）
+#   AIFORMLY_SITECFG     预编译的 sitecfg 二进制路径（缺省 bin/sitecfg，再回落
+#                        go run ./cmd/sitecfg；YAML 解析与校验统一由它负责）
 #
 # 多站点用法（Taskfile 已透传 SITE）: task deploy:app SITE=<站点>
 # 证书材料路径取 cert.yaml paths 段——站点 cert.yaml 的 paths 指向
@@ -51,42 +61,48 @@ case "$CMD" in
     *) usage >&2; exit 2 ;;
 esac
 
-# logs 子命令的参数整体透传给远端 journalctl，不走全局选项解析
-LOG_ARGS=""
-if [ "$CMD" = "logs" ] && [ $# -gt 1 ]; then
+# CLI 参数来源：Taskfile 用环境变量 AIFORMLY_CLI_ARGS 透传（避免 {{.CLI_ARGS}}
+# 未加引号插值进命令串被 shell 二次解释）；直接调用脚本时用位置参数。
+# set -f 关闭通配展开，只做空白分词：; | & $ ` 等元字符原样保留。
+if [ -n "${AIFORMLY_CLI_ARGS:-}" ]; then
+    set -f
+    # shellcheck disable=SC2086
+    set -- $AIFORMLY_CLI_ARGS
+    set +f
+elif [ $# -gt 0 ]; then
     shift
-    LOG_ARGS="$*"
-    set --
 fi
 
 DRY_RUN=0
 RELEASE_DIR=""
 ROLLBACK_VERSION=""
 SHA256=""
-[ $# -gt 0 ] && shift
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --dry-run) DRY_RUN=1 ;;
-        --release)
-            if [ $# -lt 2 ]; then
-                echo "错误: --release 需要目录参数" >&2
-                exit 2
-            fi
-            RELEASE_DIR=$2
-            shift
-            ;;
-        --version)
-            if [ $# -lt 2 ]; then
-                echo "错误: --version 需要版本参数" >&2
-                exit 2
-            fi
-            ROLLBACK_VERSION=$2
-            shift
-            ;;
-        *) echo "未知选项: $1" >&2; exit 2 ;;
-    esac
-    shift
-done
+# logs 子命令的参数整体透传给远端 journalctl，不走全局选项解析
+if [ "$CMD" != "logs" ]; then
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) DRY_RUN=1 ;;
+            --release)
+                if [ $# -lt 2 ]; then
+                    echo "错误: --release 需要目录参数" >&2
+                    exit 2
+                fi
+                RELEASE_DIR=$2
+                shift
+                ;;
+            --version)
+                if [ $# -lt 2 ]; then
+                    echo "错误: --version 需要版本参数" >&2
+                    exit 2
+                fi
+                ROLLBACK_VERSION=$2
+                shift
+                ;;
+            *) echo "未知选项: $1" >&2; exit 2 ;;
+        esac
+        shift
+    done
+fi
 
 # 校验和工具（macOS/Linux 通吃）
 if command -v sha256sum >/dev/null 2>&1; then
@@ -101,6 +117,8 @@ fi
 # ==========================================
 # 配置解析（零硬编码：全部来自 cert.yaml / server.yaml）
 # 站点上下文：AIFORMLY_CONFIG_DIR（缺省 config/，多站点 = ops/sites/<站点>/）
+# YAML 解析统一交给 cmd/sitecfg（结构化解析 + 校验 + 单引号安全输出），
+# 彻底取代旧的 awk sv_get/sv_list —— 后者在缩进变化时静默返回空值。
 # ==========================================
 
 CONFIG_DIR="${AIFORMLY_CONFIG_DIR:-config}"
@@ -109,77 +127,24 @@ if [ ! -f "$CONFIG_DIR/cert.yaml" ]; then
     exit 1
 fi
 
-# cert_path <paths 段键>: cert.yaml paths 段的相对路径（如 server_cert → certs/https/server.crt）
-cert_path() {
-    awk -v field="$1" '
-        /^paths:/ { inp = 1; next }
-        inp && /^[^ \t#]/ { inp = 0 }
-        inp && $1 == field":" {
-            v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
-            print v; exit
-        }
-    ' "$CONFIG_DIR/cert.yaml"
+# sitecfg_run <参数...>: 优先预编译二进制（运维机无需 Go 工具链与模块缓存，
+# 也省掉每次 go run 的编译延迟），其次回落 go run（开发机/首次使用）。
+sitecfg_run() {
+    _root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd) || return 1
+    if [ -n "${AIFORMLY_SITECFG:-}" ]; then
+        "$AIFORMLY_SITECFG" "$@"
+    elif [ -x "$_root/bin/sitecfg" ]; then
+        "$_root/bin/sitecfg" "$@"
+    else
+        (cd "$_root" && go run ./cmd/sitecfg "$@")
+    fi
 }
 
-# deploy_field <字段>: cert.yaml deploy 段的标量值
-deploy_field() {
-    awk -v field="$1" '
-        /^deploy:/ { indeploy=1; next }
-        indeploy && /^[^ \t#]/ { indeploy=0 }
-        indeploy && $1==field":" {
-            v=$0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
-            print v; exit
-        }
-    ' "$CONFIG_DIR/cert.yaml"
-}
+# 先校验再取值：任一必填键缺失/非绝对路径/安全项缺失都在发出任何远端命令前失败。
+sitecfg_run check --dir "$CONFIG_DIR" || exit 1
+SITECFG_ENV=$(sitecfg_run env --dir "$CONFIG_DIR") || exit 1
+eval "$SITECFG_ENV"
 
-# sv_get <点分路径> [字段]: server.yaml 标量值（基于缩进的通用解析）
-# 两种等价用法: sv_get service.user 或 sv_get service user
-sv_get() {
-    want="$1"
-    if [ $# -gt 1 ]; then want="$1.$2"; fi
-    awk -v want="$want" '
-        function full() { s=path[1]; for (i=2; i<=n; i++) s=s"."path[i]; return s }
-        {
-            if ($0 ~ /^[ \t]*#/ || $0 !~ /:/) next
-            match($0, /^[ \t]*/); indent=RLENGTH
-            key=$0; sub(/^[ \t]*/, "", key); sub(/:.*/, "", key)
-            while (n > 0 && ind[n] >= indent) n--
-            rest=$0; sub(/^[ \t]*[^:]+:[ \t]*/, "", rest); sub(/[ \t]*#.*/, "", rest); gsub(/"/, "", rest)
-            path[++n]=key; ind[n]=indent
-            if (full() == want && rest != "") { print rest; exit }
-        }
-    ' "$CONFIG_DIR/server.yaml"
-}
-
-# sv_list <点分路径>: server.yaml 列表项（空格连接）
-sv_list() {
-    awk -v want="$1" '
-        function full() { s=path[1]; for (i=2; i<=n; i++) s=s"."path[i]; return s }
-        {
-            if ($0 ~ /^[ \t]*#/) next
-            match($0, /^[ \t]*/); indent=RLENGTH
-            line=$0; sub(/^[ \t]*/, "", line)
-            if (collect && indent > collect_indent && line ~ /^-/) {
-                item=line; sub(/^-[ \t]*/, "", item); sub(/[ \t]*#.*/, "", item); gsub(/"/, "", item)
-                if (item != "") printf "%s ", item
-                next
-            }
-            if ($0 !~ /:/) next
-            if (collect && indent <= collect_indent) collect=0
-            key=$0; sub(/^[ \t]*/, "", key); sub(/:.*/, "", key)
-            while (n > 0 && ind[n] >= indent) n--
-            path[++n]=key; ind[n]=indent
-            if (full() == want) { collect=1; collect_indent=indent }
-        }
-    ' "$CONFIG_DIR/server.yaml"
-    echo ""
-}
-
-DEPLOY_HOST=$(deploy_field host)
-DEPLOY_PORT=$(deploy_field port)
-DEPLOY_USER=$(deploy_field user)
-DEPLOY_KEY=$(deploy_field ssh_key)
 SSH_KEY=${DEPLOY_KEY/#\~/$HOME}
 
 if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
@@ -191,33 +156,86 @@ SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -p $DEPLOY_PORT -i $SSH_KEY"
 SCP_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -P $DEPLOY_PORT -i $SSH_KEY"
 REMOTE="$DEPLOY_USER@$DEPLOY_HOST"
 
-# 供给值（server.yaml）
-SVC_NAME=$(sv_get service name)
-SVC_USER=$(sv_get service user)
-SVC_GROUP=$(sv_get service group)
-SVC_RESTART=$(sv_get service restart)
-SVC_RESTART_SEC=$(sv_get service restart_sec)
-APP_DIR=$(sv_get directories.application)
-CONF_DIR=$(sv_get directories.configuration)
-DATA_DIR=$(sv_get directories.data)
-LOGS_DIR=$(sv_get directories.logs)
-BACKUP_DIR=$(sv_get directories.backups)
-CERTS_DIR=$(sv_get directories.certificates)
-KEYS_DIR=$(sv_get directories.keys)
-MGT_CIDRS=$(sv_list network.management_cidrs)
-APP_CIDRS=$(sv_list network.application_cidrs)
-ZONE=$(sv_get network.firewall.zone)
-PORT_SSH=$(sv_get network.ports ssh)
-PORT_HTTP=$(sv_get network.ports http)
-PORT_HTTPS=$(sv_get network.ports https)
-ADMIN_USER=$(sv_get users.admin.name)
-PERM_APP=$(sv_get permissions.application)
-PERM_CONF=$(sv_get permissions.configuration)
-PERM_DATA=$(sv_get permissions.data)
-PERM_LOGS=$(sv_get permissions.logs)
-PERM_BACKUPS=$(sv_get permissions.backups)
-PERM_CERTS=$(sv_get permissions.certificates)
-PERM_KEY=$(sv_get permissions.private_key)
+# ==========================================
+# 供给变量断言（第二层）：sitecfg check 之外，脚本自身再确认关键变量可用。
+# 目录变量为空时远端 `ln -sfn ... "$APP_DIR/.current.new"` 会写到文件系统根，
+# `sudo mkdir -p ""` 之类也会失败；这里在任何远端命令之前拦下。
+# ==========================================
+
+assert_abs_dir() { # $1=变量名 $2=值
+    if [ -z "$2" ]; then
+        echo "错误: $1 为空（server.yaml 缺少对应键或解析失败），拒绝执行远端命令" >&2
+        exit 1
+    fi
+    case "$2" in
+        /*) ;;
+        *) echo "错误: $1 必须是绝对路径，当前为: $2" >&2; exit 1 ;;
+    esac
+    if [ "$2" = "/" ]; then
+        echo "错误: $1 不能是根目录 /" >&2
+        exit 1
+    fi
+}
+
+assert_nonempty() { # $1=变量名 $2=值
+    if [ -z "$2" ]; then
+        echo "错误: $1 为空（server.yaml/cert.yaml 缺少对应键或解析失败），拒绝执行远端命令" >&2
+        exit 1
+    fi
+}
+
+assert_abs_dir APP_DIR "$APP_DIR"
+assert_abs_dir CONF_DIR "$CONF_DIR"
+assert_abs_dir DATA_DIR "$DATA_DIR"
+assert_abs_dir LOGS_DIR "$LOGS_DIR"
+assert_abs_dir BACKUP_DIR "$BACKUP_DIR"
+assert_abs_dir CERTS_DIR "$CERTS_DIR"
+assert_abs_dir KEYS_DIR "$KEYS_DIR"
+assert_nonempty SVC_NAME "$SVC_NAME"
+assert_nonempty SVC_USER "$SVC_USER"
+assert_nonempty SVC_GROUP "$SVC_GROUP"
+assert_nonempty ADMIN_USER "$ADMIN_USER"
+assert_nonempty PORT_SSH "$PORT_SSH"
+assert_nonempty PORT_HTTP "$PORT_HTTP"
+assert_nonempty PORT_HTTPS "$PORT_HTTPS"
+assert_nonempty ZONE "$ZONE"
+assert_nonempty MGT_CIDRS "$MGT_CIDRS"
+assert_nonempty APP_CIDRS "$APP_CIDRS"
+
+# ==========================================
+# 远端临时目录与本地兜底清理
+# 远端脚本自带 `trap 'rm -rf "$td"' EXIT`，但本地 scp 失败时 set -e 会让本地脚本
+# 立刻退出，远端 trap 永不触发 —— /tmp 下会残留含私钥的目录。这里本地兜底：
+# 记录待清理目录，EXIT 时 SSH 进去删除；远端脚本跑完后清空记录。
+# ==========================================
+
+PENDING_REMOTE_TMP=""
+LOCAL_SCRIPT=""
+REMOTE_TMP=""
+
+# remote_mktemp: 在远端建临时目录，结果写入 REMOTE_TMP 并记录到 PENDING_REMOTE_TMP。
+# 必须直接调用（不能放进命令替换）：子 shell 里的记录传不回父 shell，兜底清理会失效。
+remote_mktemp() {
+    REMOTE_TMP=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
+    case "$REMOTE_TMP" in
+        /tmp/*|/var/tmp/*) ;;
+        *) echo "错误: 远端 mktemp -d 返回异常路径: $REMOTE_TMP" >&2; exit 1 ;;
+    esac
+    PENDING_REMOTE_TMP=$REMOTE_TMP
+}
+
+local_cleanup() {
+    rc=$?
+    if [ -n "$LOCAL_SCRIPT" ]; then
+        rm -f "$LOCAL_SCRIPT" || true
+    fi
+    if [ -n "$PENDING_REMOTE_TMP" ]; then
+        echo "清理远端临时目录: $PENDING_REMOTE_TMP" >&2
+        ssh $SSH_OPTS "$REMOTE" "rm -rf '$PENDING_REMOTE_TMP'" >/dev/null 2>&1 || true
+    fi
+    exit "$rc"
+}
+trap local_cleanup EXIT
 
 # ==========================================
 # 生成远端安装文件内容（本地生成，base64 传给远端，规避引号问题）
@@ -239,8 +257,6 @@ EOF
 SUDOERS_CONTENT=$(printf '%s\n' "$SUDOERS_CONTENT" | sed "s/ADMIN_PLACEHOLDER/$ADMIN_USER/")
 
 # systemd 单元（安全项全部来自 server.yaml service.security）
-RW_PATHS=$(sv_list service.security.read_write_paths)
-RW_PATHS=${RW_PATHS% }
 UNIT_CONTENT=$(cat <<EOF
 [Unit]
 Description=AIFormly
@@ -256,17 +272,17 @@ WorkingDirectory=$APP_DIR/current
 ExecStart=$APP_DIR/current/aiformly -config $CONF_DIR/app.yaml
 Restart=$SVC_RESTART
 RestartSec=$SVC_RESTART_SEC
-NoNewPrivileges=$(sv_get service.security no_new_privileges)
-PrivateTmp=$(sv_get service.security private_tmp)
-PrivateDevices=$(sv_get service.security private_devices)
-ProtectSystem=$(sv_get service.security protect_system)
-ProtectHome=$(sv_get service.security protect_home)
-ProtectKernelTunables=$(sv_get service.security protect_kernel_tunables)
-ProtectKernelModules=$(sv_get service.security protect_kernel_modules)
-ProtectControlGroups=$(sv_get service.security protect_control_groups)
-RestrictSUIDSGID=$(sv_get service.security restrict_suid_sgid)
-LockPersonality=$(sv_get service.security lock_personality)
-RestrictRealtime=$(sv_get service.security restrict_realtime)
+NoNewPrivileges=$SEC_NO_NEW_PRIVILEGES
+PrivateTmp=$SEC_PRIVATE_TMP
+PrivateDevices=$SEC_PRIVATE_DEVICES
+ProtectSystem=$SEC_PROTECT_SYSTEM
+ProtectHome=$SEC_PROTECT_HOME
+ProtectKernelTunables=$SEC_PROTECT_KERNEL_TUNABLES
+ProtectKernelModules=$SEC_PROTECT_KERNEL_MODULES
+ProtectControlGroups=$SEC_PROTECT_CONTROL_GROUPS
+RestrictSUIDSGID=$SEC_RESTRICT_SUID_SGID
+LockPersonality=$SEC_LOCK_PERSONALITY
+RestrictRealtime=$SEC_RESTRICT_REALTIME
 ReadWritePaths=$RW_PATHS
 # 绑定 80/443 特权端口所需（应用以非 root 运行）
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -278,12 +294,7 @@ EOF
 )
 
 # SSH 加固 drop-in（openEuler sshd 默认 Include sshd_config.d/*.conf）
-SSH_ROOT=$(sv_get ssh permit_root_login)
-SSH_ROOT=${SSH_ROOT/false/no}; SSH_ROOT=${SSH_ROOT/true/yes}
-SSH_PWD=$(sv_get ssh.authentication password)
-SSH_PWD=${SSH_PWD/false/no}; SSH_PWD=${SSH_PWD/true/yes}
-ALLOW_USERS=$(sv_list ssh.allow_users)
-ALLOW_USERS=${ALLOW_USERS% }
+# SSH_ROOT/SSH_PWD 已由 sitecfg 规范化为 sshd 接受的 yes/no。
 SSHD_CONTENT=$(cat <<EOF
 # 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
 # 仅在确认密钥登录可用后安装（server.yaml: apply_hardening_after_key_test）
@@ -300,10 +311,7 @@ LIMITS_CONTENT=$(cat <<'EOF'
 EOF
 )
 
-# 每日备份 timer（server.yaml backup 段；缺省启用、03:30、保留 30 天）
-BK_ENABLED=$(sv_get backup enabled); BK_ENABLED=${BK_ENABLED:-true}
-BK_SCHEDULE=$(sv_get backup schedule); BK_SCHEDULE=${BK_SCHEDULE:-"*-*-* 03:30:00"}
-BK_RETENTION=$(sv_get backup retention_days); BK_RETENTION=${BK_RETENTION:-30}
+# 每日备份 timer（server.yaml backup 段；缺省值由 sitecfg 补齐：启用、03:30、保留 30 天）
 BAK_SERVICE_CONTENT=$(cat <<EOF
 # 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）
 [Unit]
@@ -339,9 +347,12 @@ EOF
 # preflight
 # ==========================================
 
+PREFLIGHT_DONE=0
 run_preflight() {
+    # all 子命令会依次走 system/certs/app 三个阶段，只读探活一次即可。
+    [ "$PREFLIGHT_DONE" = 1 ] && return 0
     echo "== preflight（${REMOTE}）=="
-    if [ "$(sv_get deployment require_ssh_key)" = "true" ] && [ ! -f "$SSH_KEY" ]; then
+    if [ "$REQUIRE_SSH_KEY" = "true" ] && [ ! -f "$SSH_KEY" ]; then
         echo "错误: SSH 私钥不存在: $SSH_KEY" >&2
         exit 1
     fi
@@ -362,6 +373,7 @@ run_preflight() {
             fi
 CHECKS
     echo "preflight 通过。"
+    PREFLIGHT_DONE=1
 }
 
 # ==========================================
@@ -396,11 +408,11 @@ build_system_script() {
         printf 'PORT_SSH=%q\n' "$PORT_SSH"
         printf 'PORT_HTTP=%q\n' "$PORT_HTTP"
         printf 'PORT_HTTPS=%q\n' "$PORT_HTTPS"
-        printf 'AIFORMLY_SHELL=%q\n' "$(sv_get users.application.shell)"
-        printf 'AIFORMLY_CREATE=%q\n' "$(sv_get users.application.create)"
-        printf 'SELINUX_AUTO=%q\n' "$(sv_get selinux change_mode_automatically)"
-        printf 'CORE_DUMPS_DISABLE=%q\n' "$(sv_get hardening disable_core_dumps)"
-        printf 'SSHD_MODIFY=%q\n' "$(sv_get hardening modify_ssh_config)"
+        printf 'AIFORMLY_SHELL=%q\n' "$AIFORMLY_SHELL"
+        printf 'AIFORMLY_CREATE=%q\n' "$AIFORMLY_CREATE"
+        printf 'SELINUX_AUTO=%q\n' "$SELINUX_AUTO"
+        printf 'CORE_DUMPS_DISABLE=%q\n' "$CORE_DUMPS_DISABLE"
+        printf 'SSHD_MODIFY=%q\n' "$SSHD_MODIFY"
         printf 'SUDOERS_B64=%s\n' "$(printf '%s' "$SUDOERS_CONTENT" | base64)"
         printf 'UNIT_B64=%s\n' "$(printf '%s' "$UNIT_CONTENT" | base64)"
         printf 'SSHD_B64=%s\n' "$(printf '%s' "$SSHD_CONTENT" | base64)"
@@ -477,7 +489,7 @@ echo "-- systemd 单元 --"
 changed=0
 ensure_file "$UNIT_B64" "/etc/systemd/system/$SVC_NAME.service" root root 0644 ""
 if [ "$BK_ENABLED" = "true" ]; then
-    echo "-- 每日备份 timer（$BK_SCHEDULE，保留 $BK_RETENTION 天）--"
+    echo "-- 每日备份 timer（${BK_SCHEDULE}，保留 $BK_RETENTION 天）--"
     ensure_file "$BAK_SERVICE_B64" "/etc/systemd/system/$SVC_NAME-backup.service" root root 0644 ""
     ensure_file "$BAK_TIMER_B64" "/etc/systemd/system/$SVC_NAME-backup.timer" root root 0644 ""
 fi
@@ -552,22 +564,50 @@ build_certs_script() {
         printf 'APP_DIR=%q\n' "$APP_DIR"
         printf 'UPLOAD_DIR=%q\n' "$CERT_UPLOAD_DIR"
         printf 'LOCAL_FP=%q\n' "$CERT_FP"
-        printf 'VERIFY_FLAG=%q\n' "$(sv_get deployment verify_https_after_install)"
+        printf 'VERIFY_FLAG=%q\n' "$VERIFY_FLAG"
         cat <<'REMOTE'
 set -eu
 td=$UPLOAD_DIR
-trap 'rm -rf "$td"' EXIT
+archive_dir=""
+
+# 失败回滚：归档之后任何一步失败（安装/重启/health/指纹）都必须把旧证书放回去，
+# 否则 $CERTS_DIR 下没有证书，服务下次重启直接起不来，且现场只剩归档副本。
+restore_certs() {
+    [ -n "$archive_dir" ] || return 0
+    echo "-- 回滚证书（从 $archive_dir 恢复）--" >&2
+    for f in server.crt server.key; do
+        if [ -f "$archive_dir/$f" ]; then
+            sudo mv "$archive_dir/$f" "$CERTS_DIR/$f" || true
+        fi
+    done
+    sudo chown "$SVC_USER:$SVC_GROUP" "$CERTS_DIR/server.crt" "$CERTS_DIR/server.key" 2>/dev/null || true
+    sudo chmod 600 "$CERTS_DIR/server.crt" "$CERTS_DIR/server.key" 2>/dev/null || true
+    if [ -x "$APP_DIR/current/aiformly" ]; then
+        sudo systemctl restart "$SVC_NAME" || true
+    fi
+}
+
+cleanup() {
+    rc=$?
+    rm -rf "$td" || true
+    if [ "$rc" -ne 0 ]; then
+        restore_certs
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT
 
 echo "-- 归档旧证书 --"
 if [ -f "$CERTS_DIR/server.crt" ] || [ -f "$CERTS_DIR/server.key" ]; then
     ts=$(date -u +%Y%m%dT%H%M%S)
-    sudo mkdir -p "$CERTS_DIR/archive/$ts"
+    archive_dir="$CERTS_DIR/archive/$ts"
+    sudo mkdir -p "$archive_dir"
     for f in server.crt server.key; do
         if [ -f "$CERTS_DIR/$f" ]; then
-            sudo mv "$CERTS_DIR/$f" "$CERTS_DIR/archive/$ts/$f"
+            sudo mv "$CERTS_DIR/$f" "$archive_dir/$f"
         fi
     done
-    echo "  [set] 旧证书已归档到 $CERTS_DIR/archive/$ts"
+    echo "  [set] 旧证书已归档到 $archive_dir"
 else
     echo "  [ok] 无旧证书"
 fi
@@ -585,6 +625,13 @@ if [ -x "$APP_DIR/current/aiformly" ]; then
     sudo systemctl is-active --quiet "$SVC_NAME" \
         && echo "  [ok] $SVC_NAME 已重启并运行" \
         || { echo "错误: $SVC_NAME 重启后未运行" >&2; exit 1; }
+    # 服务健康才算成功：仅 is-active 不足以证明新证书可用
+    health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null \
+        || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || true)
+    case "$health" in
+        *'"status":"ok"'*) echo "  [ok] health: $health" ;;
+        *) echo "错误: health 校验失败: ${health:-无响应}" >&2; exit 1 ;;
+    esac
 else
     echo "  [skip] 应用尚未部署（$APP_DIR/current 不存在），证书将在 app 部署后生效"
     exit 0
@@ -596,11 +643,6 @@ if [ "$VERIFY_FLAG" != "true" ]; then
 fi
 
 echo "-- 在线校验 --"
-health() {
-    curl -sk https://127.0.0.1/api/health 2>/dev/null \
-        || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null
-}
-echo "  health: $(health)"
 served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null \
     | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
 if [ -z "$served_fp" ]; then
@@ -650,8 +692,8 @@ build_app_script() {
         printf 'APPYAML_SHA=%q\n' "$APPYAML_SHA"
         printf 'CRT_SHA=%q\n' "$CRT_SHA"
         printf 'KEY_SHA=%q\n' "$KEY_SHA"
-        printf 'VERIFY_FLAG=%q\n' "$(sv_get deployment verify_https_after_install)"
-        printf 'ROLLBACK_FLAG=%q\n' "$(sv_get deployment rollback_on_failure)"
+        printf 'VERIFY_FLAG=%q\n' "$VERIFY_FLAG"
+        printf 'ROLLBACK_FLAG=%q\n' "$ROLLBACK_FLAG"
         cat <<'REMOTE'
 set -eu
 td=$UPLOAD_DIR
@@ -677,7 +719,7 @@ prev=""
 if [ -e "$APP_DIR/current" ]; then
     prev=$(readlink "$APP_DIR/current" || true)
 fi
-echo "  部署版本: $version（上一版本: ${prev:-无}）"
+echo "  部署版本: ${version}（上一版本: ${prev:-无}）"
 
 rollback() {
     if [ "$ROLLBACK_FLAG" != "true" ]; then
@@ -790,7 +832,7 @@ run_system() {
             echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
             cat "$script"
             rm -f "$script"
-            exit 0
+            return 0
         fi
         echo "== system（${REMOTE}）=="
         # -tt: 首次运行时允许 sudo 密码提示；白名单装好后全程免密
@@ -802,10 +844,10 @@ run_certs() {
         run_preflight
         # 本地门禁：证书存在且通过 cert-tool 校验（推送绝不签发）
         # 证书材料路径取 cert.yaml paths 段（站点上下文 = ops/sites/<站点>/certs/）
-        SRV_CRT=$(cert_path server_cert)
-        SRV_KEY=$(cert_path server_key)
+        SRV_CRT=$CERT_SERVER_CERT
+        SRV_KEY=$CERT_SERVER_KEY
         if [ ! -f "$SRV_CRT" ] || [ ! -f "$SRV_KEY" ]; then
-            echo "错误: 服务端证书/私钥缺失（$SRV_CRT / $SRV_KEY），请先执行: cert-tool https create && cert-tool https sign" >&2
+            echo "错误: 服务端证书/私钥缺失（$SRV_CRT / ${SRV_KEY}），请先执行: cert-tool https create && cert-tool https sign" >&2
             exit 1
         fi
         echo "本地校验服务端证书（链/SAN/有效期/私钥匹配）..."
@@ -813,19 +855,25 @@ run_certs() {
         CERT_FP=$(openssl x509 -in "$SRV_CRT" -noout -fingerprint -sha256 | cut -d= -f2)
         CERT_UPLOAD_DIR=""
         script=$(build_certs_script)
+        LOCAL_SCRIPT=$script
         if [ "$DRY_RUN" = 1 ]; then
             echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
             cat "$script"
             rm -f "$script"
-            exit 0
+            LOCAL_SCRIPT=""
+            return 0
         fi
         echo "== certs（${REMOTE}）=="
-        CERT_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
+        remote_mktemp
+        CERT_UPLOAD_DIR=$REMOTE_TMP
         rm -f "$script"
         script=$(build_certs_script)
+        LOCAL_SCRIPT=$script
         scp $SCP_OPTS "$SRV_CRT" "$SRV_KEY" "$REMOTE:$CERT_UPLOAD_DIR/"
         ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+        PENDING_REMOTE_TMP=""
         rm -f "$script"
+        LOCAL_SCRIPT=""
 }
 
 run_app() {
@@ -837,14 +885,18 @@ run_app() {
         fi
         echo "Release Bundle: $bundle"
         # 架构选择：远端 uname -m → Go 架构名
-        rarch=$(ssh $SSH_OPTS "$REMOTE" uname -m)
+        rarch=$(ssh $SSH_OPTS "$REMOTE" uname -m 2>/dev/null || true)
+        if [ -z "$rarch" ] && [ "$DRY_RUN" = 1 ]; then
+            echo "  [dry-run] 远端架构不可探测，按 linux/amd64 预览" >&2
+            rarch=x86_64
+        fi
         case "$rarch" in
             x86_64) garch=amd64 ;;
             aarch64) garch=arm64 ;;
-            *) echo "错误: 不支持的远端架构: $rarch" >&2; exit 1 ;;
+            *) echo "错误: 不支持的远端架构: ${rarch:-（无法探测）}" >&2; exit 1 ;;
         esac
         if [ ! -f "$bundle/aiformly-linux-$garch" ]; then
-            echo "错误: Bundle 缺少 $garch 架构二进制（$bundle）" >&2
+            echo "错误: Bundle 缺少 $garch 架构二进制（${bundle}）" >&2
             exit 1
         fi
         APP_SHA=$("$SHA256" "$bundle/aiformly-linux-$garch" | cut -d' ' -f1)
@@ -853,16 +905,20 @@ run_app() {
         KEY_SHA=$("$SHA256" "$bundle/certs/server.key" | cut -d' ' -f1)
         APP_UPLOAD_DIR=""
         script=$(build_app_script)
+        LOCAL_SCRIPT=$script
         if [ "$DRY_RUN" = 1 ]; then
             echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
             cat "$script"
             rm -f "$script"
-            exit 0
+            LOCAL_SCRIPT=""
+            return 0
         fi
-        echo "== app（${REMOTE}，linux/$garch，版本 $(cat "$bundle/VERSION")）=="
-        APP_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
+        echo "== app（${REMOTE}，linux/${garch}，版本 $(cat "$bundle/VERSION")）=="
+        remote_mktemp
+        APP_UPLOAD_DIR=$REMOTE_TMP
         rm -f "$script"
         script=$(build_app_script)
+        LOCAL_SCRIPT=$script
         scp $SCP_OPTS "$bundle/aiformly-linux-$garch" "$REMOTE:$APP_UPLOAD_DIR/aiformly"
         scp $SCP_OPTS "$bundle/app.yaml" "$bundle/VERSION" \
             "$bundle/certs/server.crt" "$bundle/certs/server.key" "$REMOTE:$APP_UPLOAD_DIR/"
@@ -871,7 +927,9 @@ run_app() {
             scp $SCP_OPTS -r "$bundle/themes" "$REMOTE:$APP_UPLOAD_DIR/"
         fi
         ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+        PENDING_REMOTE_TMP=""
         rm -f "$script"
+        LOCAL_SCRIPT=""
         # 台账回写（P2）：CONFIG_DIR 为站点目录且含 site.yaml 时更新 deployed 段
         if [ -f "$CONFIG_DIR/site.yaml" ]; then
             sh scripts/ops_writeback.sh set "$CONFIG_DIR/site.yaml" deployed.version "$(cat "$bundle/VERSION")"
@@ -934,7 +992,7 @@ health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null \
     || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
 echo "  health: $health"
 echo "$health" | grep -q '"status":"ok"' || { echo "错误: health 校验失败" >&2; exit 1; }
-echo "config 更新完成（旧配置备份: $bak）"
+echo "config 更新完成（旧配置备份: ${bak}）"
 REMOTE
     } > "$script"
     printf '%s' "$script"
@@ -944,25 +1002,31 @@ run_config() {
         run_preflight
         src="$CONFIG_DIR/app.yaml"
         if [ ! -f "$src" ]; then
-            echo "错误: 运行配置不存在: $src（多站点先 task license:init SITE=<站点> 生成并编辑）" >&2
+            echo "错误: 运行配置不存在: ${src}（多站点先 task license:init SITE=<站点> 生成并编辑）" >&2
             exit 1
         fi
         APPYAML_SHA=$("$SHA256" "$src" | cut -d' ' -f1)
         CFG_UPLOAD_DIR=""
         script=$(build_config_script)
+        LOCAL_SCRIPT=$script
         if [ "$DRY_RUN" = 1 ]; then
             echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
             cat "$script"
             rm -f "$script"
-            exit 0
+            LOCAL_SCRIPT=""
+            return 0
         fi
         echo "== config（${REMOTE}）=="
-        CFG_UPLOAD_DIR=$(ssh $SSH_OPTS "$REMOTE" mktemp -d)
+        remote_mktemp
+        CFG_UPLOAD_DIR=$REMOTE_TMP
         rm -f "$script"
         script=$(build_config_script)
+        LOCAL_SCRIPT=$script
         scp $SCP_OPTS "$src" "$REMOTE:$CFG_UPLOAD_DIR/app.yaml"
         ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
+        PENDING_REMOTE_TMP=""
         rm -f "$script"
+        LOCAL_SCRIPT=""
 }
 
 # ==========================================
@@ -974,7 +1038,7 @@ run_backup() {
         if [ "$DRY_RUN" = 1 ]; then
             echo "-- DRY-RUN: 将执行远端快照 --"
             echo "  sudo runuser -u $SVC_USER -- $APP_DIR/current/aiformly -config $CONF_DIR/app.yaml -backup"
-            exit 0
+            return 0
         fi
         echo "== backup（${REMOTE}）=="
         ssh $SSH_OPTS "$REMOTE" "sudo runuser -u '$SVC_USER' -- '$APP_DIR/current/aiformly' -config '$CONF_DIR/app.yaml' -backup"
@@ -1057,13 +1121,13 @@ health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-ce
 if echo "$health" | grep -q '"status":"ok"'; then
     echo "  [pass] health 接口"
 else
-    echo "  [FAIL] health 接口（$health）"
+    echo "  [FAIL] health 接口（${health}）"
     fail=$((fail+1))
 fi
 
 served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
 if [ -n "$served_fp" ]; then
-    echo "  [pass] HTTPS 在线证书可读（$served_fp）"
+    echo "  [pass] HTTPS 在线证书可读（${served_fp}）"
 else
     echo "  [FAIL] HTTPS 在线证书不可读"
     fail=$((fail+1))
@@ -1075,7 +1139,7 @@ case "$expiry" in
 esac
 
 cert_stat=$(sudo runuser -u "$SVC_USER" -- stat -c '%a %U' "$CERTS_DIR/server.key" 2>/dev/null || echo missing)
-check "私钥权限（0600 $SVC_USER）" "600 $SVC_USER" "$cert_stat"
+check "私钥权限（0600 ${SVC_USER}）" "600 $SVC_USER" "$cert_stat"
 db_stat=$(sudo runuser -u "$SVC_USER" -- sh -c "[ -f '$DATA_DIR/aiformly.db' ] && echo present || echo missing" 2>/dev/null || echo unknown)
 check "数据库文件" present "$db_stat"
 
@@ -1115,7 +1179,10 @@ build_rollback_script() {
     {
         printf 'APP_DIR=%q\n' "$APP_DIR"
         printf 'CONF_DIR=%q\n' "$CONF_DIR"
+        printf 'DATA_DIR=%q\n' "$DATA_DIR"
         printf 'BACKUP_DIR=%q\n' "$BACKUP_DIR"
+        printf 'SNAP_DIR=%q\n' "$SNAP_DIR"
+        printf 'BK_ENCRYPT=%q\n' "$BK_ENCRYPT"
         printf 'SVC_NAME=%q\n' "$SVC_NAME"
         printf 'SVC_USER=%q\n' "$SVC_USER"
         printf 'TARGET_VERSION=%q\n' "$ROLLBACK_VERSION"
@@ -1139,10 +1206,12 @@ fi
 curver=$(tr -d ' \t\n' < "$APP_DIR/current/VERSION" 2>/dev/null || echo 未知)
 tgtver=$(tr -d ' \t\n' < "$target/VERSION" 2>/dev/null || echo 未知)
 echo "回滚: $curver -> $tgtver"
+echo "注意: 本次只切换 releases/current 软链，数据库不回滚（迁移 forward-only）。"
 
-echo "-- DB 回滚前快照 --"
+echo "-- 回滚前快照（当前库副本，不是数据库回滚） --"
 sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/app.yaml" -backup \
-    && echo "  [ok] 快照完成" || { echo "错误: 快照失败，中止回滚" >&2; exit 1; }
+    && echo "  [ok] 快照完成（当前新 schema 库的副本，用于回滚操作本身出错时兜底）" \
+    || { echo "错误: 快照失败，中止回滚" >&2; exit 1; }
 
 ln -sfn "$target" "$APP_DIR/.rollback.new"
 sudo mv -f "$APP_DIR/.rollback.new" "$APP_DIR/current"
@@ -1153,6 +1222,63 @@ sudo systemctl is-active --quiet "$SVC_NAME" || { echo "错误: 服务启动失�
 health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
 echo "  [ok] health: $health"
 echo "回滚完成: $tgtver"
+
+# ---------- 数据库未回滚：必须让运维看见 ----------
+# 库结构仍是新版本的；旧二进制能启动（migrate.go 只补齐自己内嵌的迁移，不回退），
+# 但只要新迁移破坏了旧二进制依赖的列/表，就会在运行时才报错——回滚静默失效。
+
+db_list=""
+if command -v sqlite3 >/dev/null 2>&1; then
+    db_list=$(sudo runuser -u "$SVC_USER" -- sqlite3 "$DATA_DIR/aiformly.db" \
+        "SELECT version FROM schema_migrations ORDER BY version" 2>/dev/null || true)
+fi
+# 目标二进制内嵌的迁移清单（go:embed 的文件名以字符串形式存在于二进制中）
+tgt_list=$(grep -a -o -E '[0-9]{4}_[A-Za-z0-9_]+\.sql' "$target/aiformly" 2>/dev/null \
+    | sort -u | sed 's/\.sql$//' || true)
+
+echo
+echo "================ 数据库未回滚（务必阅读）================"
+echo "1) 数据库没有回滚：本次只把 releases/current 从 $curver 切到 ${tgtver}。"
+echo "2) 迁移是 forward-only 的：旧二进制启动时不会撤销已应用的迁移，库结构仍是新版本的。"
+if [ -n "$db_list" ] && [ -n "$tgt_list" ]; then
+    newer=$(printf '%s\n' "$db_list" | while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        printf '%s\n' "$tgt_list" | grep -qxF "$v" || printf '%s\n' "$v"
+    done)
+    if [ -n "$newer" ]; then
+        echo "3) 库比目标版本新 —— 以下迁移已应用但目标二进制内嵌集合里没有："
+        printf '%s\n' "$newer" | sed 's/^/     /'
+        echo "   若它们是 additive-only（只加列/加表），旧二进制可安全运行；"
+        echo "   若其中有任何删列/改名列/删表/收紧 NOT NULL，旧二进制会在运行时报错，"
+        echo "   必须先恢复升级前 DB 快照再起服（见 5）。"
+    else
+        echo "3) 库中已应用的迁移全部包含在目标二进制内，没有更新于目标版本的 schema。"
+    fi
+else
+    echo "3) 无法自动判定库与目标版本的迁移差异（服务器缺少 sqlite3 或无法从二进制提取清单）。"
+    echo "   请人工核对 $curver -> $tgtver 之间的迁移是否 additive-only；"
+    echo "   有任何删列/改名列/删表/收紧 NOT NULL 就必须恢复升级前快照（见 5）。"
+fi
+echo "4) 快照位置: ${SNAP_DIR}（站点 app.yaml 的 backup.directory）"
+echo "   现有快照（新→旧）:"
+sudo runuser -u "$SVC_USER" -- sh -c "ls -lt '$SNAP_DIR' 2>/dev/null | head -6 | sed 's/^/     /'" \
+    || echo "     （无）"
+echo "   注意：本次回滚前刚生成的快照是「新 schema 库」的副本，不能用来回滚数据库；"
+echo "   要用的是 deploy:app 升级前生成的那一份。"
+echo "5) 需要恢复数据库时的步骤（唯一安全路径，勿手工 cp 覆盖库文件）："
+echo "   a. 登录站点管理后台 → 系统管理 → 数据库备份 → 选中升级前快照 → 恢复"
+echo "      （等价 API: POST /api/backups/<快照名>/restore；应用内 RestoreBackup 会先校验快照可用、"
+echo "        自动生成恢复前安全备份、原子替换主库并清理 -wal/-shm）"
+echo "   b. 恢复后重启服务: sudo systemctl restart $SVC_NAME"
+echo "   c. 回到 ops 机执行: task deploy:verify SITE=<站点>"
+if [ "$BK_ENCRYPT" = "true" ]; then
+    echo "   手工覆盖 $DATA_DIR/aiformly.db 不可行：本站点快照已加密（backup-*.db.enc），"
+    echo "   解密需要 app.yaml backup.encryption_key_file 指向的密钥，且必须清理 -wal/-shm。"
+else
+    echo "   手工覆盖 $DATA_DIR/aiformly.db 不被支持：必须原子替换并清理 -wal/-shm，否则会丢已提交事务。"
+fi
+echo "6) 恢复会丢失该快照之后的所有写入——必须由运维显式决定，本脚本不会自动恢复数据库。"
+echo "=========================================================="
 REMOTE
     } > "$script"
     printf '%s' "$script"
@@ -1164,7 +1290,7 @@ run_status() {
         echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
         cat "$script"
         rm -f "$script"
-        exit 0
+        return 0
     fi
     echo "== status（${REMOTE}）=="
     ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
@@ -1177,7 +1303,7 @@ run_verify() {
         echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
         cat "$script"
         rm -f "$script"
-        exit 0
+        return 0
     fi
     echo "== verify（${REMOTE}）=="
     ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
@@ -1185,24 +1311,57 @@ run_verify() {
 }
 
 run_rollback() {
-    script=$(build_rollback_script)
-    if [ "$DRY_RUN" = 1 ]; then
-        echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
-        cat "$script"
+        # 先把「数据库不会回滚」摆在最前面：这是回滚最容易误解的一点。
+        echo "== rollback（${REMOTE}）=="
+        echo "回滚只切换 releases/current 软链并重启服务；数据库不会回滚（迁移 forward-only）。"
+        echo "若目标版本与当前版本之间存在破坏性迁移，旧二进制会在运行时才报错——"
+        echo "回滚完成后会打印库/目标版本的迁移差异、快照位置与恢复方式。"
+        # 本仓库迁移集的破坏性门禁（只读，失败不影响回滚）：给运维一个「当前代码线是否安全」的信号
+        if [ -f scripts/check_migrations.sh ]; then
+            if gate=$(sh scripts/check_migrations.sh 2>&1); then
+                echo "本仓库迁移集门禁: 通过（additive-only）"
+            else
+                echo "本仓库迁移集门禁: 存在破坏性 DDL（仅提示，不阻断回滚）"
+                printf '%s\n' "$gate" | grep '^\[FAIL\]' | sed 's/^/  /' || true
+            fi
+        fi
+        # 快照目录以站点 app.yaml 的 backup.directory 为准（server.yaml 的
+        # directories.backups 是供给目录，不一定是应用实际写快照的位置）。
+        SNAP_DIR=""
+        BK_ENCRYPT=""
+        if [ -f "$CONFIG_DIR/app.yaml" ]; then
+            SNAP_DIR=$(sitecfg_run get --file "$CONFIG_DIR/app.yaml" backup.directory 2>/dev/null || true)
+            BK_ENCRYPT=$(sitecfg_run get --file "$CONFIG_DIR/app.yaml" backup.encrypt 2>/dev/null || true)
+        fi
+        [ -n "$SNAP_DIR" ] || SNAP_DIR=$BACKUP_DIR
+        script=$(build_rollback_script)
+        if [ "$DRY_RUN" = 1 ]; then
+            echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
+            cat "$script"
+            rm -f "$script"
+            return 0
+        fi
+        ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
         rm -f "$script"
-        exit 0
-    fi
-    echo "== rollback（${REMOTE}）=="
-    ssh $SSH_OPTS "$REMOTE" sh -s < "$script"
-    rm -f "$script"
+}
+
+# sh_quote <值>: 生成远端 shell 的单引号安全引用（值内单引号按 '\'' 拆开）。
+sh_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
 run_logs() {
-    # 只读：远端服务日志（journalctl，参数透传）。
+    # 只读：远端服务日志（journalctl，参数逐个引用后透传）。
     # sudoers 白名单已含 journalctl；若服务器端白名单仍是旧版，
     # 重跑 system 阶段即可更新（ensure 语义，幂等）。
     echo "== logs（${REMOTE}，${SVC_NAME}）=="
-    if ! ssh $SSH_OPTS "$REMOTE" "sudo /usr/bin/journalctl -u '$SVC_NAME' --no-pager ${LOG_ARGS:-}"; then
+    remote_cmd="sudo /usr/bin/journalctl -u $(sh_quote "$SVC_NAME") --no-pager"
+    if [ $# -gt 0 ]; then
+        for arg in "$@"; do
+            remote_cmd="$remote_cmd $(sh_quote "$arg")"
+        done
+    fi
+    if ! ssh $SSH_OPTS "$REMOTE" "$remote_cmd"; then
         echo "提示: journalctl 失败通常是服务器端 sudoers 白名单为旧版，重跑 task deploy:system 更新" >&2
         exit 1
     fi
@@ -1217,7 +1376,7 @@ case "$CMD" in
     status) run_status ;;
     verify) run_verify ;;
     rollback) run_rollback ;;
-    logs) run_logs ;;
+    logs) run_logs "$@" ;;
     all)
         run_system
         run_certs

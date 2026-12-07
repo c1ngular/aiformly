@@ -3,18 +3,15 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, nextTick } 
 import { useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { echarts, chartTheme, axisStyle, tooltipStyle } from '../charts'
+import api from '../api/client'
 import { usePermissions } from '../composables/usePermissions'
+import { fmtShortTime } from '../utils/format'
+import { readStoredUser } from '../utils/user'
 
 const router = useRouter()
 
 // 当前登录用户（登录时写入 localStorage）
-const currentUser = (() => {
-  try {
-    return JSON.parse(localStorage.getItem('aiformly_user') || 'null') || {}
-  } catch {
-    return {}
-  }
-})()
+const currentUser = readStoredUser()
 // 用户排行（后端按矩阵 users.view 同步校验）：按权限快照判定显隐
 const { can } = usePermissions()
 const isAdmin = computed(() => can('users', 'view'))
@@ -28,18 +25,30 @@ function typeQuery() {
 
 // ========== 统计卡片 ==========
 const summary = ref(null)
+const summaryLoading = ref(false)
 const trendRange = ref('7d') // 7d / 30d / 12m / custom
 const customFrom = ref('')
 const customTo = ref('')
 const trendLoading = ref(false)
 
+async function loadSummary() {
+  summaryLoading.value = true
+  try {
+    summary.value = await api.get(`/api/stats/summary?1=1${typeQuery()}`)
+  } finally {
+    summaryLoading.value = false
+  }
+}
+
+// 统计口径：summary/trend 已按 entries.view 作用域收口（all 计全部、own 只计本人、
+// deny 类型不计入），global 的含义是「你可见的全部」而非系统全量——文案不得暗示系统总数
 const statCards = computed(() => {
   const g = summary.value?.global || {}
   return [
-    { label: '填报总数', value: g.total ?? 0 },
-    { label: '今日填报', value: g.today ?? 0 },
-    { label: '本周填报', value: g.week ?? 0 },
-    { label: '本月填报', value: g.month ?? 0, ratio: summary.value?.month_ratio ?? null },
+    { label: '可见填报总数', value: g.total ?? 0 },
+    { label: '今日可见填报', value: g.today ?? 0 },
+    { label: '本周可见填报', value: g.week ?? 0 },
+    { label: '本月可见填报', value: g.month ?? 0, ratio: summary.value?.month_ratio ?? null },
     { label: '本月活跃人数', value: summary.value?.active_users ?? 0 },
   ]
 })
@@ -81,7 +90,7 @@ async function loadTrend() {
       params.set('from', customFrom.value)
       params.set('to', customTo.value)
     }
-    trendData.value = await apiGet(`/api/stats/trend?${params}${typeQuery()}`)
+    trendData.value = await api.get(`/api/stats/trend?${params}${typeQuery()}`)
     renderTrend()
   } catch (err) {
     MessagePlugin.error(err.message)
@@ -102,7 +111,7 @@ function renderTrend() {
     yAxis: { type: 'value', minInterval: 1, ...axisStyle() },
     series: [
       {
-        name: '全部填报',
+        name: '可见填报',
         type: 'line',
         smooth: true,
         data: trendData.value.global,
@@ -147,11 +156,11 @@ const distItems = ref([])
 const distLoading = ref(false)
 
 async function loadDistFields() {
-  const types = (await apiGet('/api/registry-types')).filter((t) => t.enabled)
+  const types = (await api.get('/api/registry-types')).filter((t) => t.enabled)
   typeOptions.value = types.map((t) => ({ label: t.name, value: t.id }))
   const opts = []
   for (const t of types) {
-    const fields = (await apiGet(`/api/registry-types/${t.id}/fields`)).filter(
+    const fields = (await api.get(`/api/registry-types/${t.id}/fields`)).filter(
       (f) => f.enabled && ['select', 'multiselect'].includes(f.field_type),
     )
     for (const f of fields) {
@@ -170,7 +179,7 @@ async function loadDistribution() {
   }
   distLoading.value = true
   try {
-    distItems.value = await apiGet(
+    distItems.value = await api.get(
       `/api/stats/distribution?field_id=${distFieldId.value}${typeQuery()}`,
     )
     await nextTick()
@@ -218,7 +227,7 @@ const rankItems = ref([])
 async function loadRanks() {
   if (!isAdmin.value) return
   try {
-    rankItems.value = await apiGet(`/api/stats/by-user?1=1${typeQuery()}`)
+    rankItems.value = await api.get(`/api/stats/by-user?1=1${typeQuery()}`)
     await nextTick()
     initCharts()
     renderRanks()
@@ -257,15 +266,7 @@ function renderRanks() {
 const recentItems = ref([])
 
 async function loadRecent() {
-  recentItems.value = await apiGet(`/api/stats/recent?limit=10${typeQuery()}`)
-}
-
-// created_at 为 UTC 文本，转换为本地时区展示
-function fmtTime(s) {
-  const d = new Date(String(s).replace(' ', 'T') + 'Z')
-  if (Number.isNaN(d.getTime())) return s
-  const p = (n) => String(n).padStart(2, '0')
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  recentItems.value = await api.get(`/api/stats/recent?limit=10${typeQuery()}`)
 }
 
 // ========== 通用 ==========
@@ -277,13 +278,6 @@ function onNewEntry() {
     return
   }
   router.push(`/registry/${id}`)
-}
-
-async function apiGet(path) {
-  const res = await fetch(path, { credentials: 'same-origin' })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || '请求失败')
-  return data
 }
 
 function formatDate(d) {
@@ -331,12 +325,7 @@ watch(typeId, async () => {
   const keep = distFields.value.find((o) => o.value === f)
   if (typeId.value && keep && keep.type_id !== typeId.value) distFieldId.value = null
   try {
-    await Promise.all([
-      apiGet(`/api/stats/summary?1=1${typeQuery()}`).then((d) => (summary.value = d)),
-      loadTrend(),
-      loadRecent(),
-      loadRanks(),
-    ])
+    await Promise.all([loadSummary(), loadTrend(), loadRecent(), loadRanks()])
   } catch (err) {
     MessagePlugin.error(err.message)
   }
@@ -354,7 +343,7 @@ onMounted(async () => {
     const tasks = [loadTrend(), loadRecent()]
     if (isAdmin.value) tasks.push(loadRanks())
     await Promise.all([
-      apiGet('/api/stats/summary').then((d) => (summary.value = d)).catch((e) => MessagePlugin.error(e.message)),
+      loadSummary().catch((e) => MessagePlugin.error(e.message)),
       loadDistFields().catch((e) => MessagePlugin.error(e.message)),
       ...tasks,
     ])
@@ -394,7 +383,10 @@ watch(distFieldId, () => loadDistribution())
         </t-space>
       </template>
 
-      <!-- 全局统计卡片 -->
+      <!-- 可见范围统计卡片（口径提示：非系统全量） -->
+      <p class="stat-scope-hint">
+        统计口径：仅统计你有权查看的信息记录（按「信息填报 → 可见范围」权限，仅本人可见的类型只计本人记录）；停用与归档类型的历史记录仍计入。
+      </p>
       <div class="stat-cards">
         <t-card v-for="card in statCards" :key="card.label" class="stat-card" hover-shadow>
           <div class="stat-label-row">
@@ -408,7 +400,11 @@ watch(distFieldId, () => loadDistribution())
               环比 {{ ratioText(card.ratio) }}
             </t-tag>
           </div>
-          <div class="stat-value">{{ card.value }}</div>
+          <div class="stat-value">
+            <!-- 数据未到位前不显示 0（误导），用骨架屏占位 -->
+            <t-skeleton v-if="summaryLoading" theme="text" :row-col="[{ width: '60%', height: '28px' }]" />
+            <template v-else>{{ card.value }}</template>
+          </div>
         </t-card>
       </div>
 
@@ -416,7 +412,10 @@ watch(distFieldId, () => loadDistribution())
       <div class="stat-cards mine-cards">
         <div v-for="card in mineCards" :key="card.label" class="mine-card">
           <span class="mine-label">{{ card.label }}</span>
-          <span class="mine-value">{{ card.value }}</span>
+          <span class="mine-value">
+            <t-skeleton v-if="summaryLoading" theme="text" :row-col="[{ width: '40px', height: '20px' }]" />
+            <template v-else>{{ card.value }}</template>
+          </span>
         </div>
       </div>
 
@@ -449,7 +448,7 @@ watch(distFieldId, () => loadDistribution())
           </t-card>
         </t-col>
         <t-col :span="4">
-          <t-card title="选项分布" hover-shadow>
+          <t-card title="选项分布" hover-shadow :loading="distLoading">
             <template #actions>
               <t-select
                 v-model="distFieldId"
@@ -488,7 +487,7 @@ watch(distFieldId, () => loadDistribution())
                     {{ item.summary || '（无文本摘要）' }}
                   </span>
                   <span class="recent-meta">
-                    {{ item.created_by_name }} · {{ fmtTime(item.created_at) }}
+                    {{ item.created_by_name }} · {{ fmtShortTime(item.created_at) }}
                   </span>
                 </div>
               </t-list-item>
@@ -503,6 +502,11 @@ watch(distFieldId, () => loadDistribution())
 
 <style scoped>
 /* 内容区间距由布局层 page-content 统一提供，页面不再叠加 padding */
+.stat-scope-hint {
+  margin-bottom: var(--td-comp-margin-s);
+  color: var(--td-text-color-secondary);
+  font-size: var(--td-font-size-body-small);
+}
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

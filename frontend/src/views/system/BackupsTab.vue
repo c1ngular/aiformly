@@ -1,13 +1,26 @@
 <script setup>
 // 数据库备份：手动备份 / 备份列表 / 下载 / 从备份恢复
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { MessagePlugin, DialogPlugin } from 'tdesign-vue-next'
 import api from '../../api/client'
+import { usePermissions } from '../../composables/usePermissions'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../../api/license'
+import { fmtBytes } from '../../utils/format'
 
 const loading = ref(false)
 const backingUp = ref(false)
 const restoringName = ref('')
 const items = ref([])
+
+// 备份/恢复后端按矩阵 backups 模块校验（与系统管理其余页签的 system 模块不同）：
+// 缺少 backups 权限时写入口灰化并说明原因
+const { can } = usePermissions()
+const canBackup = computed(() => can('backups'))
+const writeBlocked = computed(() => !canBackup.value || licenseReadonly.value)
+const writeTip = computed(() => {
+  if (licenseReadonly.value) return LICENSE_READONLY_TIP
+  return canBackup.value ? '' : '没有备份与恢复权限'
+})
 
 const columns = [
   { colKey: 'name', title: '文件名', ellipsis: true },
@@ -16,12 +29,6 @@ const columns = [
   { colKey: 'encrypted', title: '加密', width: 80, cell: 'encCell' },
   { colKey: 'op', title: '操作', width: 130, cell: 'opCell' },
 ]
-
-function fmtSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
 
 async function load() {
   loading.value = true
@@ -36,6 +43,7 @@ async function load() {
 }
 
 async function backupNow() {
+  if (blockIfReadonly()) return
   backingUp.value = true
   try {
     await api.post('/api/backups', {})
@@ -49,6 +57,7 @@ async function backupNow() {
 }
 
 function confirmRestore(row) {
+  if (blockIfReadonly()) return
   const dialog = DialogPlugin.confirm({
     header: '确认恢复数据库',
     theme: 'warning',
@@ -77,7 +86,9 @@ onMounted(load)
 <template>
   <div class="tab-body">
     <div class="toolbar">
-      <t-button theme="primary" :loading="backingUp" @click="backupNow">立即备份</t-button>
+      <t-tooltip :content="writeTip" :disabled="!writeBlocked">
+        <t-button theme="primary" :loading="backingUp" :disabled="writeBlocked" @click="backupNow">立即备份</t-button>
+      </t-tooltip>
     </div>
 
     <t-table
@@ -89,7 +100,7 @@ onMounted(load)
       stripe
       size="small"
     >
-      <template #sizeCell="{ row }">{{ fmtSize(row.size_bytes) }}</template>
+      <template #sizeCell="{ row }">{{ fmtBytes(row.size_bytes) }}</template>
       <template #encCell="{ row }">
         <t-tag v-if="row.encrypted" theme="success" size="small" variant="light">已加密</t-tag>
         <span v-else>-</span>
@@ -98,11 +109,19 @@ onMounted(load)
         <t-button variant="link" size="small" tag="a" :href="`/api/backups/${row.name}/download`">
           下载
         </t-button>
-        <t-popconfirm theme="danger" content="确定用该备份覆盖当前数据库吗？" @confirm="confirmRestore(row)">
+        <t-popconfirm
+          v-if="!writeBlocked"
+          theme="danger"
+          content="确定用该备份覆盖当前数据库吗？"
+          @confirm="confirmRestore(row)"
+        >
           <t-button theme="danger" variant="link" size="small" :loading="restoringName === row.name">
             恢复
           </t-button>
         </t-popconfirm>
+        <t-tooltip v-else :content="writeTip">
+          <t-button theme="danger" variant="link" size="small" disabled>恢复</t-button>
+        </t-tooltip>
       </template>
     </t-table>
 

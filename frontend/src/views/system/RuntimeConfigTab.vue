@@ -5,6 +5,7 @@
 import { onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api, { setFirstDayOfWeek } from '../../api/client'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../../api/license'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -31,6 +32,7 @@ async function load() {
 }
 
 async function save() {
+  if (blockIfReadonly()) return
   saving.value = true
   try {
     const body = { first_day_of_week: firstDayOfWeek.value }
@@ -114,7 +116,9 @@ onMounted(load)
     </t-card>
 
     <div class="actions">
-      <t-button theme="primary" :loading="saving" @click="save">保存</t-button>
+      <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+        <t-button theme="primary" :loading="saving" :disabled="licenseReadonly" @click="save">保存</t-button>
+      </t-tooltip>
     </div>
   </div>
 </template>

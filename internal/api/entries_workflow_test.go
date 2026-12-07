@@ -124,8 +124,9 @@ func TestWTransitionViewDeny(t *testing.T) {
 func TestWTransitionMatrixGate(t *testing.T) {
 	handle, _, _, normal1, _, sysadmin := newWFixture(t)
 	// 矩阵 normal 行 workflow.transition = deny → 总闸拦下
-	if _, err := handle.Exec(`INSERT INTO role_module_permissions (role, module, action, value)
-		VALUES ('normal', 'workflow', 'transition', 'deny')`); err != nil {
+	// （0025 已种子该行 allow，此处改为 UPDATE 覆盖）
+	if _, err := handle.Exec(`UPDATE role_module_permissions SET value = 'deny'
+		WHERE role = 'normal' AND module = 'workflow' AND action = 'transition'`); err != nil {
 		t.Fatal(err)
 	}
 	eh := newEEntries(t, handle)

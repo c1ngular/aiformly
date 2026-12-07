@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -30,17 +31,47 @@ const (
 	StateExpired  State = "expired"  // 超过宽限期 / 文件缺失（只读）
 )
 
-// WriteExemptPaths 只读模式下仍放行的写端点（防死锁，docs/license_design.md §4）：
+// writeExemptExact 只读模式下仍放行的写端点（防死锁，docs/license_design.md §4）：
 //   - /api/license：续期通道——过期后必须仍能上传新授权，否则只能 SSH 恢复；
 //   - /api/auth/logout：会话卫生操作。
 //
 // POST /api/auth/login 在公开路由（不走 authed 链），天然不受只读拦截。
-var WriteExemptPaths = map[string]bool{
+var writeExemptExact = map[string]bool{
 	"/api/auth/logout": true,
 	"/api/license":     true,
 }
 
-// Manager 授权状态机：启动 Load 一次，此后状态按当前时间动态推导
+// writeExemptPatterns 路径参数化的豁免端点，形状为 prefix + 单个路径段 + suffix。
+//
+// 目前只有 Excel 导出：它是 POST 但语义为只读，且只读态提示文案明确承诺
+// 「可查看与导出数据」——授权过期正是客户最需要导出数据的时候，锁死它
+// 既违背承诺又让用户只能 SSH 取数。导出 handler 自身仍做完整的
+// view/export 作用域校验，豁免的只是 license 只读守卫。
+//
+// 中间段必须是单个路径段（不含 /），避免 /api/registry-types/x/entries/batch-delete
+// 之类的路径借后缀匹配蒙混过关。
+var writeExemptPatterns = []struct{ prefix, suffix string }{
+	{"/api/registry-types/", "/entries/export"},
+}
+
+// WriteExempt 该路径在只读模式下是否仍放行写方法。
+func WriteExempt(path string) bool {
+	if writeExemptExact[path] {
+		return true
+	}
+	for _, p := range writeExemptPatterns {
+		if !strings.HasPrefix(path, p.prefix) || !strings.HasSuffix(path, p.suffix) {
+			continue
+		}
+		mid := path[len(p.prefix) : len(path)-len(p.suffix)]
+		if mid != "" && !strings.Contains(mid, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// Manager 授权状态机：启动 Reload 一次，此后状态按当前时间动态推导
 // （宽限期跨越无需显式翻转），Reload 供后台复查与续期上传触发。
 // 并发安全：claims 由 mu 保护，State/Claims 为高频只读路径，用 RWMutex。
 type Manager struct {

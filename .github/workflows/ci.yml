@@ -12,6 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 迁移破坏性门禁：回滚只切 releases/current 软链、不回滚数据库，迁移 forward-only，
+      # 一条破坏性 DDL 就会让回滚静默失效（旧二进制跑新 schema，运行时才报错）。
+      # 本地同样可跑：sh scripts/check_migrations.sh
+      - name: 迁移破坏性 DDL 门禁
+        run: sh scripts/check_migrations.sh
+
       - name: 构建前端（产出 dist/ 供 go:embed 与路由测试）
         uses: actions/setup-node@v4
         with:
@@ -25,10 +31,22 @@ jobs:
       - run: npm run build
         working-directory: frontend
 
-      - name: 后端 vet + 全量测试
+      - name: 后端 gofmt + vet + 全量测试（-race）
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
+      # gofmt -l 打印任何文件即格式不合规；frontend/node_modules 不参与 Go 格式化检查
+      - name: gofmt 检查（有输出即失败）
+        run: |
+          unformatted=$(gofmt -l . | grep -v '^frontend/node_modules/' || true)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未 gofmt 格式化："
+            echo "$unformatted"
+            gofmt -d $unformatted
+            exit 1
+          fi
       - run: go vet ./...
-      - run: go test -count=1 ./...
+      # -race：项目含 RWMutex 快照、原子计数器、后台 goroutine（备份/清理/授权复查）
+      # 与在线 reload 路径，竞态检测是必要门禁
+      - run: go test -race -count=1 ./...

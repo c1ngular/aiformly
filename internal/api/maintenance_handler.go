@@ -10,7 +10,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/search"
 )
 
-// Maintenance 系统维护动作（systemadmin）：应用数据层的检查与修复。
+// Maintenance 系统维护动作（矩阵 system.admin，种子仅 systemadmin）：应用数据层的检查与修复。
 // 统一规则（docs/maintenance_design.md §5）：参数服务端钳制 → 执行 →
 // 随结果写审计；诊断类 GET 不审计。主机层维护（加密/日志上限/服务
 // 重启）刻意不在此层——管必须各归其位。

@@ -162,6 +162,7 @@ func TestUPermissionsGetAdminView(t *testing.T) {
 }
 
 // TestUPermissionsUpdateAdminCannotWriteAdminRow 运营管理员提交 role=admin 必须 403。
+// 规则已从「admin 只能写 normal 行」改为统一的「不能改自己所属角色行」。
 func TestUPermissionsUpdateAdminCannotWriteAdminRow(t *testing.T) {
 	handle := newUPermDB(t)
 	h := newUPermissions(t, handle)
@@ -169,17 +170,18 @@ func TestUPermissionsUpdateAdminCannotWriteAdminRow(t *testing.T) {
 
 	rec := getUPermUpdate(t, h, ops, `{"role":"admin","cells":{"users.view":"deny"}}`)
 	if rec.Code != http.StatusForbidden ||
-		!strings.Contains(rec.Body.String(), "运营管理员只能修改普通用户（normal）的权限行") {
+		!strings.Contains(rec.Body.String(), "不能修改自己所属角色的权限行") {
 		t.Errorf("admin 写 admin 行: code=%d body=%s, want 403", rec.Code, rec.Body.String())
 	}
-	// systemadmin 字面量不是合法的矩阵角色值，先被 400 拦下
+	// systemadmin 为代码地板，不可配置（403 而非 400：这是授权拒绝，不是入参错误）
 	rec = getUPermUpdate(t, h, ops, `{"role":"systemadmin","cells":{"users.view":"deny"}}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("admin 写 systemadmin 行: code=%d, want 400", rec.Code)
+	if rec.Code != http.StatusForbidden ||
+		!strings.Contains(rec.Body.String(), "代码地板") {
+		t.Errorf("admin 写 systemadmin 行: code=%d body=%s, want 403", rec.Code, rec.Body.String())
 	}
 }
 
-// TestUPermissionsUpdateAdminOutsideScope 运营管理员不可配置自身 deny 的模块。
+// TestUPermissionsUpdateAdminOutsideScope 运营管理员不可授予自己没有的权限。
 func TestUPermissionsUpdateAdminOutsideScope(t *testing.T) {
 	handle := newUPermDB(t)
 	h := newUPermissions(t, handle)
@@ -187,7 +189,7 @@ func TestUPermissionsUpdateAdminOutsideScope(t *testing.T) {
 
 	rec := getUPermUpdate(t, h, ops, `{"role":"normal","cells":{"system.admin":"allow"}}`)
 	if rec.Code != http.StatusForbidden ||
-		!strings.Contains(rec.Body.String(), "无权配置模块 system") {
+		!strings.Contains(rec.Body.String(), "不能配置自己没有的模块") {
 		t.Errorf("越界配置: code=%d body=%s, want 403", rec.Code, rec.Body.String())
 	}
 }
@@ -282,7 +284,7 @@ func TestUPermissionsUpdateValidation(t *testing.T) {
 		body string
 		msg  string
 	}{
-		{"非法角色", `{"role":"superadmin","cells":{"users.view":"deny"}}`, "role 只能是 admin 或 normal"},
+		{"未定义角色", `{"role":"superadmin","cells":{"users.view":"deny"}}`, "角色不存在"},
 		{"cells 为空", `{"role":"normal"}`, "cells 不能为空"},
 		{"取值非法", `{"role":"normal","cells":{"users.view":"maybe"}}`, "users.view"},
 		{"键名非法", `{"role":"normal","cells":{"usersview":"deny"}}`, "usersview"},

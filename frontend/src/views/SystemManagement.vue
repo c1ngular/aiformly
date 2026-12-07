@@ -1,7 +1,7 @@
 <script setup>
 // 系统管理：审计日志 / 在线会话 / 数据库备份 / 系统状态（状态快照+运行配置）/ 运行配置（在线可调）/ 系统维护
 // （授权管理已独立为一级菜单项 /license，admin 及以上可操作）
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import StatsTab from './system/StatsTab.vue'
 import MaintenanceTab from './system/MaintenanceTab.vue'
 import AuditLogsTab from './system/AuditLogsTab.vue'
@@ -9,8 +9,13 @@ import SessionsTab from './system/SessionsTab.vue'
 import BackupsTab from './system/BackupsTab.vue'
 import ConfigTab from './system/ConfigTab.vue'
 import RuntimeConfigTab from './system/RuntimeConfigTab.vue'
+import { usePermissions } from '../composables/usePermissions'
 
 const activeTab = ref('audit')
+// 备份/恢复后端按矩阵 backups 模块校验（其余页签走 system 模块）：
+// 无 backups 权限不展示该页签，避免整页 403
+const { can } = usePermissions()
+const showBackups = computed(() => can('backups'))
 </script>
 
 <template>
@@ -22,7 +27,7 @@ const activeTab = ref('audit')
       <t-tab-panel value="sessions" label="在线会话">
         <SessionsTab />
       </t-tab-panel>
-      <t-tab-panel value="backups" label="数据库备份">
+      <t-tab-panel v-if="showBackups" value="backups" label="数据库备份">
         <BackupsTab />
       </t-tab-panel>
       <t-tab-panel value="status" label="系统状态">

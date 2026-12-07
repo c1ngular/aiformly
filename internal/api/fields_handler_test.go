@@ -10,17 +10,29 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
 	"github.com/c1ngular/aiformly/migrations"
 
 	_ "modernc.org/sqlite"
 )
+
+// newFieldsPM 权限矩阵（ListByType 需按 view 作用域收口）。
+func newFieldsPM(t *testing.T, handle *sql.DB) *permissions.Manager {
+	t.Helper()
+	pm, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载权限矩阵: %v", err)
+	}
+	return pm
+}
 
 // TestCheckUploadSizeCap 上传类字段 config.max_size_mb ≤ 对应类别全局上限
 // （字段保存时拒绝；非上传类型与未配置全局上限的类别放行）。
 func TestCheckUploadSizeCap(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Security.Upload.MaxSizeMB = map[string]int{"document": 50}
-	h := NewFields(cfg, nil)
+	h := NewFields(cfg, nil, nil)
 	docDef, _ := fields.Get("document")
 	textDef, _ := fields.Get("text")
 
@@ -74,10 +86,12 @@ func TestFieldsListByType(t *testing.T) {
 		t.Fatalf("建字段: %v", err)
 	}
 
-	h := NewFields(&config.Config{}, handle)
+	h := NewFields(&config.Config{}, handle, newFieldsPM(t, handle))
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/registry-types/1/fields", nil)
 	r.SetPathValue("id", "1")
+	r = r.WithContext(middleware.ContextWithUser(r.Context(),
+		&middleware.User{ID: 1, Role: middleware.RoleAdmin}))
 	h.ListByType(w, r)
 	if w.Code != 200 {
 		t.Fatalf("ListByType = %d %s, want 200", w.Code, w.Body.String())

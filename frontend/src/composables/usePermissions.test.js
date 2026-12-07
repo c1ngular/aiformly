@@ -11,6 +11,7 @@ import {
   clearPermissions,
   ensurePermissions,
   refreshPermissions,
+  moduleValue,
   usePermissions,
 } from './usePermissions'
 import api from '../api/client'
@@ -20,6 +21,7 @@ const matrixSnapshot = {
     entries: { view: 'all', create: 'own', update: 'own', delete: 'deny', export: 'all' },
     type_admin: 'allow',
     system: 'deny',
+    workflow: 'allow',
   },
   types: {
     '7': { view: 'own', create: 'allow', update: 'deny', delete: 'deny', export: 'own' },
@@ -85,6 +87,15 @@ describe('can（模块级）', () => {
     const { can } = usePermissions()
     expect(can('type_admin')).toBe(true)
     expect(can('system')).toBe(false)
+  })
+
+  it('单动作模块按唯一动作取值：workflow 的动作名是 transition（非 admin）', () => {
+    const { can } = usePermissions()
+    expect(can('workflow', 'transition')).toBe(true)
+    expect(can('workflow')).toBe(true)
+    expect(moduleValue('workflow', 'transition')).toBe('allow')
+    expect(moduleValue('system', 'admin')).toBe('deny')
+    expect(moduleValue('no_such', 'admin')).toBe('deny')
   })
 
   it('对象模块：按动作取值；all/own 视为具备能力', () => {

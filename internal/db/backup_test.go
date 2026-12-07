@@ -131,6 +131,90 @@ func TestRestoreBackup(t *testing.T) {
 	}
 }
 
+// TestRestoreBackupRejectsCorruptBackup 损坏的明文备份不得覆盖主库：
+// 校验先于安全备份，失败时主库原样保留、也不产生 *-pre-restore.db 残留。
+func TestRestoreBackupRejectsCorruptBackup(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "main.db")
+	handle, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if _, err := handle.Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Exec(`INSERT INTO t (v) VALUES ('v1')`); err != nil {
+		t.Fatal(err)
+	}
+
+	bkDir := filepath.Join(dir, "bk")
+	if err := os.MkdirAll(bkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := backupPrefix + "20260101T000000.db"
+	if err := os.WriteFile(filepath.Join(bkDir, name), []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := RestoreBackup(handle, config.BackupConfig{Directory: bkDir}, dbPath, name); err == nil {
+		t.Fatal("损坏备份应被拒绝")
+	}
+
+	// 主库内容未被覆盖
+	var count int
+	if err := handle.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&count); err != nil {
+		t.Fatalf("主库应仍可读: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("主库不应被损坏备份替换, got %d 行", count)
+	}
+	// 校验先于安全备份：不应留下 pre-restore 残留
+	entries, err := os.ReadDir(bkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "pre-restore") {
+			t.Fatalf("校验失败不应产生安全备份残留: %s", e.Name())
+		}
+	}
+}
+
+// TestRestoreBackupLeavesNoTempFile 成功恢复后不得留下 .restore-*.tmp 残留。
+func TestRestoreBackupLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "main.db")
+	handle, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if _, err := handle.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.BackupConfig{Enabled: true, Directory: filepath.Join(dir, "bk")}
+	if err := RunBackup(handle, cfg); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(cfg.Directory)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("应产生 1 个备份: %v", err)
+	}
+	if _, err := RestoreBackup(handle, cfg, dbPath, entries[0].Name()); err != nil {
+		t.Fatal(err)
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range left {
+		if strings.Contains(e.Name(), ".restore-") {
+			t.Fatalf("恢复后不应留下临时文件: %s", e.Name())
+		}
+	}
+}
+
 // TestRestoreBackupInvalidName 验证路径穿越防护。
 func TestRestoreBackupInvalidName(t *testing.T) {
 	cfg := config.BackupConfig{Directory: t.TempDir()}

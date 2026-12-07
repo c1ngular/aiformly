@@ -10,7 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// newVisibilityTestDB 建内存库并预置权限矩阵表（结构同 migrations 0017）。
+// newVisibilityTestDB 建内存库并预置角色表与权限矩阵表（结构同 migrations 0026/0017）。
 func newVisibilityTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	handle, err := sql.Open("sqlite", ":memory:")
@@ -18,8 +18,23 @@ func newVisibilityTestDB(t *testing.T) *sql.DB {
 		t.Fatalf("打开内存库: %v", err)
 	}
 	t.Cleanup(func() { handle.Close() })
+	if _, err := handle.Exec(`CREATE TABLE roles (
+		key        TEXT PRIMARY KEY,
+		name       TEXT    NOT NULL,
+		builtin    INTEGER NOT NULL DEFAULT 0,
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+	)`); err != nil {
+		t.Fatalf("建角色表: %v", err)
+	}
+	if _, err := handle.Exec(`INSERT INTO roles (key, name, builtin, sort_order) VALUES
+		('systemadmin', '系统管理员', 1, 0),
+		('admin',       '运营管理员', 1, 1),
+		('normal',      '普通用户',   1, 2)`); err != nil {
+		t.Fatalf("种子角色: %v", err)
+	}
 	if _, err := handle.Exec(`CREATE TABLE role_module_permissions (
-		role   TEXT NOT NULL CHECK (role IN ('admin', 'normal')),
+		role   TEXT NOT NULL,
 		module TEXT NOT NULL,
 		action TEXT NOT NULL,
 		value  TEXT NOT NULL CHECK (value IN ('allow', 'deny', 'own', 'all')),

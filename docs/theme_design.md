@@ -151,6 +151,16 @@ TDesign 通用 Design Token 全部以 CSS Variables 声明（官方推荐的自�
 标题随 `app.name`（前端 `setAppName` 同步 `document.title`，index.html 静态标题
 仅为首屏缺省）。
 
-决策记录：UI 顶栏 logo 为纯文字应用名，无图片 logo 消费方，故不设 `logo_file`
-配置项，避免死配置。测试见 `internal/app/routes_test.go TestFaviconBranding`
-（缺省静态服务/接管返回自定义内容/文件缺失回退三态）。
+## 7. 每部署品牌 Logo（logo_file）
+
+与 favicon 同策略的装饰性配置：`app.yaml app.logo_file` 指向部署自有 Logo 文件
+（svg/png/jpg/webp/gif，宽高比不限）。配置后由服务端接管 `GET /logo`
+（`internal/api/logo_handler.go`，公开无认证；路由仅在 `logo_file` 非空时注册，
+见 `internal/app/routes.go`）；留空时前端按 `GET /api/app-config` 的 `logo_url`
+空值仅展示文字名称。文件缺失/不可读时请求期回退内嵌缺省图标（fail-open，不阻断
+启动）；`Cache-Control: no-cache` 保证换图普通刷新即生效。Content-Type 由文件实际
+扩展名推断（未识别扩展名回退内容嗅探，再回退 SVG）。注意 JPEG 不支持透明，深色
+主题会带白底，建议 PNG/SVG。
+
+`scripts/ops_init.sh` 已把该项纳入站点脚手架（app.yaml 生成与提示清单）。
+测试见 `internal/app/routes_test.go`（缺省静态服务/接管返回自定义内容/文件缺失回退三态）。

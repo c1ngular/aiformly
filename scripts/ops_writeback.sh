@@ -10,24 +10,21 @@
 # 行内替换保留缩进与行内注释；键不存在时 exit 3（脚手架模板已含全部字段）。
 set -eu
 
-# scalar <yaml> <顶层键>: 标量值（去引号/行内注释）
-scalar() {
-    awk -v field="$2" '
-        $1==field":" {
-            v=$0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
-            print v; exit
-        }' "$1"
+# sitecfg_run <参数...>: 优先预编译二进制（运维机无需 Go 工具链），其次回落 go run。
+sitecfg_run() {
+    _root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd) || return 1
+    if [ -n "${AIFORMLY_SITECFG:-}" ]; then
+        "$AIFORMLY_SITECFG" "$@"
+    elif [ -x "$_root/bin/sitecfg" ]; then
+        "$_root/bin/sitecfg" "$@"
+    else
+        (cd "$_root" && go run ./cmd/sitecfg "$@")
+    fi
 }
 
-# cert_path <paths 段键> <cert.yaml>: paths 段相对路径
-cert_path() {
-    awk -v field="$1" '
-        /^paths:/ { inp = 1; next }
-        inp && /^[^ \t#]/ { inp = 0 }
-        inp && $1 == field":" {
-            v=$0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); gsub(/"/, "", v)
-            print v; exit
-        }' "$2"
+# cfg_get <yaml> <点分键>: 结构化读取单个标量（键缺失输出空行；文件不可读/类型异常则失败）
+cfg_get() {
+    sitecfg_run get --file "$1" "$2"
 }
 
 # set_field <site.yaml> <dotted.key> <value>: 基于缩进路径的行内替换（保留行内注释）
@@ -56,7 +53,7 @@ set_field() {
         END { if (!done) exit 3 }
     ' "$f" > "$tmp"; then
         rm -f "$tmp"
-        echo "错误: $f 中未找到键 $want（站点脚手架模板应已包含）" >&2
+        echo "错误: $f 中未找到键 ${want}（站点脚手架模板应已包含）" >&2
         exit 3
     fi
     mv "$tmp" "$f"
@@ -84,8 +81,8 @@ case "$mode" in
         lic="ops/sites/$site/license.yaml"
         [ -f "$yaml" ] || { echo "错误: 未找到 $yaml"; exit 2; }
         [ -f "$lic" ] || { echo "错误: 未找到 $lic"; exit 2; }
-        id=$(scalar "$lic" id)
-        exp=$(scalar "$lic" expires)
+        id=$(cfg_get "$lic" id)
+        exp=$(cfg_get "$lic" expires)
         [ -n "$id" ] || { echo "错误: $lic 缺少 id"; exit 2; }
         [ -n "$exp" ] || { echo "错误: $lic 缺少 expires"; exit 2; }
         set_field "$yaml" license_id "$id"
@@ -97,11 +94,11 @@ case "$mode" in
         yaml="ops/sites/$site/site.yaml"
         [ -f "$yaml" ] || { echo "错误: 未找到 $yaml"; exit 2; }
         case "$which" in
-            ca)    path=$(cert_path ca_cert "$cfg") ;;
-            https) path=$(cert_path server_cert "$cfg") ;;
+            ca)    path=$(cfg_get "$cfg" paths.ca_cert) ;;
+            https) path=$(cfg_get "$cfg" paths.server_cert) ;;
             *) echo "错误: cert 模式第二参数只能是 ca|https"; exit 2 ;;
         esac
-        [ -f "$path" ] || { echo "错误: 证书不存在: $path（先为本站签发/恢复）"; exit 1; }
+        [ -f "$path" ] || { echo "错误: 证书不存在: ${path}（先为本站签发/恢复）"; exit 1; }
         d=$(cert_end_date "$path")
         if [ "$which" = "ca" ]; then set_field "$yaml" certs.ca_expires "$d"
         else set_field "$yaml" certs.https_expires "$d"; fi

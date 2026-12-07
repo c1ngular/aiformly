@@ -24,7 +24,8 @@ type State struct {
 }
 
 // Transition 单条流转定义：from 状态可流转到 to 状态，roles 内角色可执行。
-// roles 取值 admin/normal（systemadmin 隐含放行，不入列）。
+// roles 取值为 roles 表中的角色 key（内置 admin/normal 或部署自建角色，
+// 如「审核员」）；systemadmin 为地板隐含放行，不入列。
 type Transition struct {
 	From  string   `json:"from"`
 	To    string   `json:"to"`
@@ -38,11 +39,6 @@ type Config struct {
 }
 
 var keyRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
-
-// ValidRole 流转角色取值是否合法（systemadmin 为地板，不在 roles 列表内）。
-func ValidRole(role string) bool {
-	return role == "admin" || role == "normal"
-}
 
 // Parse 从 registry_types.config JSON 解析 workflow 键。
 // 解析失败/缺键 → nil（未启用；配置错误不阻断数据读取路径，
@@ -62,7 +58,9 @@ func Parse(configJSON string) *Config {
 
 // Validate 严格校验提交的 workflow 配置（类型编辑入口用；未知结构即报错，
 // 避免静默丢弃用户输入）。规则见 docs/workflow_design.md §1.2-1.3。
-func (c *Config) Validate() error {
+// roleExists 由调用方注入（通常是 permissions.Manager.RoleExists）——
+// 本包不查库，故无法自行判断角色是否已定义。
+func (c *Config) Validate(roleExists func(string) bool) error {
 	if c == nil {
 		return nil
 	}
@@ -118,8 +116,11 @@ func (c *Config) Validate() error {
 		}
 		roleSeen := map[string]bool{}
 		for _, r := range t.Roles {
-			if !ValidRole(r) {
-				return fmt.Errorf("流转角色仅支持 admin / normal，收到: %s", r)
+			if r == "systemadmin" {
+				return fmt.Errorf("流转 %s → %s: systemadmin 为地板全量放行，无需列入 roles", t.From, t.To)
+			}
+			if !roleExists(r) {
+				return fmt.Errorf("流转 %s → %s 引用了未定义的角色: %s", t.From, t.To, r)
 			}
 			if roleSeen[r] {
 				return fmt.Errorf("流转 %s → %s 的角色重复: %s", t.From, t.To, r)

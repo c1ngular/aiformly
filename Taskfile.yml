@@ -7,6 +7,14 @@ version: '3'
 # 见 docs/multisite_ops_design.md 与 docs/ops_manual.md。
 vars:
   CERT_CONFIG: config/cert.yaml
+  # SITE=all 只读批量白名单与写动词门禁统一在 scripts/site_guard.sh；
+  # 每个带 SITE 的任务用 preconditions 调它：写动词遇 SITE=all 直接失败，
+  # 绝不静默回落到缺省 config/ 上下文（那会推到错误的生产站点）。
+  # 注意：Task 在 precondition 失败时只打印 msg（不转发 sh 的输出），
+  # 所以 msg 必须自带完整指引；直接运行 scripts/site_guard.sh 可看到同样说明。
+  SITE_GUARD: sh scripts/site_guard.sh
+  SITE_GUARD_MSG: 'SITE=all 仅限只读动词（ops:status / license:due / ops:backup:pull / deploy:status / deploy:verify / ops:inspect）；写动词禁止批量，必须显式 SITE=<站点>（不会静默回落到 config/）'
+  SITE_BATCH_MSG: '该任务是单站上下文，不支持 SITE=all 批量；请显式 SITE=<站点>（只读批量仅限 ops:status / license:due / ops:backup:pull / deploy:status / deploy:verify / ops:inspect）'
 
 tasks:
   default:
@@ -49,36 +57,63 @@ tasks:
   #            证书材料落在该站点 certs/ 内，签发/轮换后自动回写台账到期日） ----------
   cert:ca:create:
     desc: 创建根 CA（ca.key + ca.crt）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:ca:create {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: |
       go run ./cmd/cert-tool ca create --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
       {{if .SITE}}sh scripts/ops_writeback.sh cert {{.SITE}} ca ops/sites/{{.SITE}}/cert.yaml{{end}}
   cert:ca:recreate:
     desc: 归档旧 CA 后重新创建（之后需重建 Windows 客户端）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:ca:recreate {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: |
       go run ./cmd/cert-tool ca recreate --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
       {{if .SITE}}sh scripts/ops_writeback.sh cert {{.SITE}} ca ops/sites/{{.SITE}}/cert.yaml{{end}}
   cert:ca:info:
     desc: 查看 CA 证书信息
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:ca:info {{.SITE}}'
+        msg: '{{.SITE_BATCH_MSG}}'
     cmd: go run ./cmd/cert-tool ca info --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:ca:verify:
     desc: 校验 CA 私钥/证书匹配与自签链
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:ca:verify {{.SITE}}'
+        msg: '{{.SITE_BATCH_MSG}}'
     cmd: go run ./cmd/cert-tool ca verify --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:https:create:
     desc: 生成服务端私钥与 CSR
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:https:create {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: go run ./cmd/cert-tool https create --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:https:recreate:
     desc: 归档旧文件后重新生成服务端 CSR
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:https:recreate {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: go run ./cmd/cert-tool https recreate --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:https:sign:
     desc: 用本地 CA 签发服务端证书（SITE 给定时回写台账 https_expires）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:https:sign {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: |
       go run ./cmd/cert-tool https sign --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
       {{if .SITE}}sh scripts/ops_writeback.sh cert {{.SITE}} https ops/sites/{{.SITE}}/cert.yaml{{end}}
   cert:https:verify:
     desc: 校验服务端证书链、SAN 与私钥匹配
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:https:verify {{.SITE}}'
+        msg: '{{.SITE_BATCH_MSG}}'
     cmd: go run ./cmd/cert-tool https verify --config {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{else}}{{.CERT_CONFIG}}{{end}}
   cert:rotate:
     desc: 本地轮换服务端证书（recreate→sign→verify），之后 deploy:certs 推送
+    preconditions:
+      - sh: '{{.SITE_GUARD}} cert:rotate {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmds:
       - task: cert:https:recreate
       - task: cert:https:sign
@@ -87,9 +122,15 @@ tasks:
   # ---------- 授权（licensegen 薄封装，操作 ops/ 站点台账，见 docs/license_design.md §7） ----------
   license:init:
     desc: 新建站点脚手架（推荐 TEMPLATE=ops/sites/<站点>/intake.yaml 接入单展开；缺省生成待填空白模板）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} license:init {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: sh scripts/ops_init.sh {{.SITE}} {{.TEMPLATE}}
   license:issue:
     desc: 给指定站点签发授权（读 ops/sites/<site>/license.yaml，写入该站点 keys/；完成后回写台账）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} license:issue {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: |
       go run ./cmd/licensegen issue --site ops/sites/{{.SITE}}
       sh scripts/ops_writeback.sh license {{.SITE}}
@@ -100,7 +141,7 @@ tasks:
     desc: 校验 license 文件签名有效性
     cmd: go run ./cmd/licensegen verify --file {{.FILE}}
   license:due:
-    desc: 只读：各站点授权/证书到期台账（扫描 ops/sites/*/site.yaml）
+    desc: 只读：各站点授权/证书到期台账（扫描 ops/sites/*/site.yaml；退出码 0 正常/1 预警/2 临界/3 台账不可读）
     cmd: sh scripts/ops_due.sh
   license:key:verify:
     desc: 校验签发私钥与内嵌公钥匹配（FILE=私钥路径，- 为 stdin）
@@ -118,9 +159,17 @@ tasks:
   site:key:backup:
     desc: 站点 CA 私钥 age 加密备份到 ops/sites/<站点>/keys/ 并回验（SITE 必填；建站清单强制步骤）
     prompt: 生成站点 CA 私钥的加密备份（会提示输入两次口令）？
+    requires:
+      vars: [SITE]
+    preconditions:
+      - sh: '{{.SITE_GUARD}} site:key:backup {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: sh scripts/ops_key_backup.sh {{.SITE}}
 
   # ---------- 构建 ----------
+  build:sitecfg:
+    desc: 预编译运维配置助手 bin/sitecfg（部署/巡检脚本优先用它，省掉 go run 的工具链与编译开销）
+    cmd: go build -o bin/sitecfg ./cmd/sitecfg
   build:release:
     desc: 构建版本化 Release Bundle（含证书门禁）
     cmd: sh scripts/build_release.sh
@@ -129,51 +178,130 @@ tasks:
     cmd: sh scripts/build_release.sh --force
   build:win-clients:
     desc: 交叉编译 Windows CA 客户端（需 CA 已存在；SITE=<站点> 时用该站点 cert.yaml，产物归档到站点 artifacts/）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} build:win-clients {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmd: sh scripts/build_windows_clients.sh {{if .SITE}}ops/sites/{{.SITE}}/cert.yaml{{end}}
 
   # ---------- 部署（deploy_ssh.sh 薄封装，变更类带确认；SITE=<站点> 指定 ops/sites/<站点>/ 上下文） ----------
+  # CLI 参数一律经环境变量 AIFORMLY_CLI_ARGS 透传：模板插值 {{.CLI_ARGS}} 会被拼进
+  # 命令串交给 shell 解析，未加引号时参数里的空格/元字符会被二次解释（注入面）。
+  # deploy_ssh.sh 侧用 set -f + 空白分词还原成位置参数，多参数透传（-- -n 100）不受影响。
   deploy:system:
     desc: 系统供给（幂等，可重复执行；含每日备份 timer 安装）
     prompt: 对生产服务器执行系统供给？
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh system {{.CLI_ARGS}}
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:system {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh system
   deploy:all:
     desc: 首次部署（system → certs → app）
     prompt: 执行首次部署（system → certs → app）？
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh all {{.CLI_ARGS}}
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:all {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh all
   deploy:certs:
     desc: 推送/轮换证书并重启服务
     prompt: 推送证书到生产并重启服务？
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh certs {{.CLI_ARGS}}
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:certs {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh certs
   deploy:app:
     desc: 部署新版本（--release 指定 bundle，缺省最新；成功后自动回写站点台账 deployed 段）
     prompt: 部署新版本到生产？
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh app {{.CLI_ARGS}}
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:app {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh app
   deploy:config:
     desc: 仅推送运行配置 app.yaml 并重启（备份旧配置→替换→校验→失败自动恢复，不动版本）
     prompt: 推送运行配置并重启服务？
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh config {{.CLI_ARGS}}
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:config {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh config
   deploy:backup:
     desc: 手动触发一次远端 DB 快照（与升级前快照同一机制）
     prompt: 手动触发远端数据库快照？
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh backup {{.CLI_ARGS}}
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:backup {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh backup
   deploy:rollback:
-    desc: 回滚（--version 指定目标版本）
+    desc: 回滚（--version 指定目标版本）；只切软链，数据库不回滚，输出会显式说明
     prompt: 回滚生产版本？
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh rollback {{.CLI_ARGS}}
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:rollback {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh rollback
+  # 只读动词支持 SITE=all 批量（scripts/site_batch.sh 逐站点执行，输出每站点一行，
+  # 任一站点失败 exit 1，可 cron）；单站/缺省仍走 deploy_ssh.sh。
   deploy:status:
-    desc: 只读：当前版本/证书有效期/服务健康/最近备份
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh status
+    desc: 只读：当前版本/证书有效期/服务健康/最近备份（SITE=all 逐站点批量）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:status {{.SITE}}'
+        msg: '{{.SITE_BATCH_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if and .SITE (ne .SITE "all")}}ops/sites/{{.SITE}}{{end}}'
+    cmds:
+      - cmd: sh scripts/site_batch.sh status
+        if: '{{eq .SITE "all"}}'
+      - cmd: sh scripts/deploy_ssh.sh status
+        if: '{{ne .SITE "all"}}'
   deploy:verify:
-    desc: 只读：部署后校验（失败 exit 1）
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh verify
+    desc: 只读：部署后校验（失败 exit 1；SITE=all 逐站点批量）
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:verify {{.SITE}}'
+        msg: '{{.SITE_BATCH_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if and .SITE (ne .SITE "all")}}ops/sites/{{.SITE}}{{end}}'
+    cmds:
+      - cmd: sh scripts/site_batch.sh verify
+        if: '{{eq .SITE "all"}}'
+      - cmd: sh scripts/deploy_ssh.sh verify
+        if: '{{ne .SITE "all"}}'
 
   deploy:logs:
-    desc: 只读：生产服务日志（journalctl，参数透传如 -- -f / -- -n 100）
-    cmd: AIFORMLY_CONFIG_DIR={{if .SITE}}ops/sites/{{.SITE}}{{end}} sh scripts/deploy_ssh.sh logs {{.CLI_ARGS}}
+    desc: 只读：生产服务日志（journalctl，参数透传如 -- -f / -- -n 100）；单站深查，不支持批量
+    preconditions:
+      - sh: '{{.SITE_GUARD}} deploy:logs {{.SITE}}'
+        msg: '{{.SITE_BATCH_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: '{{if .SITE}}ops/sites/{{.SITE}}{{end}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/deploy_ssh.sh logs
 
   site:upgrade:
     desc: 升级编排（deploy:backup → deploy:app → deploy:verify）；SITE 必填，--release 等透传 deploy:app
     prompt: 对站点执行升级编排（backup → deploy:app → verify）？
+    requires:
+      vars: [SITE]
+    preconditions:
+      - sh: '{{.SITE_GUARD}} site:upgrade {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
     cmds:
       - task: deploy:backup
         vars: { SITE: '{{.SITE}}' }
@@ -182,13 +310,37 @@ tasks:
       - task: deploy:verify
         vars: { SITE: '{{.SITE}}' }
 
+  site:maintain:
+    desc: 站点维护（WAL 截断/孤儿上传清扫/审计清理/搜索索引重建/VACUUM）；SITE 必填，凭据见 ops/sites/<站点>/keys/maintain.env
+    prompt: 对站点执行维护（VACUUM 会短暂锁库；清扫/清理会删除数据）？
+    requires:
+      vars: [SITE]
+    preconditions:
+      - sh: '{{.SITE_GUARD}} site:maintain {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    env:
+      AIFORMLY_CONFIG_DIR: 'ops/sites/{{.SITE}}'
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    cmd: sh scripts/site_maintain.sh
+
   # ---------- 多站点巡检（拉模式，见 docs/deploy_design.md §9.2 与 docs/multisite_ops_design.md §8） ----------
+  # 这三个动词本身就是全站点只读视图：SITE=all 与缺省等价（都遍历 ops/sites/*）。
   ops:status:
-    desc: 只读：多站点巡检（台账+SSH 探活合并表；不可达/服务异常/授权过期 exit 1）
+    desc: 只读：多站点巡检（台账+SSH 探活合并表；退出码 0 正常/1 预警/2 临界/3 不可读；SITE=all 等价缺省）
     cmd: sh scripts/ops_status.sh
   ops:backup:pull:
-    desc: 只读：拉回站点备份归档到 ops/backups/<站点>/（SITE=<站点> 缺省全部已部署站点）
-    cmd: sh scripts/ops_backup_pull.sh {{.SITE}}
+    desc: 只读：拉回站点备份归档到 ops/backups/<站点>/（SITE=<站点> 拉单站；缺省或 SITE=all 拉全部已部署站点）
+    cmd: sh scripts/ops_backup_pull.sh {{if and .SITE (ne .SITE "all")}}{{.SITE}}{{end}}
+  ops:inspect:
+    desc: 只读：cron 巡检入口（ops:status + 到期台账；退出码 0 正常/1 预警/2 临界/3 不可读）
+    # 两个视图都必须产出输出：go-task 遇首个失败命令即停，而 ops_status.sh 只要有站点
+    # license ≤90 天就返回 1，到期台账（ops_due.sh）因此几乎永远跑不到。
+    # 故各自捕获退出码后取最严重值（3 UNKNOWN > 2 CRITICAL > 1 WARNING > 0 OK）。
+    cmds:
+      - |
+        s=0; sh scripts/ops_status.sh || s=$?
+        d=0; sh scripts/ops_due.sh || d=$?
+        if [ "$s" -ge "$d" ]; then exit "$s"; else exit "$d"; fi
 
   # ---------- 数据库 ----------
   db:inspect:
@@ -202,7 +354,10 @@ tasks:
   docker:up:
     desc: 启动测试容器（缺省源码镜像；AIFORMLY_IMAGE=aiformly:bundle 用发布镜像；--build 重建时自动注入 git 版本；up 前自动供给引导密码文件，全新引导不踩缺文件坑）
     deps: [docker:provision-password]
-    cmd: AIFORMLY_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d {{.CLI_ARGS}}
+    env:
+      AIFORMLY_CLI_ARGS: '{{.CLI_ARGS}}'
+    # 参数经环境变量传入并用 set -f 分词：避免 {{.CLI_ARGS}} 未加引号被 shell 二次解释
+    cmd: sh -c 'set -f; AIFORMLY_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev) docker compose -f docker/docker-compose.yml up -d $AIFORMLY_CLI_ARGS'
   docker:frontend:
     desc: 前端变更快速验证（npm build → 重建镜像并重启容器，保留数据卷；日常开发用 task dev 即可，无需重建）
     cmds:

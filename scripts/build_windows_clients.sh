@@ -29,7 +29,7 @@ CA=$(awk '
     }' "$CFG")
 CA=${CA:-certs/ca/ca.crt}
 if [ ! -f "$CA" ]; then
-    echo "错误: 未找到 $CA（cert.yaml paths.ca_cert），请先执行 cert-tool ca create" >&2
+    echo "错误: 未找到 ${CA}（cert.yaml paths.ca_cert），请先执行 cert-tool ca create" >&2
     exit 1
 fi
 

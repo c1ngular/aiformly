@@ -33,7 +33,7 @@
 | 启动日志 | `AIFormly <版本> 监听 <addr>（TLS=…）` |
 | 页脚 | `Copyright © 2026 <公司名>. All Rights Reserved · <版本>`（公司名未配置则省略） |
 | `GET /api/app-config` | `{"name","company","version"}`（登录可读；登录页的未授权请求拿不到版本） |
-| `GET /api/system/config` | 管理员只读：`version` + `database.schema_version`（最新已应用迁移，如 `0008_entries_created_by_index`） |
+| `GET /api/system/config` | 管理员只读：`version` + `database.schema_version`（最新已应用迁移，如 `0026_custom_roles_and_archive`） |
 
 ## 4. 发布流程
 

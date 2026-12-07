@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -267,7 +268,7 @@ func TestRRegistryCreateErrors(t *testing.T) {
 	}{
 		{"空编码", `{"code":"  ","name":"n"}`, 400, "编码和名称"},
 		{"空名称", `{"code":"c1","name":""}`, 400, "编码和名称"},
-		{"非法角色", `{"code":"c2","name":"n","permissions":{"guest":{"view":"deny"}}}`, 400, "admin"},
+		{"未定义角色", `{"code":"c2","name":"n","permissions":{"guest":{"view":"deny"}}}`, 400, "未定义的角色"},
 		{"非法取值", `{"code":"c3","name":"n","permissions":{"normal":{"view":"wtf"}}}`, 400, "取值"},
 		{"重复编码", `{"code":"alpha","name":"重名"}`, 409, "已存在"},
 		{"坏JSON", `{`, 400, "请求体格式错误"},
@@ -462,5 +463,169 @@ func TestRRegistryTypeConfigOrDefault(t *testing.T) {
 	}
 	if got := h.typeConfigOrDefault(999); got != "{}" {
 		t.Errorf("不存在类型 = %s, want {}", got)
+	}
+}
+
+// TestRRegistryArchivedConflict 归档是停用的强化态：enabled 与 archived 同时为真
+// 语义矛盾，创建与更新都须 400（且不落库）。
+func TestRRegistryArchivedConflict(t *testing.T) {
+	handle := newRRegistryDB(t)
+	h := newRRegistry(t, handle, newRRegistryManager(t, handle))
+	sys := &middleware.User{ID: 1, Role: middleware.RoleSystemAdmin}
+
+	w := getRCall(t, h.Create, http.MethodPost, "/api/registry-types", "", sys,
+		`{"code":"both","name":"矛盾类型","enabled":true,"archived":true}`)
+	if w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "启用与归档不能同时开启") {
+		t.Errorf("创建 enabled+archived = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if n := getRCount(t, handle, `SELECT COUNT(*) FROM registry_types WHERE code = 'both'`); n != 0 {
+		t.Error("400 后类型不应落库")
+	}
+
+	// 存量启用类型（1 alpha）提交 archived=true → 400，存量不变
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", sys,
+		`{"name":"类型一","archived":true}`)
+	if w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "启用与归档不能同时开启") {
+		t.Errorf("更新 enabled+archived = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if n := getRCount(t, handle, `SELECT archived FROM registry_types WHERE id = 1`); n != 0 {
+		t.Errorf("400 后 archived 应保持 0, got %d", n)
+	}
+
+	// 存量归档类型（先建一个）提交 enabled=true → 400
+	if _, err := handle.Exec(
+		`INSERT INTO registry_types (id, code, name, enabled, archived) VALUES (9, 'arch', '归档类型', 0, 1)`); err != nil {
+		t.Fatalf("预置归档类型: %v", err)
+	}
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "9", sys,
+		`{"name":"归档类型","enabled":true}`)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("归档类型改启用 = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if n := getRCount(t, handle, `SELECT archived FROM registry_types WHERE id = 9`); n != 1 {
+		t.Errorf("400 后 archived 应保持 1, got %d", n)
+	}
+}
+
+// TestRRegistryArchivedRoundTrip archived 在创建与更新两条路径都可写，
+// 且未提供时保持存量（部分更新语义）。
+func TestRRegistryArchivedRoundTrip(t *testing.T) {
+	handle := newRRegistryDB(t)
+	h := newRRegistry(t, handle, newRRegistryManager(t, handle))
+	sys := &middleware.User{ID: 1, Role: middleware.RoleSystemAdmin}
+
+	w := getRCall(t, h.Create, http.MethodPost, "/api/registry-types", "", sys,
+		`{"code":"arch2","name":"新建归档","enabled":false,"archived":true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("创建归档类型 = %d: %s", w.Code, w.Body.String())
+	}
+	var created RegistryType
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if created.Enabled {
+		t.Errorf("enabled 应为 false, got %+v", created)
+	}
+	if n := getRCount(t, handle, `SELECT archived FROM registry_types WHERE id = ?`, created.ID); n != 1 {
+		t.Errorf("创建时 archived 落库 = %d, want 1", n)
+	}
+
+	// 更新：archived 可写回 false
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}",
+		strconv.FormatInt(created.ID, 10), sys, `{"name":"新建归档","archived":false}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("取消归档 = %d: %s", w.Code, w.Body.String())
+	}
+	if n := getRCount(t, handle, `SELECT archived FROM registry_types WHERE id = ?`, created.ID); n != 0 {
+		t.Errorf("取消归档后 archived = %d, want 0", n)
+	}
+
+	// 更新：未提供 archived → 保持存量
+	if _, err := handle.Exec(
+		`UPDATE registry_types SET archived = 1, enabled = 0 WHERE id = ?`, created.ID); err != nil {
+		t.Fatalf("预置归档: %v", err)
+	}
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}",
+		strconv.FormatInt(created.ID, 10), sys, `{"name":"新建归档改"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("仅改名 = %d: %s", w.Code, w.Body.String())
+	}
+	if n := getRCount(t, handle, `SELECT archived FROM registry_types WHERE id = ?`, created.ID); n != 1 {
+		t.Errorf("未提供 archived 应保持 1, got %d", n)
+	}
+}
+
+// TestRRegistryListExcludesArchivedForNonManager 非类型管理视角：归档类型与停用
+// 类型一样不进菜单（历史数据仍可经搜索/统计访问），管理视角则全部返回。
+func TestRRegistryListExcludesArchivedForNonManager(t *testing.T) {
+	handle := newRRegistryDB(t)
+	if _, err := handle.Exec(
+		`INSERT INTO registry_types (id, code, name, enabled, archived) VALUES (9, 'arch', '归档类型', 0, 1)`); err != nil {
+		t.Fatalf("预置归档类型: %v", err)
+	}
+	h := newRRegistry(t, handle, newRRegistryManager(t, handle))
+
+	normal := getRRegistryList(t, h, &middleware.User{ID: 1, Role: middleware.RoleNormal})
+	if got := getRTypeIDs(normal); len(got) != 2 || got[0] != 1 || got[1] != 4 {
+		t.Errorf("普通用户可见类型 = %v, want [1 4]（停用与归档类型均剔除）", got)
+	}
+	sys := getRRegistryList(t, h, &middleware.User{ID: 1, Role: middleware.RoleSystemAdmin})
+	if got := getRTypeIDs(sys); len(got) != 5 {
+		t.Errorf("管理视角应返回全部 5 个类型（含停用与归档）, got %v", got)
+	}
+}
+
+// TestRRegistryTypeOverrideEscalation 类型级权限覆盖必须做授权校验：
+// 类型覆盖优先于模块矩阵，不校验即等于允许 type_admin 持有者把自己的作用域
+// 从 own 放宽到 all（配置能力隐含数据面提权）。
+func TestRRegistryTypeOverrideEscalation(t *testing.T) {
+	handle := newRRegistryDB(t)
+	// 调用者（admin）：type_admin.admin=allow，但模块级 entries.view=own
+	if _, err := handle.Exec(`INSERT OR REPLACE INTO role_module_permissions (role, module, action, value)
+		VALUES ('admin', 'type_admin', 'admin', 'allow'),
+		       ('admin', 'entries', 'view', 'own')`); err != nil {
+		t.Fatalf("改矩阵: %v", err)
+	}
+	h := newRRegistry(t, handle, newRRegistryManager(t, handle))
+	caller := &middleware.User{ID: 1, Role: middleware.RoleAdmin}
+
+	// 越权：把自身作用域 own 放宽到 all → 400
+	w := getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", caller,
+		`{"name":"类型一","permissions":{"admin":{"view":"all"}}}`)
+	if w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "不能授予自己没有的权限") {
+		t.Errorf("越权覆盖 = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if cfg := getRText(t, handle, `SELECT config FROM registry_types WHERE id = 1`); strings.Contains(cfg, "all") {
+		t.Errorf("校验失败不应改写 config: %s", cfg)
+	}
+	// 创建路径同样校验
+	w = getRCall(t, h.Create, http.MethodPost, "/api/registry-types", "", caller,
+		`{"code":"esc","name":"提权类型","permissions":{"admin":{"view":"all"}}}`)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("创建路径越权覆盖 = %d %s, want 400", w.Code, w.Body.String())
+	}
+
+	// 自身权限范围内（own）→ 200 并落库
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", caller,
+		`{"name":"类型一","permissions":{"admin":{"view":"own"}}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("范围内覆盖 = %d: %s", w.Code, w.Body.String())
+	}
+	if cfg := getRText(t, handle, `SELECT config FROM registry_types WHERE id = 1`); !strings.Contains(cfg, `"own"`) {
+		t.Errorf("覆盖应落库: %s", cfg)
+	}
+	// 收窄到 deny 恒被覆盖 → 允许
+	if w := getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", caller,
+		`{"name":"类型一","permissions":{"admin":{"view":"deny"}}}`); w.Code != http.StatusOK {
+		t.Errorf("收窄覆盖 = %d %s, want 200", w.Code, w.Body.String())
+	}
+	// systemadmin 地板不校验
+	if w := getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1",
+		&middleware.User{ID: 1, Role: middleware.RoleSystemAdmin},
+		`{"name":"类型一","permissions":{"admin":{"view":"all"}}}`); w.Code != http.StatusOK {
+		t.Errorf("systemadmin 覆盖 = %d %s, want 200", w.Code, w.Body.String())
 	}
 }

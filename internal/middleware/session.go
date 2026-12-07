@@ -39,6 +39,8 @@ type User struct {
 func (u *User) IsSystemAdmin() bool { return u.Role == RoleSystemAdmin }
 
 // IsAdmin 是否运营管理员及以上（systemadmin / admin），即具备数据运营能力。
+// 注意：权限判定已全面改走权限矩阵（RequireModule / permissions.Access），
+// 本方法目前只有测试在用，无生产调用方——新增代码请勿依赖它做授权判定。
 func (u *User) IsAdmin() bool { return u.Role == RoleSystemAdmin || u.Role == RoleAdmin }
 
 // SessionInfo 当前服务端会话。

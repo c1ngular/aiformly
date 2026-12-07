@@ -2,8 +2,9 @@
 -- 权限矩阵：模块级 role × module × action + 类型级覆盖列
 -- ==========================================
 -- 说明：
---   * role_module_permissions：可配置权限矩阵（admin / user 两行；
---     systemadmin 全量为代码地板，不入库不可配置）。
+--   * role_module_permissions：可配置权限矩阵（admin / normal 两行；
+--     systemadmin 全量为代码地板，不入库不可配置）。0026 起行的取值改引用
+--     roles 表（自定义角色同样可配），不再写死这两个值。
 --     种子 = 历史硬编码行为（RequireAdmin / RequireSystemAdmin /
 --     entries 本人归属校验），升级后行为零变化。
 --     取值：allow/deny（能力开关）；own/all（作用域，entries 的
@@ -22,8 +23,11 @@ CREATE TABLE role_module_permissions (
 );
 
 -- 种子：admin 行（原 adminOnly/systemAdminOnly 路由的硬编码语义）
+-- entries.view/update/delete 是作用域型动作，取值域为 deny/own/all（不可用 allow）；
+-- 与 internal/permissions/permissions.go 的 seeds 逐格一致，由
+-- TestMatrixMatchesSeeds 守护（迁移种子与代码种子漂移即测试失败）。
 INSERT INTO role_module_permissions (role, module, action, value) VALUES
-    ('admin', 'entries',    'view',   'allow'),
+    ('admin', 'entries',    'view',   'all'),
     ('admin', 'entries',    'create', 'allow'),
     ('admin', 'entries',    'update', 'all'),
     ('admin', 'entries',    'delete', 'all'),
@@ -38,8 +42,9 @@ INSERT INTO role_module_permissions (role, module, action, value) VALUES
     ('admin', 'perm_admin', 'admin',  'allow');
 
 -- 种子：user 行（原普通用户语义：填报/导出本人可见范围，其余不可）
+-- view 与 update/delete 同域（0019 起），缺省 all = 历史 entries_visibility 缺省值。
 INSERT INTO role_module_permissions (role, module, action, value) VALUES
-    ('normal', 'entries',    'view',   'allow'),
+    ('normal', 'entries',    'view',   'all'),
     ('normal', 'entries',    'create', 'allow'),
     ('normal', 'entries',    'update', 'own'),
     ('normal', 'entries',    'delete', 'own'),

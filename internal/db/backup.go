@@ -91,9 +91,10 @@ func ListBackups(cfg config.BackupConfig) ([]BackupInfo, error) {
 
 // RestoreBackup 用指定备份文件恢复主库：
 //  1. 加密备份先解密校验（密钥不匹配/文件损坏即失败，此时主库与备份
-//     目录均未改动，不产生任何残留）；
+//     目录均未改动，不产生任何残留）；随后只读打开确认它是可读的 SQLite 库；
 //  2. 再对当前库做一次安全备份（backup-<ts>-pre-restore.db）；
-//  3. 以"临时文件 + rename"原子替换主库文件，并清除 WAL/SHM 残留。
+//  3. 以"唯一临时文件 + rename"原子替换主库文件，rename 成功后才清除
+//     WAL/SHM 残留（顺序颠倒会在 rename 失败时丢掉未 checkpoint 的已提交事务）。
 //
 // 注意：恢复只替换磁盘文件，运行中的服务仍持有旧文件句柄，
 // 调用方必须提示管理员立即重启服务才会生效。
@@ -135,6 +136,11 @@ func RestoreBackup(handle *sql.DB, cfg config.BackupConfig, dbPath, name string)
 		plainPath = tmp.Name()
 		defer os.Remove(plainPath)
 	}
+	// 1b. 再确认它是可读的 SQLite 库：损坏的明文备份一旦覆盖主库，
+	//     就只剩 *-pre-restore.db 可回退，宁可在此失败也不动主库。
+	if err := verifySQLiteFile(plainPath); err != nil {
+		return "", fmt.Errorf("备份文件不可用（拒绝覆盖主库）: %w", err)
+	}
 
 	// 2. 备份校验通过后，再对当前库做安全备份（VACUUM INTO 要求目标
 	//    不存在；同秒撞名时生成唯一名而非删除旧安全备份）。
@@ -147,22 +153,52 @@ func RestoreBackup(handle *sql.DB, cfg config.BackupConfig, dbPath, name string)
 		return "", fmt.Errorf("恢复前安全备份失败: %w", err)
 	}
 
-	// 3. 原子替换主库：复制到同目录临时文件后 rename（避免跨设备 rename 失败）
-	tmpTarget := dbPath + ".restore-tmp"
+	// 3. 原子替换主库：复制到同目录唯一临时文件后 rename（避免跨设备 rename 失败）。
+	//    临时名用 O_EXCL 创建，固定名会让两个并发恢复互相覆盖。
+	tmpFile, err := os.CreateTemp(filepath.Dir(dbPath), filepath.Base(dbPath)+".restore-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("创建恢复临时文件: %w", err)
+	}
+	tmpTarget := tmpFile.Name()
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmpTarget)
+		return "", fmt.Errorf("创建恢复临时文件: %w", err)
+	}
 	if err := copyFile(plainPath, tmpTarget); err != nil {
+		os.Remove(tmpTarget)
 		return "", fmt.Errorf("复制恢复文件: %w", err)
 	}
-	// 清除 WAL/SHM 残留，防止旧 WAL 应用到新库
+	// 顺序不可颠倒：必须先 rename 再清 WAL/SHM。若先删 WAL 而 rename 失败
+	// （权限/只读文件系统等），主库文件仍在但未 checkpoint 的已提交事务已永久丢失。
+	if err := os.Rename(tmpTarget, dbPath); err != nil {
+		os.Remove(tmpTarget)
+		return "", fmt.Errorf("替换主库文件: %w", err)
+	}
+	// 主库已替换，旧 WAL/SHM 必须清掉，否则会被应用到新库上。
+	// 此处已无退路（主库已被覆盖），失败只能显式上报，交由人工处理。
 	for _, suffix := range []string{"-wal", "-shm"} {
 		if err := os.Remove(dbPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("清除 %s%s: %w", dbPath, suffix, err)
+			return safetyBackup, fmt.Errorf("主库已替换为备份 %s，但清除 %s%s 失败（旧 WAL 可能被应用到新库，请人工处理；安全备份: %s）: %w",
+				name, dbPath, suffix, safetyBackup, err)
 		}
-	}
-	if err := os.Rename(tmpTarget, dbPath); err != nil {
-		return "", fmt.Errorf("替换主库文件: %w", err)
 	}
 	log.Printf("数据库已从备份 %s 恢复（安全备份: %s），需重启服务生效", name, safetyBackup)
 	return safetyBackup, nil
+}
+
+// verifySQLiteFile 只读打开文件并读取 sqlite_master，确认它是可读的 SQLite 库。
+// 只读打开不会创建/修改目标文件，也不会触碰主库。
+func verifySQLiteFile(path string) error {
+	handle, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=query_only(1)")
+	if err != nil {
+		return fmt.Errorf("打开 %s: %w", path, err)
+	}
+	defer handle.Close()
+	var n int
+	if err := handle.QueryRow(`SELECT COUNT(*) FROM sqlite_master`).Scan(&n); err != nil {
+		return fmt.Errorf("读取 %s 的 schema: %w", path, err)
+	}
+	return nil
 }
 
 // copyFile 按块复制文件内容并保留 0600 权限。

@@ -168,6 +168,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { safeUrl } from '../utils/html'
 
 // 字段值展示共享组件：Web 详情页、打印/PDF、导出预览三态同源渲染。
 // 打印/导出形态由字段 config（print_style/export_style）驱动，与后端口径一致。
@@ -206,7 +207,6 @@ const UPLOAD_TYPES = ['image', 'video', 'audio', 'document', 'archive']
 const isUpload = computed(() => UPLOAD_TYPES.includes(props.field.field_type))
 
 const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(String(c)) ? c : '')
-const safeUrl = (u) => (/^https?:\/\//i.test(String(u)) ? String(u) : '')
 
 const rateText = computed(
   () => `${Number(props.value)} / ${Number(cfg.value.max) || 5}`,
@@ -266,7 +266,7 @@ const exportText = computed(() => {
   display: inline-block;
   width: 10px;
   height: 10px;
-  border-radius: var(--radius-small);
+  border-radius: var(--td-radius-small);
   border: 1px solid var(--td-component-stroke);
 }
 .color-cell {
@@ -278,7 +278,7 @@ const exportText = computed(() => {
   display: inline-block;
   width: 14px;
   height: 14px;
-  border-radius: var(--radius-small);
+  border-radius: var(--td-radius-small);
   border: 1px solid var(--td-component-stroke);
 }
 .img-grid {
@@ -300,7 +300,7 @@ const exportText = computed(() => {
 .video-item {
   max-width: 480px;
   width: 100%;
-  border-radius: var(--radius-medium);
+  border-radius: var(--td-radius-medium);
 }
 .audio-list {
   display: flex;
@@ -325,7 +325,7 @@ const exportText = computed(() => {
 }
 .richtext-view {
   border: 1px solid var(--td-component-stroke);
-  border-radius: var(--radius-medium);
+  border-radius: var(--td-radius-medium);
   padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-s);
   background: var(--td-bg-color-container);
 }

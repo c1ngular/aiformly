@@ -2,7 +2,8 @@
 
 > 面向：负责接入与管理站点的人（厂商侧运维）。
 > 配套设计：docs/multisite_ops_design.md；底层机制 docs/deploy_design.md。
-> 状态：P0–P2 已落地（2026-12-04）；标注【P3】的为规划项（SITE=all 批量）。
+> 状态：P0–P2 已落地（2026-12-04）；`site:maintain`、`SITE=all` 只读批量（写动词一律拒绝）、
+> 破坏性迁移 CI 门禁（`scripts/check_migrations.sh`）均已落地。唯一遗留：**staging 真机演练**。
 > 上下文约定：部署类任务均支持 `SITE=<站点>` 选择 ops/sites/<站点>/ 上下文；
 > 不带 SITE 时作用于 config/ 单站上下文（dev/演练）。
 
@@ -103,16 +104,29 @@ CA 私钥丢失 = 全站 Windows 客户端重装，这是最重的事故路径�
 ops 机 crontab（路径按实际改）：
 
 ```cron
-# 每日 09:00 多站点巡检 + 到期台账（异常时 exit 1，cron 邮件即告警出口）
-0 9 * * * cd /path/to/aiformly && task ops:status   >> /tmp/ops_status.log 2>&1
-0 9 * * * cd /path/to/aiformly && task license:due  >> /tmp/ops_due.log  2>&1
+# 每日 09:00 巡检；退出码即告警分级（cron 邮件为告警出口）
+0 9 * * * cd /path/to/aiformly && task ops:inspect >> /tmp/ops_inspect.log 2>&1
 ```
 
+**退出码约定**（Nagios/Icinga 通用，`ops:status` 与 `license:due` 一致，
+故任何监控系统都能直接消费，且能区分「该提醒了」与「该动手了」）：
+
+| 码 | 含义 | 触发条件 |
+|---|---|---|
+| 0 | OK | 无项目进入预警窗口 |
+| 1 | WARNING | 进入预警窗口（license ≤90 天 / HTTPS ≤30 天 / CA ≤90 天） |
+| 2 | CRITICAL | 已过期或进入临界窗口（license ≤14 天 / HTTPS ≤7 天 / CA ≤30 天）；`ops:status` 另含 SSH 不可达、服务非 active |
+| 3 | UNKNOWN | 台账不可读 / 无站点 / 日期无法解析 —— **绝不降级为 OK** |
+
+`3` 是刻意设计：监控工具报「一切正常」而实际台账全坏，比报错更危险。
+
+阈值依据：license 临界 14 天 = 应用 `GracePeriod`（`internal/license/manager.go`），
+进窗口即意味着不做动作会落入宽限期；HTTPS 临界 7 天因过期立即断 TLS、无宽限；
+CA 临界 30 天因轮换需重跑 `build_windows_clients.sh` 并重新分发给每个 Windows 客户端。
+
+- `ops:inspect`【可用】：cron 入口 = `ops:status` + `license:due`。
 - `ops:status`【可用】：台账 + SSH 探活合并表（每站点优先 `ops/sites/<站点>/cert.yaml`
-  解析凭据，回落 `config/cert.yaml`）。
-  FAIL（→ exit 1）：deployed.host 非空但 SSH 不可达、远端服务非 active、
-  license/HTTPS 证书已过期；WARN（仅提示）：license ≤90 天、证书 ≤30 天；
-  未部署站点（host 空）只报台账。
+  解析凭据，回落 `config/cert.yaml`）。未部署站点（host 空）只报台账。
 - `license:due`【可用】：各站 license/CA/HTTPS 到期台账，负数 = 已过期。
 - `ops:backup:pull`【可用】：把各站备份归档拉回 `ops/backups/<站点>/`
   （SITE=<站点> 拉单站；远端经既有 sudoers 白名单内的 runuser 打包，不扩权）。
@@ -163,14 +177,15 @@ task license:issue SITE=acme   # 同 id 续期；license_expires 自动回写台
 ```
 
 把新 `license.json` 上传到该站点管理后台的「授权」页，立即恢复（无需重启）。
-到期前 30 天起管理员见琥珀横幅；过期全员只读（登录/查看/导出备份不受限）。
+到期前 30 天起管理员见琥珀横幅；过期后进入 14 天宽限期（`GracePeriod = 14 * 24 * time.Hour`，
+`internal/license/manager.go`；期内仍可写，仅提醒）；宽限期满才全员只读（登录/查看/导出备份不受限）。
 
 ## 4. 站点追踪
 
 - **唯一台账**：`ops/sites/<site>/site.yaml`——自动回写已落地：license 域
   （`license:issue`）、证书域（`cert:ca:create` / `cert:https:sign`）、
   部署域（`deploy:app` 成功后）全部由 `ops_writeback.sh` 更新；
-  仅 `client / app_name / deployed.host / contact` 需人工填写。
+  仅 `client / app_name / contact` 需人工填写（`deployed.host` 亦由 `deploy:app` 自动回写）。
   字段与写入者见 docs/multisite_ops_design.md §8.1。
 - **三个只读视图**：`license:due`（到期）、`ops:status`（健康+探活）、
   `deploy:status`（单站深查）。
@@ -200,6 +215,19 @@ SSH 通吗（`ssh -p <port> <user>@<host>`）→ 不通查网络/防火墙/主�
 改用升级前 DB 快照：停服 → 恢复快照 → 切换旧版本 → 起服 → `deploy:verify`。
 快照位置见站点 app.yaml 的 backup.directory（缺省 /var/backups/aiformly/app）。
 
+判断「是否含破坏性迁移」有 **CI 门禁**：`scripts/check_migrations.sh`（本地可跑
+`sh scripts/check_migrations.sh` 预检）跨迁移累积表结构模型，拦截 `drop_column` /
+`rename_column` / `rename_table` / `drop_table` / `rebuild_drops_column` / `notnull_no_default`，
+并放行 `*_new|old|backup` 工件与同文件自建自删的表（故 0011/0015/0026 的合法重建不误报）。
+基线 `AIFORMLY_MIGRATION_BASELINE`（缺省 `0025`）及之前视为历史、不检查。
+
+但门禁只能拦住「结构破坏」，最终判据仍是**「旧二进制能否跑新 schema」**，而不是迁移文本
+是否只含 ADD——例如 `0026_custom_roles_and_archive.sql` 为去掉写死的角色 CHECK
+重建了 `users` 与 `role_module_permissions` 两张表（DROP + RENAME，数据保留），
+并新增 `registry_types.archived` 列（旧二进制不认识该列，归档/停用类型的历史可读性会退回旧口径），
+这类版本按「不可直接回滚」处理。`deploy:rollback` 会显式打印「数据库未回滚」+ 迁移差异
++ 快照位置与恢复命令。
+
 ### 5.5 CA 私钥丢失/泄露
 
 最重流程：`cert:ca:recreate`（归档旧 CA）→ 重签服务端证书 →
@@ -225,14 +253,16 @@ SSH 通吗（`ssh -p <port> <user>@<host>`）→ 不通查网络/防火墙/主�
 | 备份拉回 | `task ops:backup:pull SITE=<站点>`（缺省全部） | 可用 |
 | CA 私钥备份 | `task site:key:backup SITE=<站点>` | 可用 |
 | 台账自动回写 | `ops_writeback.sh`（license/cert/deploy 域） | 可用 |
-| 维护触发 | `site:maintain`（VACUUM/清扫入口） | 规划中 |
-| 只读批量 | `SITE=all`（仅 status/due） | P3 |
+| 维护触发 | `task site:maintain SITE=<站点>`（VACUUM/WAL checkpoint/孤儿上传清扫/审计清理/重建搜索索引） | 可用（`scripts/site_maintain.sh`；经既有 deploy SSH 账号在服务器本机调维护 API，不新增网络暴露面；服务非 active 或 health 不 ok 时拒绝执行） |
+| 只读批量 | `SITE=all`（仅 status/verify/backup-pull/due） | 可用（`scripts/site_batch.sh` 逐站点表格，任一失败 exit 1）；**写动词遇 `SITE=all` 一律报错退出**，不会静默回落 `config/` |
 
 ## 7. 红线
 
-1. 写动词（app/upgrade/restore/config）禁止批量执行；`SITE=all` 仅限只读。
+1. 写动词（app/upgrade/restore/config/maintain）禁止批量执行；`SITE=all` 仅限只读，
+   写动词遇 `SITE=all` 会**报错退出**而非静默回落 `config/`（`scripts/site_guard.sh`）。
 2. 生产不上 Docker；不按站点混用底座；不拆前端独立部署。
 3. 一切站点密钥（license.json、CA 私钥、bootstrap.password）加密备份并异地存放；
    `ops/*/keys/`、artifacts/ 永不入库。
 4. 数据目录（SQLite）在安装/回滚中绝不手动触碰，唯一例外是升级前快照恢复。
-5. 发布说明含破坏性迁移 → 该版本禁用直接回滚（§5.4）。
+5. 发布说明含破坏性迁移 → 该版本禁用直接回滚（§5.4）。结构破坏有 CI 门禁兜底
+   （`scripts/check_migrations.sh`），但「旧二进制能否跑新 schema」仍靠人工标注。

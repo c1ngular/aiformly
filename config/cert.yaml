@@ -2,6 +2,9 @@
 # AIFormly - Certificate Tool Configuration
 # ==========================================
 # cert-tool 与构建/部署脚本的配置。
+# 本文件是 dev 实例 + 空白模式脚手架模板（scripts/ops_init.sh 无 TEMPLATE 时
+# 逐字复制并只改写 paths 段），故有效期必须等于全生命周期政策默认值，
+# 否则新站点默认违规。
 
 # 部署目标连接配置（供 deploy_ssh.sh 使用）
 deploy:
@@ -19,11 +22,13 @@ certificate:
 
   ca:
     key_bits: 4096
-    validity_years: 20
+    # 政策默认：CA 10 年（docs/multisite_ops_design.md §7.1；CA 重建为例外流程）
+    validity_years: 10
 
   https:
     key_bits: 3072
-    validity_years: 10
+    # 政策默认：服务端证书 1 年（cert:rotate 常态轮换）
+    validity_years: 1
 
 # 本地证书文件
 paths:

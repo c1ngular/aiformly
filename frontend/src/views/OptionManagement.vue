@@ -2,11 +2,22 @@
   <div class="page-container">
     <t-card title="选项管理">
       <template #actions>
-        <t-button theme="primary" @click="openSetCreate">
-          <template #icon><AddIcon /></template>
-          新增选项集
-        </t-button>
+        <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+          <t-button theme="primary" :disabled="licenseReadonly || !!loadError" @click="openSetCreate">
+            <template #icon><AddIcon /></template>
+            新增选项集
+          </t-button>
+        </t-tooltip>
       </template>
+
+      <!-- 管理读端点需 option_admin.admin：无权限时说明原因而非空白页 -->
+      <t-alert
+        v-if="loadError"
+        theme="error"
+        :close="false"
+        style="margin-bottom: 12px"
+        :message="`无法读取选项集：${loadError}`"
+      />
 
       <t-table
         :data="sets"
@@ -28,8 +39,11 @@
         <template #op="{ row }">
           <t-space size="small">
             <t-link theme="primary" hover="color" @click="openOptions(row)">选项</t-link>
-            <t-link theme="primary" hover="color" @click="openSetEdit(row)">编辑</t-link>
+            <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+              <t-link theme="primary" hover="color" :disabled="licenseReadonly" @click="openSetEdit(row)">编辑</t-link>
+            </t-tooltip>
             <t-popconfirm
+              v-if="!licenseReadonly"
               theme="danger"
               :content="row.in_use
                 ? `确定删除「${row.name}」吗？该选项集被字段引用，删除将被拒绝。`
@@ -39,6 +53,9 @@
             >
               <t-link theme="danger" hover="color">删除</t-link>
             </t-popconfirm>
+            <t-tooltip v-else :content="LICENSE_READONLY_TIP">
+              <t-link theme="danger" hover="color" disabled>删除</t-link>
+            </t-tooltip>
           </t-space>
         </template>
         <template #empty>
@@ -49,11 +66,12 @@
 
     <!-- 选项集 新增/编辑 -->
     <t-drawer
-      v-model:visible="setDrawerVisible"
+      :visible="setDrawerVisible"
       :header="editingSetId ? '编辑选项集' : '新增选项集'"
       size="420px"
       size-draggable
       :footer="true"
+      @update:visible="onSetDrawerVisibleChange"
     >
       <t-form ref="setFormRef" :data="setForm" :rules="setFormRules" label-width="90px">
         <t-form-item label="标识" name="code" required-mark>
@@ -82,9 +100,9 @@
       </t-form>
       <template #footer>
         <t-space>
-          <t-button variant="outline" @click="setDrawerVisible = false">取消</t-button>
-          <!-- 新建用「创建」，编辑用「保存」 -->
-          <t-button theme="primary" :loading="saving" @click="saveSet">
+          <t-button variant="outline" @click="onSetDrawerVisibleChange(false)">取消</t-button>
+          <!-- 新建用「创建」，编辑用「保存」；只读态禁用（API 层同样拦截） -->
+          <t-button theme="primary" :loading="saving" :disabled="licenseReadonly" @click="saveSet">
             {{ editingSetId ? '保存' : '创建' }}
           </t-button>
         </t-space>
@@ -127,12 +145,14 @@
             />
           </t-form-item>
           <t-form-item>
-            <t-button theme="primary" :loading="adding" @click="addOptions">添加</t-button>
+            <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+              <t-button theme="primary" :loading="adding" :disabled="licenseReadonly" @click="addOptions">添加</t-button>
+            </t-tooltip>
           </t-form-item>
         </t-form>
       </div>
 
-      <t-list :split="true">
+      <t-list v-loading="optionsLoading" :split="true">
         <t-list-item v-for="item in displayOptions" :key="item.id">
           <div class="option-row" :style="{ paddingLeft: item.depth * 28 + 'px' }">
             <t-icon v-if="item.depth > 0" name="corner-down-right" class="option-branch-icon" />
@@ -146,19 +166,23 @@
             </span>
             <t-tag size="small" variant="outline">{{ item.value }}</t-tag>
             <t-space size="small" class="option-ops">
-              <t-button size="small" variant="text" shape="square" :disabled="!canUp(item)" @click="moveOption(item, -1)">
+              <t-button size="small" variant="text" shape="square" :disabled="licenseReadonly || !canUp(item)" @click="moveOption(item, -1)">
                 <template #icon><ArrowUpIcon /></template>
               </t-button>
-              <t-button size="small" variant="text" shape="square" :disabled="!canDown(item)" @click="moveOption(item, 1)">
+              <t-button size="small" variant="text" shape="square" :disabled="licenseReadonly || !canDown(item)" @click="moveOption(item, 1)">
                 <template #icon><ArrowDownIcon /></template>
               </t-button>
               <t-switch
                 size="small"
                 :value="item.enabled"
+                :disabled="licenseReadonly"
                 @change="(val) => toggleOption(item, val)"
               />
-              <t-link theme="primary" hover="color" size="small" @click="openOptionEdit(item)">编辑</t-link>
+              <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+                <t-link theme="primary" hover="color" size="small" :disabled="licenseReadonly" @click="openOptionEdit(item)">编辑</t-link>
+              </t-tooltip>
               <t-popconfirm
+                v-if="!licenseReadonly"
                 theme="danger"
                 :content="`确定删除「${item.label}」吗？删除后引用它的信息数据将失效，建议改用停用。`"
                 :confirm-btn="{ content: '删除', theme: 'danger' }"
@@ -166,6 +190,9 @@
               >
                 <t-link theme="danger" hover="color" size="small">删除</t-link>
               </t-popconfirm>
+              <t-tooltip v-else :content="LICENSE_READONLY_TIP">
+                <t-link theme="danger" hover="color" size="small" disabled>删除</t-link>
+              </t-tooltip>
             </t-space>
           </div>
         </t-list-item>
@@ -179,7 +206,7 @@
     <t-dialog
       v-model:visible="optionEditVisible"
       header="编辑选项"
-      :confirm-btn="{ content: '保存', loading: saving }"
+      :confirm-btn="{ content: '保存', loading: saving, disabled: licenseReadonly }"
       @confirm="saveOption"
     >
       <t-form ref="optionEditRef" :data="optionEditForm" :rules="optionEditRules" label-width="90px">
@@ -201,10 +228,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, ArrowDownIcon, ArrowUpIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
+import { useCloseGuard } from '../composables/useUnsavedGuard'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../api/license'
 
 // ========== 选项集 ==========
 const sets = ref([])
@@ -232,6 +261,14 @@ const setForm = reactive({
   description: '',
 })
 
+// 未保存更改守卫：选项集抽屉打开后记快照，关闭前比对（有改动才二次确认）
+const setFormSnapshot = ref('')
+const setFormDirty = computed(() => JSON.stringify(setForm) !== setFormSnapshot.value)
+const { onVisibleChange: onSetDrawerVisibleChange } = useCloseGuard(setDrawerVisible, setFormDirty)
+function markSetFormClean() {
+  setFormSnapshot.value = JSON.stringify(setForm)
+}
+
 const setFormRules = {
   code: [
     { required: true, message: '请输入标识', trigger: 'blur' },
@@ -239,8 +276,18 @@ const setFormRules = {
   ],
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
 }
+// 三个管理读端点已收口到 option_admin.admin：权限被收回或深链直开时 403，
+// 页面不能静默空白——提示原因并渲染空态，写入口同步灰化。
+const loadError = ref('')
+
 async function loadSets() {
-  sets.value = await api.get('/api/option-sets')
+  try {
+    sets.value = await api.get('/api/option-sets')
+    loadError.value = ''
+  } catch (err) {
+    sets.value = []
+    loadError.value = err.message
+  }
 }
 
 function openSetCreate() {
@@ -248,6 +295,7 @@ function openSetCreate() {
   Object.assign(setForm, { code: '', name: '', kind: 'list', leafOnly: true, description: '' })
   setFormRef.value?.clearValidate?.()
   setDrawerVisible.value = true
+  nextTick(markSetFormClean)
 }
 
 function openSetEdit(row) {
@@ -261,9 +309,11 @@ function openSetEdit(row) {
   })
   setFormRef.value?.clearValidate?.()
   setDrawerVisible.value = true
+  nextTick(markSetFormClean)
 }
 
 async function saveSet() {
+  if (blockIfReadonly()) return
   // 提交前统一走表单校验
   if ((await setFormRef.value.validate()) !== true) return
   saving.value = true
@@ -294,6 +344,7 @@ async function saveSet() {
 }
 
 async function deleteSet(row) {
+  if (blockIfReadonly()) return
   try {
     await api.del(`/api/option-sets/${row.id}`)
     MessagePlugin.success('已删除')
@@ -307,6 +358,7 @@ async function deleteSet(row) {
 const optionsDrawerVisible = ref(false)
 const activeSet = ref(null)
 const options = ref([]) // 扁平原始列表
+const optionsLoading = ref(false) // 选项抽屉列表加载态
 const adding = ref(false)
 const addForm = reactive({ label: '', value: '', color: '', parent_id: null })
 const addFormRef = ref(null)
@@ -375,16 +427,26 @@ function canDown(item) {
 }
 
 async function loadOptions() {
-  options.value = await api.get(`/api/option-sets/${activeSet.value.id}/options`)
+  optionsLoading.value = true
+  try {
+    options.value = await api.get(`/api/option-sets/${activeSet.value.id}/options`)
+  } catch (err) {
+    // 拉取失败不能让抽屉静默空白：提示并清空，列表显示空态
+    options.value = []
+    MessagePlugin.error(err.message)
+  } finally {
+    optionsLoading.value = false
+  }
 }
 
-function openOptions(row) {
+async function openOptions(row) {
   activeSet.value = row
   optionsDrawerVisible.value = true
-  loadOptions()
+  await loadOptions()
 }
 
 async function addOptions() {
+  if (blockIfReadonly()) return
   // 提交前统一走表单校验
   if ((await addFormRef.value.validate()) !== true) return
   adding.value = true
@@ -417,6 +479,7 @@ function openOptionEdit(item) {
 }
 
 async function saveOption() {
+  if (blockIfReadonly()) return
   // 提交前统一走表单校验
   if ((await optionEditRef.value.validate()) !== true) return
   saving.value = true
@@ -439,6 +502,7 @@ async function saveOption() {
 }
 
 async function toggleOption(item, val) {
+  if (blockIfReadonly()) return
   try {
     await api.put(`/api/options/${item.id}`, {
       label: item.label,
@@ -453,6 +517,7 @@ async function toggleOption(item, val) {
 }
 
 async function deleteOption(item) {
+  if (blockIfReadonly()) return
   try {
     await api.del(`/api/options/${item.id}`)
     MessagePlugin.success('已删除')
@@ -465,6 +530,7 @@ async function deleteOption(item) {
 
 // 排序：list 全列表交换；tree 同级交换后按新顺序提交该范围 id
 async function moveOption(item, delta) {
+  if (blockIfReadonly()) return
   const siblings = siblingsOf(item)
   const idx = siblings.findIndex((o) => o.id === item.id)
   const target = siblings[idx + delta]
@@ -487,8 +553,6 @@ onMounted(async () => {
   loading.value = true
   try {
     await loadSets()
-  } catch (err) {
-    MessagePlugin.error(err.message)
   } finally {
     loading.value = false
   }

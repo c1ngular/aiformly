@@ -2,7 +2,6 @@
 package main
 
 import (
-	"database/sql"
 	"flag"
 	"fmt"
 	"log"
@@ -30,7 +29,10 @@ func main() {
 	}
 
 	if *backupOnce {
-		handle, err := sql.Open("sqlite", cfg.Database.Path)
+		// 必须走 db.Open：裸 sql.Open 会跳过 busy_timeout/journal_mode/synchronous
+		// 等 pragma 与 Ping，VACUUM INTO 面对有并发写入的 WAL 库会直接 SQLITE_BUSY，
+		// 部署前快照与每日备份 timer 都依赖这条路径。
+		handle, err := db.Open(cfg.Database)
 		if err != nil {
 			log.Fatalf("打开数据库失败: %v", err)
 		}

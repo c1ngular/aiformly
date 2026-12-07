@@ -173,7 +173,11 @@ func TestStatsSummaryCards(t *testing.T) {
 	}
 }
 
-// TestStatsSummaryTypeFilter type_id 过滤与非法值静默忽略。
+// TestStatsSummaryTypeFilter type_id 过滤、非法值静默忽略，以及不可见类型 403。
+//
+// 汇总类接口保持团队全局口径，但 type_id 必须指向可见类型：view=deny 的类型与
+// 不存在的类型一律 403（两者返回同一状态码，避免成为「类型是否存在」的探针）。
+// 停用类型的历史数据可读，故仍计入。
 func TestStatsSummaryTypeFilter(t *testing.T) {
 	handle := newSStatsDB(t)
 	h := newSStatsHandler(t, handle)
@@ -185,8 +189,7 @@ func TestStatsSummaryTypeFilter(t *testing.T) {
 	}{
 		{"?type_id=1", 4},   // t1：e1/e2/e3/e6
 		{"?type_id=2", 1},   // t2：e4
-		{"?type_id=3", 1},   // 停用类型也计入汇总
-		{"?type_id=99", 0},  // 不存在
+		{"?type_id=3", 1},   // t3 停用：历史数据仍可读可统计
 		{"?type_id=abc", 6}, // 非法值忽略 → 全量
 		{"?type_id=-1", 6},  // 负数忽略
 	}
@@ -197,6 +200,12 @@ func TestStatsSummaryTypeFilter(t *testing.T) {
 		if resp.Global.Total != c.want {
 			t.Errorf("%s: global.total = %d, want %d", c.query, resp.Global.Total, c.want)
 		}
+	}
+
+	// 不存在的类型：403（与 view=deny 的类型同一状态码，不构成存在性探针）。
+	rec := newSStatsDo(t, h, u, "/api/stats/summary?type_id=99")
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("?type_id=99: 状态码 = %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -441,21 +450,23 @@ func TestStatsRecentList(t *testing.T) {
 	rec := newSStatsDo(t, h, u, "/api/stats/recent")
 	var items []newSStatsRecentItem
 	getSStatsDecode(t, rec, http.StatusOK, &items)
-	if len(items) != 5 {
-		t.Fatalf("最近动态长度 = %d, want 5（停用类型 e5 剔除）: %s", len(items), rec.Body.String())
+	if len(items) != 6 {
+		t.Fatalf("最近动态长度 = %d, want 6（停用类型 e5 的历史数据仍可见）: %s", len(items), rec.Body.String())
 	}
-	wantOrder := []int64{1, 4, 3, 6, 2} // now 最先；2001 内按时间倒序
+	wantOrder := []int64{5, 1, 4, 3, 6, 2} // now 最先（e5/e1 同秒按 id 倒序）；2001 内按时间倒序
 	for i, w := range wantOrder {
 		if items[i].ID != w {
 			t.Errorf("items[%d].ID = %d, want %d", i, items[i].ID, w)
 		}
 	}
-	if items[0].Summary != "陈晓" || items[0].CreatedByName != "阿花" || items[0].TypeName != "示例类型" {
-		t.Errorf("首项摘要/作者/类型 = %s/%s/%s, want 陈晓/阿花/示例类型",
-			items[0].Summary, items[0].CreatedByName, items[0].TypeName)
+	// 首项是 e5（停用类型，历史数据仍可见；该类型无文本字段故摘要为空）
+	if items[0].ID != 5 || items[0].CreatedByName != "阿花" || items[0].TypeName != "停用类型" {
+		t.Errorf("首项 = %d/%s/%s, want 5/阿花/停用类型",
+			items[0].ID, items[0].CreatedByName, items[0].TypeName)
 	}
-	if items[1].Summary != "其他标题" || items[2].Summary != "旧值3" {
-		t.Errorf("摘要 = %s/%s, want 其他标题/旧值3", items[1].Summary, items[2].Summary)
+	if items[1].Summary != "陈晓" || items[2].Summary != "其他标题" || items[3].Summary != "旧值3" {
+		t.Errorf("摘要 = %s/%s/%s, want 陈晓/其他标题/旧值3",
+			items[1].Summary, items[2].Summary, items[3].Summary)
 	}
 
 	// type_id 过滤
@@ -466,21 +477,21 @@ func TestStatsRecentList(t *testing.T) {
 		t.Errorf("type_id=1 最近动态 = %v, want [1 3 6 2]", newSItemIDs(items))
 	}
 
-	// limit 钳制：0 与 100 均回退 10（数据只有 5 条）
+	// limit 钳制：0 与 100 均回退 10（数据只有 6 条）
 	for _, q := range []string{"?limit=0", "?limit=100", "?limit=-5"} {
 		rec = newSStatsDo(t, h, u, "/api/stats/recent"+q)
 		items = nil
 		getSStatsDecode(t, rec, http.StatusOK, &items)
-		if len(items) != 5 {
-			t.Errorf("%s 应返回全部 5 条, got %d", q, len(items))
+		if len(items) != 6 {
+			t.Errorf("%s 应返回全部 6 条, got %d", q, len(items))
 		}
 	}
 	// limit=2 生效
 	rec = newSStatsDo(t, h, u, "/api/stats/recent?limit=2")
 	items = nil
 	getSStatsDecode(t, rec, http.StatusOK, &items)
-	if len(items) != 2 || items[0].ID != 1 {
-		t.Errorf("limit=2 = %v, want [1 4]", newSItemIDs(items))
+	if len(items) != 2 || items[0].ID != 5 {
+		t.Errorf("limit=2 = %v, want [5 1]", newSItemIDs(items))
 	}
 }
 
@@ -511,8 +522,8 @@ func TestStatsRecentOwnScope(t *testing.T) {
 	rec = newSStatsDo(t, h, sys, "/api/stats/recent")
 	items = nil
 	getSStatsDecode(t, rec, http.StatusOK, &items)
-	if len(items) != 5 {
-		t.Errorf("系统管理员应地板全量 5 条, got %d", len(items))
+	if len(items) != 6 {
+		t.Errorf("系统管理员应地板全量 6 条（含停用类型历史）, got %d", len(items))
 	}
 }
 
@@ -541,8 +552,8 @@ func TestStatsRecentDeny(t *testing.T) {
 	rec = newSStatsDo(t, h, &middleware.User{ID: 1, Role: middleware.RoleSystemAdmin}, "/api/stats/recent")
 	items = nil
 	getSStatsDecode(t, rec, http.StatusOK, &items)
-	if len(items) != 5 {
-		t.Errorf("系统管理员应不受 deny 影响, got %d", len(items))
+	if len(items) != 6 {
+		t.Errorf("系统管理员应不受 deny 影响（含停用类型历史）, got %d", len(items))
 	}
 }
 
@@ -552,4 +563,157 @@ func newSItemIDs(items []newSStatsRecentItem) []int64 {
 		out = append(out, it.ID)
 	}
 	return out
+}
+
+// newSStatsWithView 把 normal 行的 entries.view 改成指定作用域后构造 handler
+// （矩阵须在 NewManager 之前改，否则内存快照仍是旧值）。
+func newSStatsWithView(t *testing.T, view string) (*sql.DB, *Stats) {
+	t.Helper()
+	handle := newSStatsDB(t)
+	if _, err := handle.Exec(`UPDATE role_module_permissions SET value = ?
+		WHERE role = 'normal' AND module = 'entries' AND action = 'view'`, view); err != nil {
+		t.Fatalf("改矩阵 entries.view=%s: %v", view, err)
+	}
+	return handle, newSStatsHandler(t, handle)
+}
+
+// TestStatsSummaryOwnScope entries.view=own：计数只含本人记录（所有接口同口径，
+// 不再有「计数类接口保留团队全局视角」的特例）。
+func TestStatsSummaryOwnScope(t *testing.T) {
+	handle, h := newSStatsWithView(t, permissions.ValueOwn)
+	_ = handle
+
+	// bob(2)：t1 的 e2/e6
+	rec := newSStatsDo(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal}, "/api/stats/summary")
+	var resp newSStatsSummaryResp
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if resp.Global.Total != 2 || resp.Mine.Total != 2 {
+		t.Errorf("own 作用域 bob: global=%d mine=%d, want 2/2", resp.Global.Total, resp.Mine.Total)
+	}
+	if resp.ActiveUsers != 0 {
+		t.Errorf("own 作用域 bob 本月无记录, active_users = %d, want 0", resp.ActiveUsers)
+	}
+
+	// alice(1)：e1(t1,now) e3(t1) e4(t2) e5(t3 停用类型，历史仍计入)
+	rec = newSStatsDo(t, h, &middleware.User{ID: 1, Role: middleware.RoleNormal}, "/api/stats/summary")
+	resp = newSStatsSummaryResp{}
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if resp.Global.Total != 4 || resp.Mine.Total != 4 {
+		t.Errorf("own 作用域 alice: global=%d mine=%d, want 4/4（含停用类型历史）",
+			resp.Global.Total, resp.Mine.Total)
+	}
+	if resp.Global.Today < 2 {
+		t.Errorf("now 记录（e1/e5）应计入今日: %+v", resp.Global)
+	}
+
+	// type_id 过滤仍按 own 收口：停用类型 3 的历史记录可统计
+	rec = newSStatsDo(t, h, &middleware.User{ID: 1, Role: middleware.RoleNormal},
+		"/api/stats/summary?type_id=3")
+	resp = newSStatsSummaryResp{}
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if resp.Global.Total != 1 {
+		t.Errorf("停用类型 type_id=3（own）= %d, want 1", resp.Global.Total)
+	}
+	// 别人的类型不可见时 type_id 仍可见（own 非 deny），但只计本人
+	rec = newSStatsDo(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal},
+		"/api/stats/summary?type_id=1")
+	resp = newSStatsSummaryResp{}
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if resp.Global.Total != 2 {
+		t.Errorf("type_id=1（own, bob）= %d, want 2", resp.Global.Total)
+	}
+}
+
+// TestStatsSummaryDenyScope entries.view=deny：计数全零（条件恒假），
+// type_id 指向不可见类型一律 403，systemadmin 地板不受影响。
+func TestStatsSummaryDenyScope(t *testing.T) {
+	_, h := newSStatsWithView(t, permissions.ValueDeny)
+	deny := &middleware.User{ID: 2, Role: middleware.RoleNormal}
+
+	rec := newSStatsDo(t, h, deny, "/api/stats/summary")
+	var resp newSStatsSummaryResp
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if resp.Global != (newSStatsCard{}) || resp.Mine != (newSStatsCard{}) {
+		t.Errorf("deny 作用域应全零: global=%+v mine=%+v", resp.Global, resp.Mine)
+	}
+	if resp.ActiveUsers != 0 || resp.MonthRatio != nil {
+		t.Errorf("deny 作用域 active_users=%d month_ratio=%v, want 0/nil",
+			resp.ActiveUsers, resp.MonthRatio)
+	}
+	if rec := newSStatsDo(t, h, deny, "/api/stats/summary?type_id=1"); rec.Code != http.StatusForbidden {
+		t.Errorf("deny 下 type_id=1 = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	rec = newSStatsDo(t, h, &middleware.User{ID: 1, Role: middleware.RoleSystemAdmin}, "/api/stats/summary")
+	resp = newSStatsSummaryResp{}
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if resp.Global.Total != 6 {
+		t.Errorf("systemadmin 地板应全量 6 条（含停用类型历史）, got %d", resp.Global.Total)
+	}
+}
+
+// TestStatsTrendOwnScope entries.view=own：global 与 mine 两条序列都只含本人记录。
+func TestStatsTrendOwnScope(t *testing.T) {
+	_, h := newSStatsWithView(t, permissions.ValueOwn)
+	const q = "/api/stats/trend?granularity=day&from=2001-01-01&to=2001-01-03"
+
+	rec := newSStatsDo(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal}, q)
+	var resp newSStatsTrendResp
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if len(resp.Global) != 3 || resp.Global[0] != 2 || resp.Global[1] != 0 || resp.Global[2] != 0 {
+		t.Errorf("own 作用域 bob global = %v, want [2 0 0]（e2/e6）", resp.Global)
+	}
+	if resp.Mine[0] != 2 {
+		t.Errorf("own 作用域 bob mine = %v, want [2 0 0]", resp.Mine)
+	}
+
+	rec = newSStatsDo(t, h, &middleware.User{ID: 1, Role: middleware.RoleNormal}, q)
+	resp = newSStatsTrendResp{}
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if resp.Global[0] != 0 || resp.Global[1] != 1 || resp.Global[2] != 0 {
+		t.Errorf("own 作用域 alice global = %v, want [0 1 0]（仅 e3）", resp.Global)
+	}
+}
+
+// TestStatsTrendDenyScope entries.view=deny：序列等长但全零。
+func TestStatsTrendDenyScope(t *testing.T) {
+	_, h := newSStatsWithView(t, permissions.ValueDeny)
+
+	rec := newSStatsDo(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal},
+		"/api/stats/trend?granularity=day&from=2001-01-01&to=2001-01-03")
+	var resp newSStatsTrendResp
+	getSStatsDecode(t, rec, http.StatusOK, &resp)
+	if len(resp.Labels) != 3 || len(resp.Global) != 3 || len(resp.Mine) != 3 {
+		t.Fatalf("deny 下序列仍应等长 3: labels=%d global=%d mine=%d",
+			len(resp.Labels), len(resp.Global), len(resp.Mine))
+	}
+	for i := range resp.Global {
+		if resp.Global[i] != 0 || resp.Mine[i] != 0 {
+			t.Errorf("deny 下序列应全零: global=%v mine=%v", resp.Global, resp.Mine)
+			break
+		}
+	}
+	if rec := newSStatsDo(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal},
+		"/api/stats/trend?type_id=1"); rec.Code != http.StatusForbidden {
+		t.Errorf("deny 下 type_id=1 = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+}
+
+// TestStatsByUserScoped 用户排行同样按 view 作用域收口：own 只列本人，deny 返回空数组。
+func TestStatsByUserScoped(t *testing.T) {
+	_, h := newSStatsWithView(t, permissions.ValueOwn)
+	rec := newSStatsDo(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal}, "/api/stats/by-user")
+	var items []newSStatsByUserItem
+	getSStatsDecode(t, rec, http.StatusOK, &items)
+	if len(items) != 1 || items[0].ID != 2 || items[0].Count != 2 {
+		t.Errorf("own 作用域排行 = %+v, want 仅 bob:2", items)
+	}
+
+	_, h = newSStatsWithView(t, permissions.ValueDeny)
+	rec = newSStatsDo(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal}, "/api/stats/by-user")
+	items = nil
+	getSStatsDecode(t, rec, http.StatusOK, &items)
+	if items == nil || len(items) != 0 {
+		t.Errorf("deny 作用域排行应为空数组, got %+v", items)
+	}
 }

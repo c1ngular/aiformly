@@ -11,6 +11,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 	"github.com/c1ngular/aiformly/internal/workflow"
 )
 
@@ -32,7 +33,8 @@ type RegistryType struct {
 	Description string          `json:"description"`
 	SortOrder   int             `json:"sort_order"`
 	Enabled     bool            `json:"enabled"`
-	Config      json.RawMessage `json:"config"` // 含 permissions（类型级权限覆盖）等扩展键
+	Archived    bool            `json:"archived"` // 归档：历史数据只读（可查询可导出）
+	Config      json.RawMessage `json:"config"`   // 含 permissions（类型级权限覆盖）等扩展键
 	CreatedAt   string          `json:"created_at"`
 	UpdatedAt   string          `json:"updated_at"`
 	FieldsCount int             `json:"fields_count"`
@@ -46,6 +48,20 @@ func (h *Registry) typeConfigOrDefault(typeID int64) string {
 		return "{}"
 	}
 	return config
+}
+
+// coversFor 类型级权限覆盖的授权校验闭包：提交值必须被调用者自身的模块级
+// 生效值覆盖。类型覆盖优先于模块矩阵，不校验即允许 type_admin 持有者
+// 把自己的作用域从 own 放宽到 all（配置能力隐含数据面提权）。
+// systemadmin 为地板全量，恒通过。
+func (h *Registry) coversFor(r *http.Request) func(action, value string) bool {
+	u := currentUser(r)
+	if u.IsSystemAdmin() {
+		return nil // nil = 不校验（地板全量）
+	}
+	return func(action, value string) bool {
+		return permissions.Covers(h.pm.Access(u.Role, permissions.ModuleEntries, action), value)
+	}
 }
 
 // typeWorkflow 读类型工作流配置（类型不存在/未配置 → nil 未启用）。
@@ -67,7 +83,7 @@ func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 	canManageTypes := u.IsSystemAdmin() ||
 		h.pm.Access(u.Role, permissions.ModuleTypeAdmin, "admin") != permissions.ValueDeny
 	rows, err := h.handle.Query(`
-		SELECT rt.id, rt.code, rt.name, rt.description, rt.sort_order, rt.enabled,
+		SELECT rt.id, rt.code, rt.name, rt.description, rt.sort_order, rt.enabled, rt.archived,
 		       COALESCE(NULLIF(rt.config, ''), '{}'), rt.created_at, rt.updated_at, COUNT(f.id)
 		FROM registry_types rt
 		LEFT JOIN fields f ON f.registry_type_id = rt.id
@@ -82,18 +98,21 @@ func (h *Registry) List(w http.ResponseWriter, r *http.Request) {
 	list := []RegistryType{}
 	for rows.Next() {
 		var t RegistryType
-		var enabled int
+		var enabled, archived int
 		var config string
 		if err := rows.Scan(&t.ID, &t.Code, &t.Name, &t.Description,
-			&t.SortOrder, &enabled, &config, &t.CreatedAt, &t.UpdatedAt, &t.FieldsCount); err != nil {
+			&t.SortOrder, &enabled, &archived, &config,
+			&t.CreatedAt, &t.UpdatedAt, &t.FieldsCount); err != nil {
 			Error(w, http.StatusInternalServerError, "读取信息类型失败")
 			return
 		}
 		t.Enabled = enabled == 1
+		t.Archived = archived == 1
 		t.Config = json.RawMessage(config)
 		if !canManageTypes {
-			// 非类型管理视角：停用类型不可用；可见范围 deny 的类型剔除
-			//（菜单/数据页数据源同口径，后端唯一真相）
+			// 非类型管理视角：停用与归档类型不进菜单（历史数据仍可经
+			// 搜索/统计/直接链接访问，见 internal/policy 生命周期说明）；
+			// 可见范围 deny 的类型剔除（菜单/数据页数据源同口径，后端唯一真相）
 			if !t.Enabled ||
 				h.pm.EntryScope(u.Role, permissions.ParseTypeConfig(config), "view") == permissions.ValueDeny {
 				continue
@@ -116,6 +135,7 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 		Description string                       `json:"description"`
 		SortOrder   *int                         `json:"sort_order"`
 		Enabled     *bool                        `json:"enabled"`
+		Archived    *bool                        `json:"archived"`
 		Permissions map[string]map[string]string `json:"permissions"`
 		Workflow    json.RawMessage              `json:"workflow"`
 	}
@@ -129,7 +149,20 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "编码和名称不能为空")
 		return
 	}
-	if err := permissions.ValidateTypePerms(body.Permissions); err != nil {
+	enabled := true
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+	archived := false
+	if body.Archived != nil {
+		archived = *body.Archived
+	}
+	// 归档是停用的强化态（历史只读），两者同时为真语义矛盾。
+	if enabled && archived {
+		Error(w, http.StatusBadRequest, "启用与归档不能同时开启：归档前请先停用")
+		return
+	}
+	if err := permissions.ValidateTypePerms(body.Permissions, h.pm.RoleExists, h.coversFor(r)); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -151,15 +184,12 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 	} else {
 		sortOrder = *body.SortOrder
 	}
-	enabled := true
-	if body.Enabled != nil {
-		enabled = *body.Enabled
-	}
 
 	res, err := h.handle.Exec(`
-		INSERT INTO registry_types (code, name, description, sort_order, enabled, config)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		body.Code, body.Name, body.Description, sortOrder, boolToInt(enabled), config)
+		INSERT INTO registry_types (code, name, description, sort_order, enabled, archived, config)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		body.Code, body.Name, body.Description, sortOrder,
+		boolToInt(enabled), boolToInt(archived), config)
 	if isUniqueViolation(err) {
 		Error(w, http.StatusConflict, "信息类型编码已存在")
 		return
@@ -178,7 +208,8 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 	h.audit(r, "registry_type:create", strconv.FormatInt(id, 10), body.Code)
 	JSON(w, http.StatusOK, RegistryType{
 		ID: id, Code: body.Code, Name: body.Name, Description: body.Description,
-		SortOrder: sortOrder, Enabled: enabled, Config: json.RawMessage(config),
+		SortOrder: sortOrder, Enabled: enabled, Archived: archived,
+		Config:    json.RawMessage(config),
 		CreatedAt: created, UpdatedAt: updated,
 	})
 }
@@ -195,6 +226,7 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		Description string                        `json:"description"`
 		SortOrder   int                           `json:"sort_order"`
 		Enabled     *bool                         `json:"enabled"`
+		Archived    *bool                         `json:"archived"`
 		Permissions *map[string]map[string]string `json:"permissions"`
 		Workflow    json.RawMessage               `json:"workflow"`
 	}
@@ -207,12 +239,12 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 先读存量：不存在即 404；permissions/enabled/workflow 未提供（nil）= 保持存量
-	var oldEnabled int
+	// 先读存量：不存在即 404；permissions/enabled/archived/workflow 未提供（nil）= 保持存量
+	var oldEnabled, oldArchived int
 	var config string
 	if err := h.handle.QueryRow(
-		`SELECT enabled, COALESCE(NULLIF(config, ''), '{}') FROM registry_types WHERE id = ?`, id).
-		Scan(&oldEnabled, &config); err == sql.ErrNoRows {
+		`SELECT enabled, archived, COALESCE(NULLIF(config, ''), '{}') FROM registry_types WHERE id = ?`, id).
+		Scan(&oldEnabled, &oldArchived, &config); err == sql.ErrNoRows {
 		Error(w, http.StatusNotFound, "信息类型不存在")
 		return
 	} else if err != nil {
@@ -220,7 +252,7 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Permissions != nil {
-		if err := permissions.ValidateTypePerms(*body.Permissions); err != nil {
+		if err := permissions.ValidateTypePerms(*body.Permissions, h.pm.RoleExists, h.coversFor(r)); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -233,13 +265,13 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	// workflow 编辑护栏：删除仍有记录停留的状态 → 409（先迁移记录再删）
 	if body.Workflow != nil {
-		next, err := parseWorkflowBody(body.Workflow)
+		next, err := h.parseWorkflowBody(body.Workflow)
 		if err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if next != nil {
-			if err := next.Validate(); err != nil {
+			if err := next.Validate(h.pm.RoleExists); err != nil {
 				Error(w, http.StatusBadRequest, err.Error())
 				return
 			}
@@ -270,17 +302,27 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		config = merged
 	}
 
-	// enabled 未提供（nil）= 保持存量值（部分更新语义；前端始终显式携带，行为兼容）
+	// enabled / archived 未提供（nil）= 保持存量值（部分更新语义）
 	enabled := oldEnabled == 1
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
+	archived := oldArchived == 1
+	if body.Archived != nil {
+		archived = *body.Archived
+	}
+	// 归档是停用的强化态（历史只读），两者同时为真语义矛盾。
+	if enabled && archived {
+		Error(w, http.StatusBadRequest, "启用与归档不能同时开启：归档前请先停用")
+		return
+	}
 
 	res, err := h.handle.Exec(`
 		UPDATE registry_types SET name = ?, description = ?, sort_order = ?, enabled = ?,
-		                          config = ?, updated_at = datetime('now')
+		                          archived = ?, config = ?, updated_at = datetime('now')
 		WHERE id = ?`,
-		strings.TrimSpace(body.Name), body.Description, body.SortOrder, boolToInt(enabled), config, id)
+		strings.TrimSpace(body.Name), body.Description, body.SortOrder,
+		boolToInt(enabled), boolToInt(archived), config, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "更新信息类型失败")
 		return
@@ -376,7 +418,8 @@ func (h *Registry) audit(r *http.Request, action, objectID, detail string) {
 
 // parseWorkflowBody 解析类型提交的 workflow 键（RawMessage 语义）：
 // 未提供（nil）= 保持存量；null = 删除 workflow（停用）；对象 = 严格校验后采用。
-func parseWorkflowBody(raw json.RawMessage) (*workflow.Config, error) {
+// 角色存在性由 h.pm 查表（流转角色可为部署自建角色）。
+func (h *Registry) parseWorkflowBody(raw json.RawMessage) (*workflow.Config, error) {
 	if raw == nil {
 		return nil, nil // 未提供：由调用方保持存量（Update 不合并）
 	}
@@ -387,7 +430,7 @@ func parseWorkflowBody(raw json.RawMessage) (*workflow.Config, error) {
 	if err := json.Unmarshal(raw, &wf); err != nil {
 		return nil, fmt.Errorf("workflow 配置解析失败: %v", err)
 	}
-	if err := wf.Validate(); err != nil {
+	if err := wf.Validate(h.pm.RoleExists); err != nil {
 		return nil, err
 	}
 	return &wf, nil
@@ -396,7 +439,7 @@ func parseWorkflowBody(raw json.RawMessage) (*workflow.Config, error) {
 // mergeWorkflowConfig Create 路径用：workflow 键并入 config（不存在/ null 均
 // 落为无 workflow 键）。校验失败返回 400 级错误文案。
 func (h *Registry) mergeWorkflowConfig(config string, raw json.RawMessage) (string, error) {
-	wf, err := parseWorkflowBody(raw)
+	wf, err := h.parseWorkflowBody(raw)
 	if err != nil {
 		return "", err
 	}
@@ -429,6 +472,16 @@ func (h *Registry) Workflow(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	gate := u.IsSystemAdmin() ||
 		h.pm.Access(u.Role, permissions.ModuleWorkflow, "transition") != permissions.ValueDeny
+	// 归档类型的历史数据只读：流转属写操作，allowed 必须为 false，
+	// 否则前端会显示一个必然 403 的按钮（与 Transition 的服务端判定不一致）。
+	archived, err := policy.New(h.handle, h.pm).IsArchived(typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型状态失败")
+		return
+	}
+	if archived && !u.IsSystemAdmin() {
+		gate = false
+	}
 	transitions := []map[string]any{}
 	for _, t := range wf.Transitions {
 		allowed := gate && (u.IsSystemAdmin() || containsRole(t.Roles, u.Role))

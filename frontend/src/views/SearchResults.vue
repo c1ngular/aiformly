@@ -1,9 +1,10 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { SearchIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
+import { fmtMinute } from '../utils/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,8 +19,6 @@ const pageSize = 20
 
 // 已搜索过的关键词（避免同词重复请求；初始空串视为未搜索）
 const searched = ref(null)
-
-const totalPages = computed(() => Math.max(Math.ceil(total.value / pageSize), 1))
 
 async function doSearch() {
   const q = (keyword.value || '').trim()
@@ -70,11 +69,6 @@ watch(
   },
   { immediate: true },
 )
-
-function fmtDate(v) {
-  if (!v) return '—'
-  return v.replace('T', ' ').slice(0, 16)
-}
 </script>
 
 <template>
@@ -108,7 +102,7 @@ function fmtDate(v) {
               {{ item.state }}
             </t-tag>
             <span class="result-title">{{ item.title || `记录 #${item.id}` }}</span>
-            <span class="result-time">{{ fmtDate(item.updated_at) }}</span>
+            <span class="result-time">{{ fmtMinute(item.updated_at) }}</span>
           </div>
           <!-- snippet 由服务端生成：文本已 HTML 转义，仅 <mark> 标记命中片段 -->
           <div class="result-snippet" v-html="item.snippet"></div>

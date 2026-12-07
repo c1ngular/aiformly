@@ -11,6 +11,11 @@ import (
 type TypePerms map[string]map[string]string
 
 // ParseTypeConfig 从 registry_types.config JSON 解析 permissions 键。
+//
+// 角色键不做白名单过滤：自定义角色与内置角色一视同仁，解析失败/缺键一律视为
+// 无覆盖。角色是否已定义由 Manager 侧校验——这里无法查库，而未知角色键在
+// EntryScope 里永远不会被查到（只按当前用户角色取值），保留它无风险，
+// 过滤掉反而会在角色被临时删除时静默丢失配置。
 func ParseTypeConfig(configJSON string) TypePerms {
 	if configJSON == "" {
 		return nil
@@ -21,10 +26,10 @@ func ParseTypeConfig(configJSON string) TypePerms {
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil || cfg.Permissions == nil {
 		return nil
 	}
-	// 清洗：仅保留合法 role/action/value 组合
+	// 清洗：仅保留合法 action/value 组合
 	out := TypePerms{}
 	for role, actions := range cfg.Permissions {
-		if role != RoleAdmin && role != RoleNormal {
+		if role == "" {
 			continue
 		}
 		for action, value := range actions {
@@ -50,10 +55,16 @@ func ParseTypeConfig(configJSON string) TypePerms {
 
 // ValidateTypePerms 校验类型编辑提交的 permissions 对象（严格模式：
 // 未知角色/动作/取值即报错，避免静默丢弃用户输入）。
-func ValidateTypePerms(perms map[string]map[string]string) error {
+// roleExists 由调用方注入（通常是 Manager.RoleExists），本包不查库。
+//
+// covers 由调用方注入，判定「调用者自身的生效值是否覆盖提交值」。
+// **类型级覆盖优先于模块矩阵**（见 EntryScope），因此不校验授权就等于允许
+// 任何持有 type_admin.admin 的角色把自己的作用域从 own 放宽到 all——
+// type_admin 是配置能力，不应隐含数据面提权。
+func ValidateTypePerms(perms map[string]map[string]string, roleExists func(string) bool, covers func(action, value string) bool) error {
 	for role, actions := range perms {
-		if role != RoleAdmin && role != RoleNormal {
-			return fmt.Errorf("类型权限仅支持 admin / user 两个角色，收到: %s", role)
+		if !roleExists(role) {
+			return fmt.Errorf("类型权限引用了未定义的角色: %s", role)
 		}
 		for action, value := range actions {
 			values, ok := ConfigurableActions[action]
@@ -69,6 +80,9 @@ func ValidateTypePerms(perms map[string]map[string]string) error {
 			}
 			if !valid {
 				return fmt.Errorf("动作 %s 的取值只能是 %v，收到: %s", action, values, value)
+			}
+			if covers != nil && !covers(action, value) {
+				return fmt.Errorf("无权授予 %s=%s：不能授予自己没有的权限", action, value)
 			}
 		}
 	}
@@ -100,10 +114,10 @@ func MergeTypeConfig(existingConfig string, perms map[string]map[string]string) 
 // view/update/delete 矩阵取值即作用域（deny/own/all；0019 起 view 与
 // update/delete 同域，entries_visibility 设置已废弃折叠进矩阵）；
 // create/export 为开关语义，返回 allow/deny。
-// systemadmin 地板全量。
+// systemadmin 地板全量（作用域型给 all，开关型给 allow）。
 func (m *Manager) EntryScope(role string, tp TypePerms, action string) string {
 	if role == RoleSystemAdmin {
-		return ValueAll
+		return floorValue(ModuleEntries, action)
 	}
 	// 类型级覆盖优先（含比模块级更宽或更窄的取值）
 	if tv, ok := tp[role][action]; ok {

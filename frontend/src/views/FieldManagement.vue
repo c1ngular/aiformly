@@ -1,10 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { SearchIcon, ArrowUpIcon, ArrowDownIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
 import FieldValueView from '../components/FieldValueView.vue'
+import { inferSetKind } from '../composables/useEntryDisplay'
+import { useCloseGuard } from '../composables/useUnsavedGuard'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../api/license'
 
 const route = useRoute()
 
@@ -17,7 +20,15 @@ const fields = ref([])
 const fieldsLoading = ref(false)
 
 // ========== 选项集 ==========
+// 关联选项集下拉是管理动作（要能选到任意选项集），走 GET /api/option-sets；
+// 该端点已收口到 option_admin.admin，仅有字段管理权的用户拿不到——
+// 降级为空列表并提示（关联选项集列显示 -，新建/编辑抽屉无法选择选项集）。
 const optionSets = ref([])
+const optionSetsOk = ref(false)
+
+// 类型级选项（GET /api/registry-types/{id}/options）：仅含该类型启用字段引用的
+// 选项集，用于默认值选择器与显示条件取值的渲染（无需 option_admin）
+const typeOptions = reactive({}) // setId -> 选项数组
 
 // ========== 字段类型目录（服务端注册表驱动） ==========
 const fieldTypes = ref([])
@@ -113,13 +124,32 @@ async function loadFields() {
   fieldsLoading.value = true
   try {
     fields.value = await api.get(`/api/registry-types/${selectedTypeId.value}/fields`)
+    await loadTypeOptions()
   } finally {
     fieldsLoading.value = false
   }
 }
 
+// 类型级选项：仅返回该类型启用字段引用的选项集（按类型 view 作用域收口）
+async function loadTypeOptions() {
+  for (const k of Object.keys(typeOptions)) delete typeOptions[k]
+  if (!selectedTypeId.value) return
+  try {
+    const bySet = await api.get(`/api/registry-types/${selectedTypeId.value}/options`)
+    for (const [id, meta] of Object.entries(bySet?.sets || {})) typeOptions[id] = meta.options || []
+  } catch {
+    // 无该类型查看权等：选项渲染降级为空
+  }
+}
+
 async function loadOptionSets() {
-  optionSets.value = await api.get('/api/option-sets')
+  try {
+    optionSets.value = await api.get('/api/option-sets')
+    optionSetsOk.value = true
+  } catch {
+    optionSets.value = []
+    optionSetsOk.value = false
+  }
 }
 
 async function loadFieldTypes() {
@@ -137,6 +167,7 @@ async function onTypeChange() {
 
 // ========== 启用开关 ==========
 async function onEnabledChange(row, val) {
+  if (blockIfReadonly()) return
   try {
     await api.put(`/api/fields/${row.id}`, {
       key: row.key,
@@ -159,6 +190,7 @@ async function onEnabledChange(row, val) {
 
 // ========== 上移 / 下移 ==========
 async function moveField(row, direction) {
+  if (blockIfReadonly()) return
   const idx = fields.value.findIndex((f) => f.id === row.id)
   const target = idx + (direction === 'up' ? -1 : 1)
   if (idx < 0 || target < 0 || target >= fields.value.length) return
@@ -177,6 +209,7 @@ async function moveField(row, direction) {
 
 // ========== 删除 ==========
 async function onDelete(row) {
+  if (blockIfReadonly()) return
   try {
     await api.del(`/api/fields/${row.id}`)
     MessagePlugin.success('删除成功')
@@ -205,6 +238,20 @@ const form = reactive({
   config: {},
   enabled: true,
 })
+
+// 未保存更改守卫：打开抽屉后记表单（含显示条件）快照，关闭前比对
+const formSnapshot = ref('')
+const draftState = () => ({
+  form,
+  visEnabled: visEnabled.value,
+  visSourceId: visSourceId.value,
+  visValues: visValues.value,
+})
+const formDirty = computed(() => JSON.stringify(draftState()) !== formSnapshot.value)
+const { onVisibleChange: onDrawerVisibleChange } = useCloseGuard(drawerVisible, formDirty)
+function markFormClean() {
+  formSnapshot.value = JSON.stringify(draftState())
+}
 
 // 动态校验规则：需要选项集的类型必须关联选项集
 // 字段标识：字母开头，仅字母/数字/_，最长 64（与服务端一致）
@@ -370,24 +417,40 @@ function clearConfigParam(key, v) {
 
 // ========== 默认值选择器数据 ==========
 // 默认值控件与填报表单同源：单选用选项集真实选项（平铺=下拉/树形=级联），
-// 人员用真实用户列表，杜绝「盲打存储值」。选项集/人员变更时按需拉取并缓存。
+// 人员用真实用户列表，杜绝「盲打存储值」。选项取类型级端点（无需 option_admin）；
+// 集合尚未被本类型启用字段引用时（新建字段选了新集合）退回管理端点——
+// 仅在选项集列表拉取成功（有 option_admin）时才尝试，避免无谓 403。
 const draftOptionSet = ref(null) // { kind: 'list'|'tree', leafOnly, list }
-const draftUserOptions = ref([]) // [{ id, username, display_name }]
+const draftUserOptions = ref([]) // [{ id, display_name }]
 
 watch(
   () => [form.field_type, form.option_set_id],
   async ([ft, sid]) => {
-    if (ft === 'select' && sid) {
-      const [list, setInfo] = await Promise.all([
+    if (ft !== 'select' || !sid) {
+      draftOptionSet.value = null
+      return
+    }
+    const list = typeOptions[sid]
+    if (list) {
+      // 类型级端点不下发集合元信息：结构由 parent_id 推断，选取层级按「仅叶子」
+      draftOptionSet.value = { kind: inferSetKind(list), leafOnly: true, list }
+      return
+    }
+    if (!optionSetsOk.value) {
+      draftOptionSet.value = null
+      return
+    }
+    try {
+      const [opts, setInfo] = await Promise.all([
         api.get(`/api/option-sets/${sid}/options`),
         api.get(`/api/option-sets/${sid}`),
       ])
       draftOptionSet.value = {
         kind: setInfo?.kind === 'tree' ? 'tree' : 'list',
         leafOnly: setInfo?.leaf_only !== false,
-        list,
+        list: opts,
       }
-    } else {
+    } catch {
       draftOptionSet.value = null
     }
   },
@@ -433,7 +496,7 @@ const draftTreeChoices = computed(() => {
 })
 
 const draftUserChoices = computed(() =>
-  draftUserOptions.value.map((u) => ({ value: String(u.id), label: u.display_name || u.username })),
+  draftUserOptions.value.map((u) => ({ value: String(u.id), label: u.display_name || `#${u.id}` })),
 )
 
 function needsOptionSet(code) {
@@ -458,6 +521,7 @@ function openCreate() {
   resetVisibility()
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
+  nextTick(markFormClean)
 }
 
 function openEdit(row) {
@@ -480,6 +544,7 @@ function openEdit(row) {
   loadVisibility(row)
   formRef.value?.clearValidate?.()
   drawerVisible.value = true
+  nextTick(markFormClean)
 }
 
 // 类型切换后清空关联选项集、重置配置为默认值；不支持唯一的类型关闭唯一开关
@@ -494,6 +559,7 @@ function onFieldTypeChange(val) {
 }
 
 async function onSave() {
+  if (blockIfReadonly()) return
   const validateResult = await formRef.value.validate()
   if (validateResult !== true) return
   const body = {
@@ -557,8 +623,8 @@ const visSourceOptions = computed(() =>
     .map((f) => ({ value: f.id, label: `${f.name}（${typeLabel(f.field_type)}）` })),
 )
 
-// 源字段 → 取值候选：是否=固定两项；单选/多选拉选项集启用项
-async function syncVisChoices() {
+// 源字段 → 取值候选：是否=固定两项；单选/多选取类型级选项（源字段启用，其选项集必在返回内）
+function syncVisChoices() {
   const id = visSourceId.value
   if (!id) {
     visChoices.value = []
@@ -573,14 +639,10 @@ async function syncVisChoices() {
     visChoices.value = SWITCH_VIS_CHOICES
     return
   }
-  try {
-    const list = await api.get(`/api/option-sets/${src.option_set_id}/options`)
-    if (visSourceId.value === id) {
-      visChoices.value = list.filter((o) => o.enabled).map((o) => ({ value: o.value, label: o.label }))
-    }
-  } catch {
-    visChoices.value = []
-  }
+  const list = typeOptions[src.option_set_id] || []
+  visChoices.value = list
+    .filter((o) => o.enabled)
+    .map((o) => ({ value: o.value, label: o.label }))
 }
 
 watch(visSourceId, () => {
@@ -626,14 +688,24 @@ onMounted(async () => {
 <template>
   <t-card :title="route.meta.title">
     <template #actions>
-      <t-button theme="primary" :disabled="!selectedTypeId" @click="openCreate">
-        新增字段
-      </t-button>
+      <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+        <t-button theme="primary" :disabled="!selectedTypeId || licenseReadonly" @click="openCreate">
+          新增字段
+        </t-button>
+      </t-tooltip>
     </template>
 
     <!-- 无信息类型时提示先创建 -->
     <t-empty v-if="registryTypes.length === 0" title="请先创建信息类型" />
     <template v-else>
+      <!-- 选项集列表需选项管理权限：仅有字段管理权时降级提示（选项集下拉不可用） -->
+      <t-alert
+        v-if="!optionSetsOk"
+        theme="warning"
+        :close="false"
+        style="margin-bottom: 12px"
+        message="未获取到选项集列表（需要「选项管理」权限）：可查看与编辑字段，但无法为单选/多选字段选择关联选项集。"
+      />
       <!-- 工具栏：信息类型选择 + 搜索 -->
       <div class="toolbar">
         <t-select
@@ -684,39 +756,50 @@ onMounted(async () => {
           {{ optionSetName(row.option_set_id) }}
         </template>
         <template #enabled="{ row }">
-          <t-switch :value="row.enabled" @change="(val) => onEnabledChange(row, val)" />
+          <t-switch
+            :value="row.enabled"
+            :disabled="licenseReadonly"
+            @change="(val) => onEnabledChange(row, val)"
+          />
         </template>
         <template #sort_order="{ row }">
           <!-- 上移/下移独立成列，与操作列分离 -->
           <t-space size="2">
-            <t-button
-              variant="text"
-              shape="square"
-              size="small"
-              :disabled="!canMove(row, 'up')"
-              @click="moveField(row, 'up')"
-            >
-              <template #icon>
-                <ArrowUpIcon />
-              </template>
-            </t-button>
-            <t-button
-              variant="text"
-              shape="square"
-              size="small"
-              :disabled="!canMove(row, 'down')"
-              @click="moveField(row, 'down')"
-            >
-              <template #icon>
-                <ArrowDownIcon />
-              </template>
-            </t-button>
+            <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+              <t-button
+                variant="text"
+                shape="square"
+                size="small"
+                :disabled="licenseReadonly || !canMove(row, 'up')"
+                @click="moveField(row, 'up')"
+              >
+                <template #icon>
+                  <ArrowUpIcon />
+                </template>
+              </t-button>
+            </t-tooltip>
+            <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+              <t-button
+                variant="text"
+                shape="square"
+                size="small"
+                :disabled="licenseReadonly || !canMove(row, 'down')"
+                @click="moveField(row, 'down')"
+              >
+                <template #icon>
+                  <ArrowDownIcon />
+                </template>
+              </t-button>
+            </t-tooltip>
           </t-space>
         </template>
         <template #op="{ row }">
           <t-space size="small">
-            <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
+            <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+              <t-link theme="primary" :disabled="licenseReadonly" @click="openEdit(row)">编辑</t-link>
+            </t-tooltip>
             <t-popconfirm
+              v-if="!licenseReadonly"
               theme="danger"
               :content="`确定删除「${row.name}」吗？仅无数据的字段可删除；已有数据的字段请改用停用。`"
               :confirm-btn="{ content: '删除', theme: 'danger' }"
@@ -724,6 +807,9 @@ onMounted(async () => {
             >
               <t-link theme="danger">删除</t-link>
             </t-popconfirm>
+            <t-tooltip v-else :content="LICENSE_READONLY_TIP">
+              <t-link theme="danger" disabled>删除</t-link>
+            </t-tooltip>
           </t-space>
         </template>
       </t-table>
@@ -731,11 +817,12 @@ onMounted(async () => {
 
     <!-- 新增 / 编辑抽屉 -->
     <t-drawer
-      v-model:visible="drawerVisible"
+      :visible="drawerVisible"
       :header="editingId === null ? '新增字段' : '编辑字段'"
       size="480px"
       size-draggable
       :close-btn="true"
+      @update:visible="onDrawerVisibleChange"
     >
       <t-form ref="formRef" :data="form" :rules="formRules" label-width="90px">
         <t-form-item label="字段名称" name="name" required-mark>
@@ -972,9 +1059,9 @@ onMounted(async () => {
       </t-form>
       <template #footer>
         <t-space>
-          <t-button variant="outline" @click="drawerVisible = false">取消</t-button>
-          <!-- 新建用「创建」，编辑用「保存」 -->
-          <t-button theme="primary" :loading="saving" @click="onSave">
+          <t-button variant="outline" @click="onDrawerVisibleChange(false)">取消</t-button>
+          <!-- 新建用「创建」，编辑用「保存」；只读态禁用（API 层同样拦截） -->
+          <t-button theme="primary" :loading="saving" :disabled="licenseReadonly" @click="onSave">
             {{ editingId === null ? '创建' : '保存' }}
           </t-button>
         </t-space>
@@ -992,7 +1079,7 @@ onMounted(async () => {
 /* 打印/导出设置卡：区块化排布 */
 .config-card {
   border: 1px solid var(--td-component-border);
-  border-radius: var(--radius-medium);
+  border-radius: var(--td-radius-medium);
   padding: var(--td-comp-paddingTB-l) var(--td-comp-paddingLR-l);
   margin-bottom: var(--td-comp-margin-l);
   background: var(--td-bg-color-secondarycontainer);
@@ -1012,7 +1099,7 @@ onMounted(async () => {
   margin-top: var(--td-comp-margin-s);
   padding: var(--td-comp-paddingTB-s) var(--td-comp-paddingLR-s);
   border: 1px dashed var(--td-component-stroke);
-  border-radius: var(--radius-small);
+  border-radius: var(--td-radius-small);
   background: var(--td-bg-color-container);
   display: flex;
   flex-direction: column;

@@ -5,6 +5,7 @@ import { computed, onMounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api from '../../api/client'
 import { applyLicense, licenseInfo, licenseState, loadLicense } from '../../api/license'
+import { fmtDateOnly } from '../../utils/format'
 
 const STATE_META = {
   disabled: { label: '未启用', theme: 'default', desc: '未配置 license.file，授权校验未启用' },
@@ -20,12 +21,6 @@ const licState = licenseState
 const licInfo = licenseInfo
 const meta = computed(() => STATE_META[licState.value] || STATE_META.disabled)
 const hasLicense = computed(() => licState.value !== 'disabled' && licInfo.value.license_id !== undefined)
-
-function fmtDate(v) {
-  if (!v) return '—'
-  const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('zh-CN')
-}
 
 function pickFile() {
   fileInput.value?.click()
@@ -67,13 +62,13 @@ onMounted(() => loadLicense(true))
           {{ licInfo.tier || '—'
           }}<template v-if="licInfo.seats > 0">（{{ licInfo.seats }} 用户）</template>
         </t-descriptions-item>
-        <t-descriptions-item label="到期时间">{{ fmtDate(licInfo.expires) }}</t-descriptions-item>
+        <t-descriptions-item label="到期时间">{{ fmtDateOnly(licInfo.expires) }}</t-descriptions-item>
         <t-descriptions-item label="剩余天数">
           <template v-if="licInfo.days_left >= 0">{{ licInfo.days_left }} 天</template>
           <template v-else>已过期 {{ -licInfo.days_left }} 天</template>
         </t-descriptions-item>
         <t-descriptions-item v-if="licInfo.grace_until" label="宽限期截止">
-          {{ fmtDate(licInfo.grace_until) }}
+          {{ fmtDateOnly(licInfo.grace_until) }}
         </t-descriptions-item>
       </t-descriptions>
 

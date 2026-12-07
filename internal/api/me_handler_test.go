@@ -94,16 +94,16 @@ func getMeSummary(t *testing.T, h *Me, u *middleware.User) meSummaryResp {
 	return resp
 }
 
-// TestMeSummaryNormal 普通用户：可见类型剔除 deny 覆盖与停用；计数/最近条目/
-// 摘要/可填报标记均按本人口径。
+// TestMeSummaryNormal 普通用户：可见类型剔除 deny 覆盖；停用类型的历史数据
+// 仍属「我的填报」故保留（但不可新增）；计数/最近条目/摘要/可填报标记均按本人口径。
 func TestMeSummaryNormal(t *testing.T) {
 	handle := newMeDB(t)
 	h := NewMe(handle, newMeManager(t, handle))
 	u := &middleware.User{ID: 1, Role: middleware.RoleNormal}
 
 	resp := getMeSummary(t, h, u)
-	if len(resp.Types) != 1 {
-		t.Fatalf("普通用户可见类型数 = %d, want 1（deny/停用类型剔除）", len(resp.Types))
+	if len(resp.Types) != 2 {
+		t.Fatalf("普通用户可见类型数 = %d, want 2（deny 类型剔除；停用类型历史可见）", len(resp.Types))
 	}
 	ty := resp.Types[0]
 	if ty.ID != 1 || ty.Name != "示例类型" {
@@ -125,6 +125,11 @@ func TestMeSummaryNormal(t *testing.T) {
 	if ty.Recent[0].Summary != "李成蹊" || ty.Recent[1].Summary != "陈晓" {
 		t.Errorf("摘要 = %q/%q, want 李成蹊/陈晓", ty.Recent[0].Summary, ty.Recent[1].Summary)
 	}
+	// 停用类型：历史可见但不可新增
+	off := resp.Types[1]
+	if off.CanCreate {
+		t.Error("停用类型 can_create 应为 false")
+	}
 }
 
 // TestMeSummaryOtherUser 另一个普通用户：只数自己的记录。
@@ -132,21 +137,21 @@ func TestMeSummaryOtherUser(t *testing.T) {
 	handle := newMeDB(t)
 	h := NewMe(handle, newMeManager(t, handle))
 	resp := getMeSummary(t, h, &middleware.User{ID: 2, Role: middleware.RoleNormal})
-	if len(resp.Types) != 1 || resp.Types[0].MyCount != 1 {
-		t.Fatalf("用户 2 可见类型/计数 = %d/%d, want 1/1", len(resp.Types), resp.Types[0].MyCount)
+	if len(resp.Types) != 2 || resp.Types[0].MyCount != 1 {
+		t.Fatalf("用户 2 可见类型/计数 = %d/%d, want 2/1", len(resp.Types), resp.Types[0].MyCount)
 	}
 	if len(resp.Types[0].Recent) != 1 || resp.Types[0].Recent[0].ID != 3 {
 		t.Errorf("最近条目 = %v, want [3]", resp.Types[0].Recent)
 	}
 }
 
-// TestMeSummarySystemAdmin 系统管理员地板全量：deny 覆盖类型同样可见。
+// TestMeSummarySystemAdmin 系统管理员地板全量：deny 覆盖与停用类型同样可见。
 func TestMeSummarySystemAdmin(t *testing.T) {
 	handle := newMeDB(t)
 	h := NewMe(handle, newMeManager(t, handle))
 	resp := getMeSummary(t, h, &middleware.User{ID: 1, Role: middleware.RoleSystemAdmin})
-	if len(resp.Types) != 2 {
-		t.Fatalf("系统管理员可见类型数 = %d, want 2", len(resp.Types))
+	if len(resp.Types) != 3 {
+		t.Fatalf("系统管理员可见类型数 = %d, want 3", len(resp.Types))
 	}
 	if resp.Types[0].ID != 1 || resp.Types[1].ID != 2 {
 		t.Errorf("类型顺序 = [%d,%d], want [1,2]", resp.Types[0].ID, resp.Types[1].ID)
@@ -161,8 +166,8 @@ func TestMeSummaryEmpty(t *testing.T) {
 	handle := newMeDB(t)
 	h := NewMe(handle, newMeManager(t, handle))
 	resp := getMeSummary(t, h, &middleware.User{ID: 99, Role: middleware.RoleNormal})
-	if len(resp.Types) != 1 || resp.Types[0].MyCount != 0 {
-		t.Fatalf("无记录用户可见类型/计数 = %d/%d, want 1/0", len(resp.Types), resp.Types[0].MyCount)
+	if len(resp.Types) != 2 || resp.Types[0].MyCount != 0 {
+		t.Fatalf("无记录用户可见类型/计数 = %d/%d, want 2/0", len(resp.Types), resp.Types[0].MyCount)
 	}
 	if resp.Types[0].Recent == nil || len(resp.Types[0].Recent) != 0 {
 		t.Errorf("无记录时 recent 应为空数组, got %v", resp.Types[0].Recent)

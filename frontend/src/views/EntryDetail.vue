@@ -9,6 +9,16 @@
             <div class="detail-title">
               {{ typeName }} · 序号 #{{ entry.id }}
               <span v-if="workflow" class="state-badge">{{ stateLabel(entry.state) }}</span>
+              <!-- 停用/归档类型仍可查看历史记录；归档为只读 -->
+              <t-tag
+                v-if="typeInfo && !typeInfo.enabled"
+                :theme="lifecycleTheme(typeInfo)"
+                variant="light"
+                size="small"
+                style="margin-left: 8px"
+              >
+                {{ lifecycleLabel(typeInfo) }}
+              </t-tag>
             </div>
             <div class="detail-meta">
               <span>提交人：{{ entry.created_by_name }}</span>
@@ -21,17 +31,24 @@
         <template #actions>
           <t-space size="small">
             <t-button variant="outline" @click="goBack">返回</t-button>
-            <!-- 流转按钮：allowed 已由后端按当前角色算好；终态无出边自然不渲染 -->
-            <t-button
+            <!-- 流转按钮：allowed 已由后端按当前角色算好；终态无出边自然不渲染；
+                 授权只读态灰化（流转是写操作） -->
+            <t-tooltip
               v-for="tr in transitionsOf"
               :key="tr.to"
-              variant="outline"
-              theme="primary"
-              @click="doTransition(tr)"
-            >转{{ stateLabel(tr.to) }}</t-button>
+              :content="LICENSE_READONLY_TIP"
+              :disabled="!licenseReadonly"
+            >
+              <t-button
+                variant="outline"
+                theme="primary"
+                :disabled="licenseReadonly"
+                @click="doTransition(tr)"
+              >转{{ stateLabel(tr.to) }}</t-button>
+            </t-tooltip>
             <t-tooltip
               v-if="canEdit"
-              content="授权已过期，系统为只读模式"
+              :content="LICENSE_READONLY_TIP"
               :disabled="!licenseReadonly"
             >
               <t-button
@@ -40,6 +57,9 @@
                 :disabled="licenseReadonly"
                 @click="goEdit"
               >编辑</t-button>
+            </t-tooltip>
+            <t-tooltip v-else-if="typeArchived" :content="ARCHIVED_TIP">
+              <t-button theme="primary" variant="outline" disabled>编辑</t-button>
             </t-tooltip>
             <t-button variant="outline" @click="printView">打印</t-button>
             <t-tooltip content="遵循打印可见字段与呈现形态；提交/更新信息、隐藏空字段、列数/独占整行跟随当前视图设置">
@@ -113,9 +133,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api from '../api/client'
-import { licenseReadonly } from '../api/license'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../api/license'
 import { useEntryDisplay } from '../composables/useEntryDisplay'
 import { usePermissions } from '../composables/usePermissions'
+import { isArchived, lifecycleLabel, lifecycleTheme } from '../utils/typeLifecycle'
+import { storedUserId } from '../utils/user'
 import FieldValueView from '../components/FieldValueView.vue'
 
 const route = useRoute()
@@ -137,38 +159,41 @@ const {
 
 // 当前登录用户 ID（与列表页同口径；编辑按钮按 update 作用域+归属判定，
 // 查看范围由服务端强制）
-const myId = (() => {
-  try {
-    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').id
-  } catch {
-    return null
-  }
-})()
+const myId = storedUserId()
 const { isOwnAction } = usePermissions()
 
 const loading = ref(false)
 const entry = ref(null)
 const typeName = ref('')
+// 所属信息类型（生命周期：停用仍可编辑历史记录，归档为只读）
+const typeInfo = ref(null)
 let loadedTypeId = null
 
+const typeArchived = computed(() => isArchived(typeInfo.value))
+const ARCHIVED_TIP = '该信息类型已归档，历史记录只读（可查询与导出）'
+
 const canEdit = computed(() =>
-  !!entry.value && isOwnAction(entry.value.registry_type_id, 'update', entry.value.created_by, myId))
+  !!entry.value &&
+  !typeArchived.value &&
+  isOwnAction(entry.value.registry_type_id, 'update', entry.value.created_by, myId))
 
 // ========== 工作流（状态徽标 + 流转按钮） ==========
-// transitions 的 allowed 已由后端按当前角色算好（前端只查不算）
+// transitions 的 allowed 已由后端按当前角色算好（前端只查不算）；
+// 归档类型只读，流转同为写操作故不提供入口
 const workflow = ref(null)
 
 const stateLabel = (key) =>
   workflow.value?.states.find((s) => s.key === key)?.label || key || ''
 
 const transitionsOf = computed(() => {
-  if (!workflow.value || !entry.value) return []
+  if (!workflow.value || !entry.value || typeArchived.value) return []
   const st = workflow.value.states.find((s) => s.key === entry.value.state)
   if (!st || st.terminal) return []
   return workflow.value.transitions.filter((t) => t.from === entry.value.state && t.allowed)
 })
 
 async function doTransition(tr) {
+  if (blockIfReadonly()) return
   try {
     await api.post(`/api/entries/${entry.value.id}/transition`, { to: tr.to })
     MessagePlugin.success(`已转至「${stateLabel(tr.to)}」`)
@@ -333,7 +358,8 @@ async function load() {
     }
     if (loadedTypeId !== typeId) {
       const [, , types] = await Promise.all([loadFields(typeId), loadUsers(), api.get('/api/registry-types')])
-      typeName.value = types.find((t) => t.id === typeId)?.name || `类型#${typeId}`
+      typeInfo.value = types.find((t) => t.id === typeId) || null
+      typeName.value = typeInfo.value?.name || `类型#${typeId}`
       loadedTypeId = typeId
     }
     entry.value = detail

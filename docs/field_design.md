@@ -174,7 +174,7 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 
 ```
 前端选文件 ──► POST /api/uploads (multipart: file + kind)
-                 │  1) 登录 + upload:create 权限
+                 │  1) 登录即可（无独立权限码；普通用户填报也需要上传）
                  │  2) kind 合法；大小 ≤ 全局按 kind 上限（config/app.yaml security.upload）
                  │  3) 扩展名 ∈ 该 kind 白名单；MIME 探测（http.DetectContentType 前 512B）与扩展名族匹配
                  │  4) stored_name = crypto/rand 16字节 hex + 扩展名，落盘 uploads_dir
@@ -201,7 +201,7 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 - `fields.config.max_size_mb` 字段保存时强制 ≤ 对应 kind 全局上限（fields_handler 拒绝）；
   填报保存时对照 `uploads.size` 逐文件强制（ValidateValueFull，2026-11-29 补齐此前
   「仅 schema 声明、实际未强制」的缺口）。字段级 `max_count` 1-20。
-- 存量上传不可删除（本轮无删除端点）：entry_values 以逗号分隔 id 引用，无法可靠反查引用关系；孤儿清理留待后续按引用表或定期任务处理。
+- 存量上传的清理不靠删除端点，而靠引用扫描：记录单删/批删与编辑移除附件后自动清扫不再被引用的上传（`purgeUploads`）；表单里已上传但未随记录保存的草稿孤儿由系统维护页的 `POST /api/maintenance/uploads/purge-orphans` 按年龄护栏清扫（见 docs/maintenance_design.md §5.2）。引用扫描失败整体跳过（宁留孤儿不误删在用文件）。
 
 ### 6.3 配置
 
@@ -307,12 +307,18 @@ ALTER TABLE fields ADD COLUMN visibility TEXT NOT NULL DEFAULT '';
 | 端点 | 变更 | 权限 |
 |---|---|---|
 | `GET /api/field-types` | 新增：类型目录（含 ConfigSchema） | 登录即可（填报表单也要用） |
-| `POST /api/registry-types/{id}/fields` / `PUT /api/fields/{id}` | body 增加 `config`、`visibility`（§9.1）；服务端按 schema 校验并规范化 | field:create / field:update |
-| `PUT /api/fields/{id}` | 有存量值时拒绝改 field_type（409）；被显示条件引用为源时拒绝改类型/停用/换绑选项集/新增自身条件（409，§9.1） | field:update |
-| `DELETE /api/options/{id}` / `PUT /api/options/{id}` | 被显示条件引用的选项拒绝删除/停用（409，§9.1） | option:delete / option:update |
-| `POST /api/uploads` | 新增：multipart 上传 | upload:create（权限初始化新增） |
-| `GET /api/uploads/{id}/content` | 新增：流式下载/预览 | 登录即可 |
-| `GET /api/registry-types/{id}/fields` 等 | 响应增加 `config` 字段 | 不变 |
+| `POST /api/registry-types/{id}/fields` / `PUT /api/fields/{id}` | body 增加 `config`、`visibility`（§9.1）；服务端按 schema 校验并规范化 | 矩阵 `field_admin.admin` |
+| `PUT /api/fields/{id}` | 有存量值时拒绝改 field_type（409）；被显示条件引用为源时拒绝改类型/停用/换绑选项集/新增自身条件（409，§9.1） | 矩阵 `field_admin.admin` |
+| `DELETE /api/options/{id}` / `PUT /api/options/{id}` | 被显示条件引用的选项拒绝删除/停用（409，§9.1） | 矩阵 `option_admin.admin` |
+| `GET /api/option-sets` / `GET /api/option-sets/{id}` / `GET /api/option-sets/{id}/options` | 三个**管理读**端点由「登录即可」收口为管理权限（原先任意登录用户可枚举全部选项集） | 矩阵 `option_admin.admin` |
+| `GET /api/registry-types/{id}/options` | 新增：渲染专用，`{"sets": {"<optionSetID>": {"kind", "leaf_only", "options": [option, ...]}}}`，只返回该类型**启用字段**引用的选项集及其元信息 | 登录 + 该类型 view 非 deny（deny → 403） |
+| `GET /api/users/options` | 人员字段数据源**不再返回 `username`**，仅 `[{id, display_name}]`（username 是登录标识，泄漏即绕过 `users.view`） | 登录即可 |
+| `POST /api/uploads` | 新增：multipart 上传 | 登录即可（普通用户填报也需要上传） |
+| `GET /api/uploads/{id}/content` | 新增：流式下载/预览 | 上传者本人，或存在对该用户可见的引用记录（`internal/policy.CanAccessUpload`；无权 404） |
+| `GET /api/registry-types/{id}/fields` 等 | 响应增加 `config` 字段 | 登录 + 该类型 view 非 deny |
+
+选项渲染的数据源口径见 [option_design.md §4](option_design.md)；类型生命周期（停用/归档）
+对字段与选项读取的影响见 [permission_design.md §5](permission_design.md)。
 
 审计新增：`upload:create`（detail 存 original_name/size/kind）。
 
@@ -325,6 +331,19 @@ ALTER TABLE fields ADD COLUMN visibility TEXT NOT NULL DEFAULT '';
 | 值展示 | upload 类型渲染文件下载链接（原文件名）；richtext 渲染净化后 HTML；user 类型渲染姓名；select/multiselect 渲染选项 label（带选项颜色色点，树形含层级路径）；switch 渲染 是/否；daterange/timerange 渲染 `start ~ end`；color 渲染色样+色值（色值经 #RRGGBB 校验后才可入 style，防样式注入）；其余直接文本 |
 | 客户端校验 | 必填动态规则 + 格式类字段 blur 即时校验（email/phone/landline/idcard/color 正则与服务端对齐）；pattern/区间先后以服务端为单一事实来源；条件字段经 useFieldVisibility 控制渲染与必填规则（§9.1），隐藏即清值、serializeForm 同口径跳过 |
 | 控件行为配置 | 字段 tips 经 t-form-item help 渲染；默认值预填（仅新建；resetForm(useDefaults)）；text/textarea maxlength 客户端镜像；number 透传 step/suffix；textarea autosize 行数；select/multiselect 按 layout 渲染平铺控件；date 系透传 presets（token→值函数）与 first-day-of-week（运行时设置 first_day_of_week，经 /api/app-config 下发）；time/range 按 with_seconds 切格式；richtext 工具栏预设/高度/占位；上传受控 files（__fid ↔ upload id 双向同步），image 类 theme=image-flow，文档/压缩包 draggable，树形 tree-select 透传 expandLevel |
+
+数据源口径（2026-12-04 起）：
+
+- **user 类型**：人员下拉与姓名反查统一走 `GET /api/users/options`，响应只有
+  `{id, display_name}`（无 `username`）；`useEntryDisplay.userName()` 仍兼容 `u.username` 兜底，
+  但服务端已不再返回该字段。
+- **select/multiselect 类型**：选项与集合元信息（kind/leaf_only）统一取自
+  `GET /api/registry-types/{id}/options`（按类型 view 作用域收口）——
+  `useEntryDisplay.loadFields()`（`useEntryDisplay.js:23-57`）与字段管理页的类型级选项
+  （`FieldManagement.vue:133-143`）均已迁移，读 `sets` 段的 kind/leaf_only/options。
+  仍调用三个管理读端点（`option_admin.admin`）的只剩字段管理页的管理动作
+  （关联选项集下拉、字段编辑抽屉的选项集详情），且已做 403 降级
+  （见 [option_design.md §4](option_design.md)）。
 
 ### 11.1 复审修正（2026-11-29，浏览器端到端验证暴露）
 

@@ -54,14 +54,14 @@ internal/license/
 └── license_test.go // 测试签名密钥覆盖过期/篡改/缺失/热更新路径
 ```
 
-- **Manager**：启动时 `Load(cfg)` 一次，之后 RWMutex 持有已验证状态（`Snapshot()` 一次性取回状态与 claims，供自查与上传回显避免代际错配）；后台每日复查（对齐 `cleanupLoop`/`backupLoop` 模式）——续期文件落盘后**无需重启**即生效；`POST /api/license` 成功后立即触发一次 Reload，前端即刻解除只读。
-- **策略常量**（刻意极小，全部代码定义）：
+- **Manager**：`NewManager(pub, path, nowFn)` 构造后启动时 `Reload()` 一次，之后 RWMutex 持有已验证状态（`Snapshot()` 一次性取回状态与 claims，供自查与上传回显避免代际错配）；后台每日复查（对齐 `cleanupLoop`/`backupLoop` 模式）——续期文件落盘后**无需重启**即生效；`POST /api/license` 成功后立即触发一次 Reload，前端即刻解除只读。
+- **策略常量**（刻意极小，全部代码定义，`internal/license/manager.go:14-21`）：
 
 ```go
 const (
-    warnBeforeDays  = 30                     // 到期前 N 天开始提醒
-    defaultGrace    = 14 * 24 * time.Hour    // 过期后宽限期
-    recheckInterval = 24 * time.Hour         // 文件复查间隔
+    WarnBeforeDays  = 30                     // 到期前 N 天开始提醒
+    GracePeriod     = 14 * 24 * time.Hour    // 过期后宽限期
+    RecheckInterval = 24 * time.Hour         // 文件复查间隔
 )
 ```
 
@@ -82,12 +82,16 @@ const (
 **API 层是唯一可信执行点**，UI 只做展示。中间件位于 auth 之后、路由处理之前，挂在 `internal/app/routes.go`：
 
 - 拦截 `POST/PUT/PATCH/DELETE`（除豁免清单）→ `403`，响应体 `{"error":"license_expired_readonly"}`，前端据此渲染解释文案。
-- 豁免清单（防死锁的关键，刻意极小且显式）：
+- 豁免清单（防死锁的关键，刻意极小且显式；判定入口 `license.WriteExempt(path)`，
+  由「精确路径表」+「prefix + 单路径段 + suffix 模式表」两部分组成，
+  `internal/license/manager.go:34-72`）：
 
 | 豁免端点 | 理由 |
 |---|---|
-| `POST /api/auth/login` / logout | 用户必须能登录看到原因；锁登录 = 锁数据 |
-| `POST /api/license` | **续期通道**。若拦截，过期客户只能靠 SSH 恢复——经典死锁 |
+| `POST /api/auth/logout` | 会话卫生操作（精确路径豁免） |
+| `POST /api/license` | **续期通道**。若拦截，过期客户只能靠 SSH 恢复——经典死锁（精确路径豁免） |
+| `POST /api/registry-types/{id}/entries/export` | **Excel 导出**：它是 POST 但语义为只读，且只读态提示文案明确承诺「可查看与导出数据」——授权过期正是客户最需要导出数据的时候（模式豁免，中间段必须是单个路径段，避免 `batch-delete` 之类借后缀蒙混）。导出 handler 自身仍做完整的 view/export 作用域校验，豁免的只是 license 只读守卫 |
+| `POST /api/auth/login` | 不在豁免表里——它注册在公开路由（不走 authed 链），天然不受只读拦截 |
 | 自助改密（可选项） | 账号卫生操作；保持豁免清单最小，倾向不放行 |
 
 - **防绕过**：配置了 `license.file` 但运行中文件被删 → 按 expired 处理（不回退 disabled）；disabled 只能由"配置为空"产生。
@@ -141,9 +145,12 @@ ops/                            # 入库（商业记录；仓库私有）
 ├── sites/<client>/
 │   ├── site.yaml               # 站点台账（联系人、app_name、host、版本、证书到期）
 │   ├── license.yaml            # licensegen 的 claims 源
-│   └── notes.md                # 支持/事件历史
+│   ├── cert.yaml / server.yaml / app.yaml   # 站点部署上下文副本（缺省回落仓库 config/）
+│   ├── keys/                   # gitignored：bootstrap.password、ca.*、license.json
+│   └── artifacts/              # gitignored：本站 Windows CA 客户端等分发产物归档
 └── vendor-key/                 # gitignored：Ed25519 签发私钥（加密备份）
-# 每站 keys/（bootstrap.password、ca.*、license.json）——gitignored、0600
+# 脚手架（scripts/ops_init.sh）生成 license/site/cert/server/app.yaml + keys/ + artifacts/，
+# 不生成 notes.md——支持/事件历史需要时手工新建。
 ```
 
 `site.yaml` 示例：
@@ -169,10 +176,10 @@ contact:
 
 运维要点：
 
-- `task license:due`：扫描 `sites/*/site.yaml`，按日期排序输出即将到期项（license / HTTPS 证书 / CA）。供应商每周自查，替代一切提醒系统。任务定义在 `Taskfile.yml`（与 `cert:*` 同款薄封装），逻辑在 `scripts/ops_due.sh`。
-- `task license:init SITE=acme`：生成站点脚手架（`license.yaml`/`site.yaml` 待填模板 + `keys/`），拒绝覆盖已有目录；目录粒度是**站点（部署）**而非客户——同一客户多站点 = 多目录，客户组织名是 `site.yaml` 的 `client` 字段与 claims 的 `licensee`，不作为目录唯一键。
-- `task license:issue SITE=acme`（`cmd/licensegen` 薄封装）：读 `sites/acme/license.yaml` 签发 → 写入 `sites/acme/keys/license.json` → 交付客户（设置页上传，或部署时放入 keys 卷）。
-- 版本台账自动化：deploy 脚本成功后回写 `deployed.version/date`，否则台账必然腐化。
+- `task license:due`：扫描 `ops/sites/*/site.yaml`，按日期排序输出即将到期项（license / HTTPS 证书 / CA）。供应商每周自查，替代一切提醒系统。任务定义在 `Taskfile.yml`（与 `cert:*` 同款薄封装），逻辑在 `scripts/ops_due.sh`（退出码 0 OK / 1 WARNING / 2 CRITICAL / 3 UNKNOWN，见 docs/ops_manual.md §2）。
+- `task license:init SITE=acme`：生成站点脚手架（`license.yaml`/`site.yaml`/`cert.yaml`/`server.yaml`/`app.yaml` 待填模板 + `keys/` + `artifacts/`），拒绝覆盖已有目录；目录粒度是**站点（部署）**而非客户——同一客户多站点 = 多目录，客户组织名是 `site.yaml` 的 `client` 字段与 claims 的 `licensee`，不作为目录唯一键。
+- `task license:issue SITE=acme`（`cmd/licensegen` 薄封装）：读 `ops/sites/acme/license.yaml` 签发 → 写入 `ops/sites/acme/keys/license.json` → 交付客户（设置页上传，或部署时放入 keys 卷）。
+- 版本台账自动化：deploy 脚本成功后回写 `deployed.version/date/host`（`scripts/deploy_ssh.sh` 调 `ops_writeback.sh set`），否则台账必然腐化。
 - `keys/` 不入库但**必须加密备份**（age 等）：丢 `license.json` 可重签，丢站点 CA 私钥 = 重新签 CA + 逐台 Windows 重装信任。
 - **vendor 签发私钥加密备份**（单一最高价值资产：丢失 = 全部站点换 pubkey → 重建并重部署所有二进制 → 重签全部授权）：`task license:key:backup` 生成 `ops/vendor-key/license.ed25519.key.age`（age 口令加密、gitignored、已存在拒绝覆盖），并自动回验——解密后 `licensegen verify-key --key -` 与编译期内嵌公钥比对，明文不落盘。恢复演练：`age -d ops/vendor-key/license.ed25519.key.age | go run ./cmd/licensegen verify-key --key -` 输出"匹配"即恢复成功。口令与 `.age` 文件分开 escrow（口令在密码管理器，文件可在另一介质）。
 - **vendor 私钥丢失/泄露预案**：丢失 → 从备份恢复，`verify-key` 通过即无事，站点零动作；泄露 → 生成新密钥对并替换 `internal/license/pubkey.pem` → 全量重建 + 重新部署所有站点二进制 → 用新私钥重签全部站点授权（license ID 不变，见 `checkUniqueLicenseID`）→ 通知各客户上传新 `license.json`；升级完成前旧 pubkey 站点的旧授权仍有效（泄露私钥可伪造授权，故以最快速度全局轮换为上）。
@@ -197,7 +204,7 @@ ops/vendor-key/
 
 - 单测使用独立测试签名密钥（testdata 或测试内生成，绝不使用真实 vendor key）。
 - 边界用例：未到期/已到期/宽限期内/宽限期外、签名篡改、文件丢失、文件损坏、续期热更新（写新文件后 Reload 生效）、`seats` 上限、过期前 30/31 天横幅切换、豁免端点放行、禁用态（未配置）全通过。
-- 中间件测试无需前端 dist（区别于既有 routes 测试的 t.Skip 行为）；CI 门禁（vet/gofmt/build/race）照常。
+- 中间件测试无需前端 dist（区别于既有 routes 测试的 t.Skip 行为）；CI 门禁照常：前端 `npm test` + `npm run build` → `gofmt -l` → `go vet ./...` → `go test -race -count=1 ./...`（`.github/workflows/ci.yml`）。
 - 手工验证路径：dev 模式下用 `cmd/licensegen` + 测试 key 签发过期/有效 license，走一遍横幅与只读链路。
 
 ## 10. 已知边界与风险

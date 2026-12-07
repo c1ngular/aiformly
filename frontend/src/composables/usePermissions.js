@@ -42,11 +42,14 @@ export async function refreshPermissions() {
   }
 }
 
-// 单动作模块（type_admin/system/...）：值为 'allow'|'deny' 字符串
-function moduleValue(module, action) {
+// 单动作模块（type_admin/system/workflow/...）：快照值为 'allow'|'deny' 字符串；
+// 多动作模块（entries/users）为 {action: value} 对象。
+// 单动作模块的动作名不一定是 admin（workflow 是 transition），故字符串模块
+// 一律按「该模块唯一动作」取值——快照里它只可能有一个动作，问哪个动作都指它。
+export function moduleValue(module, action) {
   const m = state.modules[module]
   if (m == null) return 'deny'
-  if (typeof m === 'string') return action === 'admin' ? m : 'deny'
+  if (typeof m === 'string') return m
   return m[action] || 'deny'
 }
 

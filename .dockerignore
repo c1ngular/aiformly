@@ -8,6 +8,16 @@ certs/
 installer/
 docker/test-certs/
 
+# 密钥与站点台账：任何 Dockerfile 都不 COPY 它们（Dockerfile 仅取 go.mod/cmd/internal/
+# migrations/frontend{embed.go,dist}/themes；Dockerfile.release 只取 release/<版本>/ 下的
+# 产物），但留在构建上下文里会被整体上传到 daemon / 远程 builder——
+# 含 ops/vendor-key/license.ed25519.key（授权签发私钥）、ops/sites/*/keys/（站点 CA 私钥）、
+# config/bootstrap.password（引导密码）。
+# 注意：docker-compose.yml 与 task docker:provision-password 走的是运行时卷挂载
+# （../config/app.yaml、-v "$(pwd)/config:/src:ro"），不受 .dockerignore 影响。
+ops/
+config/
+
 # 前端源码与依赖不入构建上下文（只携带 embed.go 与已构建的 dist）
 frontend/node_modules/
 frontend/src/

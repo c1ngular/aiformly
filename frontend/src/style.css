@@ -11,3 +11,11 @@ body {
   font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+
+/* 页面根容器（各视图模板最外层 div.page-container）：
+   内容区间距由布局层 .page-content 统一提供，此处仅约束内容不撑破布局
+   （宽表格在容器内滚动，不把整页横向撑开） */
+.page-container {
+  min-width: 0;
+  max-width: 100%;
+}

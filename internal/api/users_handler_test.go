@@ -13,6 +13,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
 	"github.com/c1ngular/aiformly/migrations"
 
 	_ "modernc.org/sqlite"
@@ -45,25 +46,43 @@ func TestValidUsername(t *testing.T) {
 	}
 }
 
-// TestValidRole 角色层级：系统管理员可分配任意角色；运营管理员仅能分配 normal。
-func TestValidRole(t *testing.T) {
+// TestCanAssignRole 统一的授权规则：不能授予自己没有的权限。
+// 取代了角色固定时期的「运营管理员只能分配 normal」特例。
+func TestCanAssignRole(t *testing.T) {
+	handle := newUUsersDB(t)
+	pm, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载矩阵: %v", err)
+	}
+	h := NewUsers(&config.Config{}, handle, pm)
+
 	sys := &middleware.User{Role: middleware.RoleSystemAdmin}
 	admin := &middleware.User{Role: middleware.RoleAdmin}
 	normal := &middleware.User{Role: middleware.RoleNormal}
 
-	if !validRole(middleware.RoleSystemAdmin, sys) ||
-		!validRole(middleware.RoleAdmin, sys) ||
-		!validRole(middleware.RoleNormal, sys) {
-		t.Error("系统管理员可分配任意角色")
+	// 系统管理员为地板，可授予任何已定义角色
+	for _, role := range []string{middleware.RoleSystemAdmin, middleware.RoleAdmin, middleware.RoleNormal} {
+		if ok, exists := h.canAssignRole(role, sys); !exists || !ok {
+			t.Errorf("系统管理员应可分配 %s (ok=%v exists=%v)", role, ok, exists)
+		}
 	}
-	if !validRole(middleware.RoleNormal, admin) {
-		t.Error("运营管理员可分配 normal")
+	// 运营管理员可分配 normal（权限为其子集），不可分配 admin/systemadmin
+	if ok, _ := h.canAssignRole(middleware.RoleNormal, admin); !ok {
+		t.Error("运营管理员应可分配 normal")
 	}
-	if validRole(middleware.RoleAdmin, admin) || validRole(middleware.RoleSystemAdmin, admin) {
-		t.Error("运营管理员不可分配 admin/systemadmin")
+	if ok, _ := h.canAssignRole(middleware.RoleAdmin, admin); ok {
+		t.Error("运营管理员不可分配 admin（admin 持有 normal 没有的权限）")
 	}
-	if validRole(middleware.RoleAdmin, normal) || validRole("bogus", sys) {
-		t.Error("普通用户不可分配任何角色；未知角色一律拒绝")
+	if ok, _ := h.canAssignRole(middleware.RoleSystemAdmin, admin); ok {
+		t.Error("运营管理员不可分配 systemadmin")
+	}
+	// 普通用户不可分配任何角色
+	if ok, _ := h.canAssignRole(middleware.RoleNormal, normal); ok {
+		t.Error("普通用户不可分配角色")
+	}
+	// 未定义角色：exists=false（调用方返回 400 而非 403）
+	if _, exists := h.canAssignRole("bogus", sys); exists {
+		t.Error("未定义角色应 exists=false")
 	}
 }
 
@@ -88,7 +107,7 @@ func TestUniqueConflictMessage(t *testing.T) {
 	seed("alice", "alice@x.com", "13800000001")
 	seed("bob", "", "13800000002")
 
-	h := NewUsers(nil, handle)
+	h := NewUsers(nil, handle, nil)
 	cases := []struct {
 		name      string
 		username  string
@@ -173,7 +192,11 @@ func newUUsersDB(t *testing.T) *sql.DB {
 // newUUsers 构造带测试配置的用户 handler。
 func newUUsers(t *testing.T, handle *sql.DB) *Users {
 	t.Helper()
-	return NewUsers(newUConfig(), handle)
+	pm, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载权限矩阵: %v", err)
+	}
+	return NewUsers(newUConfig(), handle, pm)
 }
 
 // getUUsersCall 直接调用 Users handler 方法并返回响应记录器。
@@ -367,25 +390,28 @@ func TestUUsersCreateValidation(t *testing.T) {
 	sys := &middleware.User{ID: 1, Username: "admin", Role: middleware.RoleSystemAdmin}
 
 	cases := []struct {
-		name string
-		u    *middleware.User
-		body string
-		msg  string
+		name     string
+		u        *middleware.User
+		body     string
+		wantCode int
+		msg      string
 	}{
-		{"缺姓名", ops, `{"username":"u1","password":"SafePass123456","phone":"13900000001"}`, "请填写姓名"},
-		{"缺手机号", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲"}`, "手机号格式不正确"},
-		{"坏手机号", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"23900000001"}`, "手机号格式不正确"},
-		{"坏邮箱", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"13900000001","email":"bad@@x"}`, "邮箱格式不正确"},
-		{"坏用户名", ops, `{"username":"张三!","password":"SafePass123456","display_name":"甲","phone":"13900000001"}`, "用户名只能包含"},
-		{"密码过短", ops, `{"username":"u1","password":"short12pass","display_name":"甲","phone":"13900000001"}`, "密码长度至少 12 位"},
-		{"提权 admin 被拒", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"13900000001","role":"admin"}`, "仅系统管理员可分配运营管理员角色"},
-		{"提权 systemadmin 被拒", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"13900000001","role":"systemadmin"}`, "仅系统管理员可分配运营管理员角色"},
-		{"保留用户名", sys, `{"username":"admin","password":"SafePass123456","display_name":"甲","phone":"13900000001"}`, "该用户名保留"},
+		{"缺姓名", ops, `{"username":"u1","password":"SafePass123456","phone":"13900000001"}`, 400, "请填写姓名"},
+		{"缺手机号", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲"}`, 400, "手机号格式不正确"},
+		{"坏手机号", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"23900000001"}`, 400, "手机号格式不正确"},
+		{"坏邮箱", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"13900000001","email":"bad@@x"}`, 400, "邮箱格式不正确"},
+		{"坏用户名", ops, `{"username":"张三!","password":"SafePass123456","display_name":"甲","phone":"13900000001"}`, 400, "用户名只能包含"},
+		{"密码过短", ops, `{"username":"u1","password":"short12pass","display_name":"甲","phone":"13900000001"}`, 400, "密码长度至少 12 位"},
+		{"未定义角色", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"13900000001","role":"ghost"}`, 400, "角色不存在"},
+		{"保留用户名", sys, `{"username":"admin","password":"SafePass123456","display_name":"甲","phone":"13900000001"}`, 400, "该用户名保留"},
+		// 提权是授权拒绝（403），不是入参错误（400）
+		{"提权 admin 被拒", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"13900000001","role":"admin"}`, 403, "不能授予自己没有的权限"},
+		{"提权 systemadmin 被拒", ops, `{"username":"u1","password":"SafePass123456","display_name":"甲","phone":"13900000001","role":"systemadmin"}`, 403, "不能授予自己没有的权限"},
 	}
 	for _, c := range cases {
 		rec := getUUsersCall(t, h, "create", "", c.u, c.body)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.msg) {
-			t.Errorf("%s: code=%d body=%s, want 400 含 %q", c.name, rec.Code, rec.Body.String(), c.msg)
+		if rec.Code != c.wantCode || !strings.Contains(rec.Body.String(), c.msg) {
+			t.Errorf("%s: code=%d body=%s, want %d 含 %q", c.name, rec.Code, rec.Body.String(), c.wantCode, c.msg)
 		}
 	}
 	if n := getUCount(t, handle, `SELECT COUNT(*) FROM users`); n != 5 {
@@ -470,9 +496,9 @@ func TestUUsersUpdateHierarchy(t *testing.T) {
 	ops := &middleware.User{ID: 2, Username: "ops", Role: middleware.RoleAdmin}
 	valid := `{"display_name":"甲","phone":"13800000009","status":"active","role":"normal"}`
 
-	// 运营管理员 → 运营管理员目标
+	// 运营管理员 → 运营管理员目标（同级，不可管理）
 	rec := getUUsersCall(t, h, "update", "2", ops, valid)
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "运营管理员只能管理普通用户账号") {
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "不能管理权限高于自己的账号") {
 		t.Errorf("改 admin 目标: code=%d body=%s, want 403 层级拒绝", rec.Code, rec.Body.String())
 	}
 	// 运营管理员 → 系统管理员目标
@@ -480,12 +506,12 @@ func TestUUsersUpdateHierarchy(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("改 systemadmin 目标: code=%d body=%s, want 403", rec.Code, rec.Body.String())
 	}
-	// 运营管理员给普通用户分配 admin/systemadmin 角色 → 400
+	// 运营管理员给普通用户分配 admin/systemadmin 角色 → 403（授权拒绝）
 	for _, role := range []string{middleware.RoleAdmin, middleware.RoleSystemAdmin} {
 		body := `{"display_name":"甲","phone":"13800000003","status":"active","role":"` + role + `"}`
 		rec = getUUsersCall(t, h, "update", "3", ops, body)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "仅系统管理员可分配运营管理员角色") {
-			t.Errorf("提权 %s: code=%d body=%s, want 400", role, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "不能授予自己没有的权限") {
+			t.Errorf("提权 %s: code=%d body=%s, want 403", role, rec.Code, rec.Body.String())
 		}
 	}
 	// 目标不存在
@@ -656,7 +682,7 @@ func TestUUsersResetPasswordHierarchy(t *testing.T) {
 	sys := &middleware.User{ID: 1, Username: "admin", Role: middleware.RoleSystemAdmin}
 
 	rec := getUUsersCall(t, h, "reset", "2", ops, `{"new_password":"BrandNewPass123"}`)
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "运营管理员只能管理普通用户账号") {
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "不能管理权限高于自己的账号") {
 		t.Errorf("admin 重置 admin 密码: code=%d body=%s, want 403", rec.Code, rec.Body.String())
 	}
 	rec = getUUsersCall(t, h, "reset", "1", ops, `{"new_password":"BrandNewPass123"}`)
@@ -717,7 +743,7 @@ func TestUUsersDeleteGuards(t *testing.T) {
 		{"删除自己", "1", sys, http.StatusBadRequest, "不能删除自己"},
 		{"删除内置管理员", "1", sys2, http.StatusForbidden, "内置管理员不可删除"},
 		{"删除有记录用户", "3", sys, http.StatusConflict, "该用户名下有信息记录，不能删除"},
-		{"运营管理员删 admin 账号", "2", opsOther, http.StatusForbidden, "运营管理员只能管理普通用户账号"},
+		{"运营管理员删 admin 账号", "2", opsOther, http.StatusForbidden, "不能管理权限高于自己的账号"},
 		{"目标不存在", "999", sys, http.StatusNotFound, "用户不存在"},
 	}
 	for _, c := range cases {

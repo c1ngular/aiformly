@@ -10,14 +10,49 @@
 //     view/update/delete。
 package permissions
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // 角色取值（与 middleware.Role* 一致，避免循环依赖此处独立声明）。
+//
+// 这三个是内置角色（roles 表 builtin=1），但**不再是全部角色**——部署可自建
+// 角色（如「审核员」：能流转状态、不能编辑记录），其矩阵行同样存
+// role_module_permissions。角色可扩展后，原先「admin 只能编辑 normal 行」
+// 这条特例规则不再需要，统一为「不能授予自己没有的权限」（CanGrantRole）。
 const (
-	RoleSystemAdmin = "systemadmin"
+	RoleSystemAdmin = "systemadmin" // 代码地板：全量放行，不入矩阵、不可配置
 	RoleAdmin       = "admin"
 	RoleNormal      = "normal"
 )
+
+// Role 角色定义（roles 表一行）。
+type Role struct {
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	Builtin   bool   `json:"builtin"`
+	SortOrder int    `json:"sort_order"`
+}
+
+// IsBuiltinRole 内置角色：代码与前端有固定语义，不可删除、不可改 key。
+func IsBuiltinRole(key string) bool {
+	return key == RoleSystemAdmin || key == RoleAdmin || key == RoleNormal
+}
+
+// IsConfigurableRole 该角色是否拥有可配置矩阵行（systemadmin 为地板，不在矩阵内）。
+func IsConfigurableRole(key string) bool {
+	return key != RoleSystemAdmin
+}
+
+// roleKeyRE 自定义角色 key：小写字母开头，仅小写字母/数字/下划线，最长 32。
+// 与 username 规则同样要求 ASCII，避免 shell/URL/日志里的编码歧义。
+var roleKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// ValidRoleKey 角色 key 格式是否合法（是否已存在由 Manager.RoleExists 查表）。
+func ValidRoleKey(key string) bool {
+	return roleKeyRE.MatchString(key)
+}
 
 // 权限值。
 const (
@@ -38,7 +73,7 @@ const (
 	ModuleSystem    = "system"       // 系统管理（设置/审计/会话/状态/维护）
 	ModuleLicense   = "license"      // 授权管理（续期上传）
 	ModuleBackups   = "backups"      // 备份与恢复
-	ModulePermAdmin = "perm_admin"   // 权限矩阵编辑（admin 角色仅可编辑 user 行）
+	ModulePermAdmin = "perm_admin"   // 权限矩阵编辑（可编辑范围见 Manager.ControlledModules 与 CanGrantRole）
 )
 
 // action 描述一个可配置动作：允许的取值与展示文案。
@@ -148,9 +183,23 @@ func DefaultValue(role, module, action string) string {
 	return ValueDeny
 }
 
-// ValidRole 该角色是否拥有可配置矩阵（systemadmin 为地板，不在矩阵内）。
-func ValidRole(role string) bool {
-	return role == RoleAdmin || role == RoleNormal
+// valueRank 权限值的「宽窄」排序，用于判定 actor 的权限是否覆盖 target 的权限。
+// 开关型动作取值域 {deny, allow} → {0, 2}；作用域型 {deny, own, all} → {0, 1, 2}。
+// 同一动作只会是其中一种取值域，故可直接比较大小。
+func valueRank(v string) int {
+	switch v {
+	case ValueOwn:
+		return 1
+	case ValueAllow, ValueAll:
+		return 2
+	default: // deny
+		return 0
+	}
+}
+
+// Covers actorValue 是否覆盖 targetValue（同动作内比较；deny 恒被覆盖）。
+func Covers(actorValue, targetValue string) bool {
+	return valueRank(actorValue) >= valueRank(targetValue)
 }
 
 // ValidValue 动作的取值是否合法。
@@ -165,6 +214,27 @@ func ValidValue(module, actionName, value string) bool {
 			}
 			for _, v := range a.Values {
 				if v == value {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+// IsScopeAction 该动作是否为作用域型（取值域含 own/all，而非 allow/deny 开关）。
+func IsScopeAction(module, actionName string) bool {
+	for _, m := range Catalog {
+		if m.Name != module {
+			continue
+		}
+		for _, a := range m.Actions {
+			if a.Name != actionName {
+				continue
+			}
+			for _, v := range a.Values {
+				if v == ValueOwn || v == ValueAll {
 					return true
 				}
 			}

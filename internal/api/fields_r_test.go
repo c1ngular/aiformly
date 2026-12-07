@@ -65,7 +65,7 @@ func newRFieldsCfg() *config.Config {
 // newRFields 构造 Fields 处理器。
 func newRFields(t *testing.T, handle *sql.DB) *Fields {
 	t.Helper()
-	return NewFields(newRFieldsCfg(), handle)
+	return NewFields(newRFieldsCfg(), handle, newFieldsPM(t, handle))
 }
 
 // getRFieldBody 解析字段对象响应。

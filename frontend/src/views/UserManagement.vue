@@ -4,6 +4,12 @@ import { useRoute } from 'vue-router'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next'
 import api, { getPasswordMinLength } from '../api/client'
+import { usePermissions } from '../composables/usePermissions'
+import { useRoles } from '../composables/useRoles'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../api/license'
+import { roleLabel, roleTheme } from '../utils/roles'
+import { readStoredUser } from '../utils/user'
+import { PHONE_RE } from '../utils/validators'
 
 const route = useRoute()
 
@@ -36,24 +42,48 @@ async function loadUsers() {
 
 onMounted(loadUsers)
 
-// 当前登录用户（不能删除自己；角色决定可分配的角色范围）
-const me = (() => {
-  try {
-    return JSON.parse(localStorage.getItem('aiformly_user') || 'null') || {}
-  } catch {
-    return {}
-  }
-})()
+// 当前登录用户（不能删除自己）
+const me = readStoredUser()
 const myId = me.id
-// 系统管理员可管理/分配全部角色；运营管理员（非系统管理员）只能管理/分配普通用户
-const isSystemAdmin = me.role === 'systemadmin'
-const roleOptions = isSystemAdmin
-  ? [
-      { value: 'normal', label: '普通用户' },
-      { value: 'admin', label: '运营管理员' },
-      { value: 'systemadmin', label: '系统管理员' },
-    ]
-  : [{ value: 'normal', label: '普通用户' }]
+
+// 写操作（新增/编辑/重置密码/停用/删除）后端按 users.admin 校验，列表本身只需 users.view：
+// 只有查看权的用户保留列表，写入口灰化并说明原因（后端 403 兜底）
+const { can } = usePermissions()
+const canManage = computed(() => can('users', 'admin'))
+
+// 角色下拉来自 GET /api/roles（服务端要求 users.admin 或 perm_admin.admin 之一）：
+// 角色可由部署自建，不再是写死的三选一。能否分配某角色由服务端按
+// 「不能授予自己没有的权限」判定（400 角色不存在 / 403 无权分配该角色）。
+const { roles, loadRoles } = useRoles()
+const roleOptions = computed(() => roles.value.map((r) => ({ value: r.key, label: r.name })))
+const roleTip = computed(() =>
+  roleOptions.value.length ? '' : '无法获取角色列表（需要用户管理或权限管理权限）',
+)
+
+onMounted(async () => {
+  if (!canManage.value) return
+  try {
+    await loadRoles()
+  } catch (err) {
+    MessagePlugin.warning(err.message)
+  }
+})
+
+const writeBlocked = computed(() => !canManage.value || licenseReadonly.value)
+const writeTip = computed(() => {
+  if (licenseReadonly.value) return LICENSE_READONLY_TIP
+  return canManage.value ? '' : '没有用户管理（新增/编辑/删除）权限'
+})
+
+// 写操作前置拦截：授权只读态或缺少 users.admin 时直接返回 true，调用方应立即 return
+function blockWrite() {
+  if (blockIfReadonly()) return true
+  if (!canManage.value) {
+    MessagePlugin.warning('没有用户管理（新增/编辑/删除）权限')
+    return true
+  }
+  return false
+}
 
 // ========== 新增用户 ==========
 const createVisible = ref(false)
@@ -68,9 +98,8 @@ const createForm = reactive({
   role: 'normal',
 })
 
-// 校验正则：email/phone 允许为空，填了必须合法
+// 校验正则：email/phone 允许为空，填了必须合法（手机号与服务端同口径）
 const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
-const PHONE_RE = /^1\d{10}$/
 // 用户名：字母/数字/_-.（不含汉字，与服务端 validUsername 一致）
 const USERNAME_RE = /^[A-Za-z0-9._-]+$/
 
@@ -106,6 +135,12 @@ const createRules = {
   ],
 }
 
+// 新建默认角色：优先普通用户（内置角色始终存在），否则取列表首项
+function defaultRole() {
+  const opts = roleOptions.value
+  return opts.some((o) => o.value === 'normal') ? 'normal' : opts[0]?.value || 'normal'
+}
+
 function openCreate() {
   createForm.username = ''
   createForm.password = ''
@@ -113,11 +148,12 @@ function openCreate() {
   createForm.display_name = ''
   createForm.email = ''
   createForm.phone = ''
-  createForm.role = 'normal'
+  createForm.role = defaultRole()
   createVisible.value = true
 }
 
 async function submitCreate() {
+  if (blockWrite()) return
   // 提交前统一走表单校验
   if ((await createFormRef.value.validate()) !== true) return
   creating.value = true
@@ -175,6 +211,7 @@ function openEdit(row) {
 }
 
 async function submitEdit() {
+  if (blockWrite()) return
   // 提交前统一走表单校验
   if ((await editFormRef.value.validate()) !== true) return
   editing.value = true
@@ -242,6 +279,7 @@ watch(
 )
 
 async function submitReset() {
+  if (blockWrite()) return
   // 提交前统一走表单校验
   if ((await resetFormRef.value.validate()) !== true) return
   resetting.value = true
@@ -260,6 +298,7 @@ async function submitReset() {
 
 // ========== 启用/停用 ==========
 async function toggleStatus(row) {
+  if (blockWrite()) return
   const target = row.status === 'active' ? 'disabled' : 'active'
   try {
     await api.put(`/api/users/${row.id}`, {
@@ -278,6 +317,7 @@ async function toggleStatus(row) {
 
 // ========== 删除 ==========
 async function deleteRow(row) {
+  if (blockWrite()) return
   try {
     await api.del(`/api/users/${row.id}`)
     MessagePlugin.success('删除成功')
@@ -299,10 +339,6 @@ const columns = [
   { colKey: 'op', title: '操作', width: 240 },
 ]
 
-const roleText = (r) =>
-  ({ systemadmin: '系统管理员', admin: '运营管理员', normal: '普通用户' }[r] || r)
-const roleTheme = (r) =>
-  ({ systemadmin: 'danger', admin: 'warning', normal: 'default' }[r] || 'default')
 const statusText = (s) => (s === 'active' ? '启用' : '停用')
 const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
 </script>
@@ -321,12 +357,14 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
             <SearchIcon />
           </template>
         </t-input>
-        <t-button theme="primary" @click="openCreate">
-          <template #icon>
-            <AddIcon />
-          </template>
-          新增用户
-        </t-button>
+        <t-tooltip :content="writeTip" :disabled="!writeBlocked">
+          <t-button theme="primary" :disabled="writeBlocked" @click="openCreate">
+            <template #icon>
+              <AddIcon />
+            </template>
+            新增用户
+          </t-button>
+        </t-tooltip>
       </t-space>
     </template>
 
@@ -349,7 +387,7 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
       <!-- 角色列：仅展示角色 -->
       <template #role="{ row }">
         <t-tag :theme="roleTheme(row.role)" variant="light">
-          {{ roleText(row.role) }}
+          {{ roleLabel(row.role) }}
         </t-tag>
       </template>
       <template #status="{ row }">
@@ -362,11 +400,15 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
       </template>
       <template #op="{ row }">
         <t-space size="small">
-          <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
-          <t-link theme="warning" @click="openReset(row)">重置密码</t-link>
-          <!-- 停用/启用走 popconfirm 二次确认 -->
+          <t-tooltip :content="writeTip" :disabled="!writeBlocked">
+            <t-link theme="primary" :disabled="writeBlocked" @click="openEdit(row)">编辑</t-link>
+          </t-tooltip>
+          <t-tooltip :content="writeTip" :disabled="!writeBlocked">
+            <t-link theme="warning" :disabled="writeBlocked" @click="openReset(row)">重置密码</t-link>
+          </t-tooltip>
+          <!-- 停用/启用走 popconfirm 二次确认；无写权限/只读态退化为灰化链接 -->
           <t-popconfirm
-            v-if="!row.is_builtin"
+            v-if="!row.is_builtin && !writeBlocked"
             theme="danger"
             :content="row.status === 'active'
               ? `确定停用「${row.username}」吗？停用后该用户将无法登录。`
@@ -377,9 +419,14 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
               {{ row.status === 'active' ? '停用' : '启用' }}
             </t-link>
           </t-popconfirm>
+          <t-tooltip v-else-if="!row.is_builtin" :content="writeTip">
+            <t-link :theme="row.status === 'active' ? 'danger' : 'success'" disabled>
+              {{ row.status === 'active' ? '停用' : '启用' }}
+            </t-link>
+          </t-tooltip>
           <!-- 删除走 popconfirm 二次确认 -->
           <t-popconfirm
-            v-if="!row.is_builtin && row.id !== myId"
+            v-if="!row.is_builtin && row.id !== myId && !writeBlocked"
             theme="danger"
             :content="`确定删除「${row.username}」吗？`"
             :confirm-btn="{ content: '删除', theme: 'danger' }"
@@ -387,6 +434,9 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
           >
             <t-link theme="danger">删除</t-link>
           </t-popconfirm>
+          <t-tooltip v-else-if="!row.is_builtin && row.id !== myId" :content="writeTip">
+            <t-link theme="danger" disabled>删除</t-link>
+          </t-tooltip>
         </t-space>
       </template>
     </t-table>
@@ -425,9 +475,11 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
           />
         </t-form-item>
         <t-form-item label="角色" name="role" required-mark>
-          <t-select v-model="createForm.role">
-            <t-option v-for="o in roleOptions" :key="o.value" :value="o.value" :label="o.label" />
-          </t-select>
+          <t-tooltip :content="roleTip" :disabled="!roleTip">
+            <t-select v-model="createForm.role" :disabled="!roleOptions.length">
+              <t-option v-for="o in roleOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </t-select>
+          </t-tooltip>
         </t-form-item>
         <t-form-item label="姓名" name="display_name" required-mark>
           <t-input v-model="createForm.display_name" placeholder="如 张三" />
@@ -458,9 +510,15 @@ const statusTheme = (s) => (s === 'active' ? 'success' : 'danger')
         @submit.prevent
       >
         <t-form-item label="角色" name="role" required-mark>
-          <t-select v-model="editForm.role" :disabled="editForm.is_builtin || !isSystemAdmin">
-            <t-option v-for="o in roleOptions" :key="o.value" :value="o.value" :label="o.label" />
-          </t-select>
+          <!-- 内置管理员不可降级（服务端 403）；其余账号能否改成某角色由服务端按授权规则判定 -->
+          <t-tooltip :content="roleTip" :disabled="!roleTip">
+            <t-select
+              v-model="editForm.role"
+              :disabled="editForm.is_builtin || !roleOptions.length"
+            >
+              <t-option v-for="o in roleOptions" :key="o.value" :value="o.value" :label="o.label" />
+            </t-select>
+          </t-tooltip>
         </t-form-item>
         <t-form-item label="状态" name="status" required-mark>
           <t-select v-model="editForm.status" :disabled="editForm.is_builtin">

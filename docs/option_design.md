@@ -42,20 +42,40 @@ CREATE UNIQUE INDEX idx_options_set_value ON options (option_set_id, value);
 
 字段类型侧不变：`select`/`multiselect` 语义仍是单选/多选，**控件形态由集合 kind 决定**（list → t-select，tree → t-cascader/t-tree-select）；字段管理页选项集下拉标注（树形）。
 
-## 4. API（权限：option:read/create/update/delete，bootstrap 已种子）
+## 4. API（权限：管理读写统一按权限矩阵模块 `option_admin.admin`）
 
-| 端点 | 说明 |
-|---|---|
-| `GET /api/option-sets` | 列表 + option_count + in_use + leaf_only（被字段引用，删除预判） |
-| `GET /api/option-sets/{id}` | 单个集合元信息（登录可读，非 admin；填报页渲染树形控件需要 kind/leaf_only） |
-| `POST /api/option-sets` | `{code,name,description,kind=list\|tree,leaf_only?}`，code 唯一（正则 `^[a-z][a-z0-9_]*$` 前端校验） |
-| `PUT /api/option-sets/{id}` | name/description/leaf_only；code/kind 不可变 |
-| `DELETE /api/option-sets/{id}` | 被字段引用 → 409 |
-| `GET /api/option-sets/{id}/options` | 含停用项，按 sort_order |
-| `POST /api/option-sets/{id}/options` | 批量 `{items:[{label,value,parent_id?}]}`，追加到末尾 |
-| `PUT /api/options/{id}` | 仅 label/sort_order/enabled；value/parent 不可变 |
-| `DELETE /api/options/{id}` | 有子节点或被信息数据引用 → 409（建议改停用） |
-| `PUT /api/option-sets/{id}/options/sort` | `{ids:[...]}` 事务内按下标重排 |
+旧 RBAC 四表已由迁移 0004 删除，`option:read/create/update/delete` 权限码不复存在。
+现模型为权限矩阵模块 `option_admin` 的 `admin` 动作（`internal/app/routes.go:184-193` 经
+`rr.Module(..., "option_admin", "admin", …)` 校验；迁移 0018 从 `field_admin`
+拆分，种子值与 `field_admin.admin` 相同）。
+
+**三个管理读端点已收口到 `option_admin.admin`**（列表 / 集合详情 / 集合选项）：
+它们是管理视图，对非管理员开放等于给了任意登录用户枚举全部选项集的手段；
+而按 id 读取又必须为表单渲染保留，因此只收紧列表端点是安全剧场，故三个一起收口。
+填报表单/列表/详情渲染改走下面按类型收口的专用端点。
+
+| 端点 | 权限 | 说明 |
+|---|---|---|
+| `GET /api/option-sets` | `option_admin.admin` | 列表 + option_count + in_use + leaf_only（被字段引用，删除预判） |
+| `GET /api/option-sets/{id}` | `option_admin.admin` | 单个集合元信息（kind/leaf_only 等） |
+| `GET /api/option-sets/{id}/options` | `option_admin.admin` | 含停用项，按 sort_order |
+| `GET /api/registry-types/{id}/options` | 登录 + 该类型 view 非 deny | **渲染专用**：`{"sets": {"<optionSetID>": {"kind", "leaf_only", "options": [option, ...]}}}`，只返回该类型**启用字段**引用的选项集及其元信息（`internal/api/options_handler.go:34-129`；deny → 403） |
+| `POST /api/option-sets` | `option_admin.admin` | `{code,name,description,kind=list\|tree,leaf_only?}`，code 唯一（正则 `^[a-z][a-z0-9_]*$` 前端校验） |
+| `PUT /api/option-sets/{id}` | `option_admin.admin` | name/description/leaf_only；code/kind 不可变 |
+| `DELETE /api/option-sets/{id}` | `option_admin.admin` | 被字段引用 → 409 |
+| `POST /api/option-sets/{id}/options` | `option_admin.admin` | 批量 `{items:[{label,value,parent_id?}]}`，追加到末尾 |
+| `PUT /api/options/{id}` | `option_admin.admin` | 仅 label/sort_order/enabled；value/parent 不可变 |
+| `DELETE /api/options/{id}` | `option_admin.admin` | 有子节点或被信息数据引用 → 409（建议改停用） |
+| `PUT /api/option-sets/{id}/options/sort` | `option_admin.admin` | `{ids:[...]}` 事务内按下标重排 |
+
+> 前端现状：填报列表/详情页已迁移到类型级端点（`frontend/src/composables/useEntryDisplay.js:23-57`
+> 一次性拉 `GET /api/registry-types/{id}/options` 并按 `sets` 段读取 kind/leaf_only/options）；
+> 字段管理页的类型级选项渲染同样走该端点（`FieldManagement.vue:133-143`）。
+> 仍直接调用管理端点的只剩字段管理页的**管理动作**：关联选项集下拉（`GET /api/option-sets`，
+> `FieldManagement.vue:145-153`）与字段编辑抽屉的选项集详情（`/api/option-sets/{id}[/options]`，
+> `FieldManagement.vue:443-455`）——两者均已做 403 降级（空列表 + 提示），
+> 故**只有 `field_admin.admin` 而无 `option_admin.admin` 的角色**在字段管理页拉不到选项集下拉/树形控件
+> （种子下 admin/normal 两个内置角色不受影响）。
 
 ## 5. 校验规则
 

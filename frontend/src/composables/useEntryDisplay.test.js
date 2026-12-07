@@ -6,7 +6,7 @@ vi.mock('../api/client', () => ({
   default: { get: vi.fn(async () => []) },
 }))
 
-import { useEntryDisplay } from './useEntryDisplay'
+import { useEntryDisplay, inferSetKind } from './useEntryDisplay'
 import api from '../api/client'
 
 beforeEach(() => {
@@ -68,14 +68,14 @@ describe('optionLabel / optionLabelPath', () => {
 })
 
 describe('userName / uploadName', () => {
-  it('人员命中返回 display_name，缺 display_name 回 username，未命中回 #id', () => {
+  it('人员命中返回 display_name，缺 display_name 或未命中回 #id（username 不再下发）', () => {
     const d = useEntryDisplay()
     d.usersList.value = [
-      { id: 1, username: 'alice', display_name: '阿花' },
-      { id: 2, username: 'bob', display_name: '' },
+      { id: 1, display_name: '阿花' },
+      { id: 2, display_name: '' },
     ]
     expect(d.userName(1)).toBe('阿花')
-    expect(d.userName(2)).toBe('bob')
+    expect(d.userName(2)).toBe('#2')
     expect(d.userName(3)).toBe('#3')
     expect(d.userName('1')).toBe('阿花') // 字符串 id 也能命中
   })
@@ -88,6 +88,15 @@ describe('userName / uploadName', () => {
   })
 })
 
+describe('inferSetKind', () => {
+  it('任一选项带 parent_id 即树形，否则平铺', () => {
+    expect(inferSetKind([{ id: 1, parent_id: null }])).toBe('list')
+    expect(inferSetKind([{ id: 1, parent_id: null }, { id: 2, parent_id: 1 }])).toBe('tree')
+    expect(inferSetKind([])).toBe('list')
+    expect(inferSetKind(undefined)).toBe('list')
+  })
+})
+
 describe('loadFields', () => {
   it('空 typeId 清空字段且不发请求', async () => {
     const d = useEntryDisplay()
@@ -96,7 +105,7 @@ describe('loadFields', () => {
     expect(api.get).not.toHaveBeenCalled()
   })
 
-  it('过滤停用字段；关联选项集并行拉取并缓存（重复调用不重复请求）', async () => {
+  it('过滤停用字段；选项按类型端点一次性拉取并缓存（重复调用不重复请求）', async () => {
     api.get.mockImplementation(async (url) => {
       if (url === '/api/registry-types/1/fields') {
         return [
@@ -104,10 +113,17 @@ describe('loadFields', () => {
           { id: 2, enabled: false, field_type: 'text' },
         ]
       }
-      if (url === '/api/option-sets/10/options') return [
-        { id: 11, label: '甲', value: 'A', parent_id: null },
-      ]
-      if (url === '/api/option-sets/10') return { kind: 'list', leaf_only: true }
+      if (url === '/api/registry-types/1/options') {
+        return {
+          sets: {
+            '10': {
+              kind: 'list',
+              leaf_only: true,
+              options: [{ id: 11, label: '甲', value: 'A', parent_id: null }],
+            },
+          },
+        }
+      }
       throw new Error('unexpected ' + url)
     })
 
@@ -121,29 +137,56 @@ describe('loadFields', () => {
 
     const calls = api.get.mock.calls.length
     await d.loadFields(1)
-    // 字段列表每次重拉，仅选项集走缓存：第二次只增加 1 次字段请求
+    // 字段列表每次重拉，仅选项走缓存：第二次只增加 1 次字段请求
     expect(api.get.mock.calls.length).toBe(calls + 1)
   })
 
-  it('tree 集合 kind 归一化：非法 kind 视为 list，leaf_only 缺省视为 true', async () => {
+  it('选项集元信息由后端下发：kind/leaf_only 直接采用，不再靠推断', async () => {
     api.get.mockImplementation(async (url) => {
       if (url === '/api/registry-types/2/fields') {
         return [{ id: 5, enabled: true, field_type: 'radio', option_set_id: 20 }]
       }
-      if (url === '/api/option-sets/20/options') return []
-      if (url === '/api/option-sets/20') return { kind: 'weird' }
+      if (url === '/api/registry-types/2/options') {
+        return {
+          sets: {
+            '20': {
+              kind: 'tree',
+              // leaf_only=false：任意层级可选，前端不得再按「仅叶子」渲染
+              leaf_only: false,
+              options: [
+                { id: 21, label: '父', value: 'P', parent_id: null },
+                { id: 22, label: '子', value: 'C', parent_id: 21 },
+              ],
+            },
+          },
+        }
+      }
       throw new Error('unexpected ' + url)
     })
     const d = useEntryDisplay()
     await d.loadFields(2)
-    expect(d.optionsBySet[20].kind).toBe('list')
-    expect(d.optionsBySet[20].leafOnly).toBe(true)
+    expect(d.optionsBySet[20].kind).toBe('tree')
+    expect(d.optionsBySet[20].leafOnly).toBe(false)
+    expect(d.optionLabelPath(20, 'C')).toBe('父 / 子')
+  })
+
+  it('类型未引用任何选项集时不请求选项端点', async () => {
+    api.get.mockImplementation(async (url) => {
+      if (url === '/api/registry-types/3/fields') {
+        return [{ id: 1, enabled: true, field_type: 'text' }]
+      }
+      throw new Error('unexpected ' + url)
+    })
+    const d = useEntryDisplay()
+    await d.loadFields(3)
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(d.optionsBySet).toEqual({})
   })
 })
 
 describe('loadUsers / loadUploadNames', () => {
-  it('loadUsers 拉取人员选项', async () => {
-    api.get.mockResolvedValueOnce([{ id: 1, username: 'alice', display_name: '阿花' }])
+  it('loadUsers 拉取人员选项（仅 id/display_name）', async () => {
+    api.get.mockResolvedValueOnce([{ id: 1, display_name: '阿花' }])
     const d = useEntryDisplay()
     await d.loadUsers()
     expect(api.get).toHaveBeenCalledWith('/api/users/options')

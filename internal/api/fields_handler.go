@@ -14,6 +14,8 @@ import (
 
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 	"github.com/c1ngular/aiformly/internal/search"
 )
 
@@ -24,11 +26,15 @@ var fieldKeyRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
 type Fields struct {
 	cfg    *config.Config
 	handle *sql.DB
+	pm     *permissions.Manager
 }
 
-func NewFields(cfg *config.Config, handle *sql.DB) *Fields {
-	return &Fields{cfg: cfg, handle: handle}
+func NewFields(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Fields {
+	return &Fields{cfg: cfg, handle: handle, pm: pm}
 }
+
+// pol 按当前 pm 构造判定器（不缓存，避免 pm 替换/重载后持有旧引用）。
+func (h *Fields) pol() *policy.Policy { return policy.New(h.handle, h.pm) }
 
 type Field struct {
 	ID             int64              `json:"id"`
@@ -50,6 +56,10 @@ type Field struct {
 }
 
 // ListByType GET /api/registry-types/{id}/fields
+//
+// 权限：字段定义（名称/提示/config）属类型配置，view=deny 的类型不得泄漏——
+// 与搜索、填报、导出统一走 internal/policy.CanViewType（停用与归档类型的
+// 历史数据可读，故不因生命周期而 deny）。
 func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 	typeID, err := pathID(r)
 	if err != nil {
@@ -57,6 +67,16 @@ func (h *Fields) ListByType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.typeExists(w, typeID) {
+		return
+	}
+	u := currentUser(r)
+	visible, err := h.pol().CanViewType(u.Role, typeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型权限失败")
+		return
+	}
+	if !visible {
+		Error(w, http.StatusForbidden, "没有查看该类型信息数据的权限")
 		return
 	}
 	rows, err := h.handle.Query(`

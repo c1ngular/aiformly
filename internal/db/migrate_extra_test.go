@@ -31,8 +31,8 @@ func TestMigrateIdempotentAndSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v1 != "0024_global_search" {
-		t.Fatalf("最新版本应为 0024_global_search, got %q", v1)
+	if v1 != "0026_custom_roles_and_archive" {
+		t.Fatalf("最新版本应为 0026_custom_roles_and_archive, got %q", v1)
 	}
 	var applied1 int
 	if err := handle.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied1); err != nil {
@@ -103,9 +103,9 @@ func TestMigrate0020UniqueUsersContact(t *testing.T) {
 	}
 	defer handle.Close()
 
-	// 阶段一：迁移除 0020 外的全量脚本（模拟升级前时点），
+	// 阶段一：只迁移 0020 之前的脚本（模拟升级前时点），
 	// 灌入存量脏数据：2/3 与 1 同邮箱（大小写不同）、2 与 1 同手机号。
-	pre0020, err := fsSub(migrations.FS, "0020_unique_users_contact.sql")
+	pre0020, err := fsBefore(migrations.FS, "0020")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,14 +160,18 @@ func TestMigrate0020UniqueUsersContact(t *testing.T) {
 }
 
 // fsSub 返回 fsys 中去掉指定文件后的副本（测试模拟「0020 之前的时点」）。
-func fsSub(fsys fs.FS, exclude string) (fs.FS, error) {
+// fsBefore 复制迁移目录但只保留版本号小于 fromVersion 的脚本，
+// 用于模拟「升级到 fromVersion 之前」的时点。
+// 按版本前缀截断而非排除单个文件：后续迁移若也重建 users/建唯一索引
+// （如 0026），必须一并排除，否则预置脏数据会撞上已存在的唯一约束。
+func fsBefore(fsys fs.FS, fromVersion string) (fs.FS, error) {
 	out := fstest.MapFS{}
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range entries {
-		if e.Name() == exclude || e.IsDir() {
+		if e.IsDir() || e.Name() >= fromVersion {
 			continue
 		}
 		data, err := fs.ReadFile(fsys, e.Name())

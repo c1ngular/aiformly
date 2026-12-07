@@ -15,20 +15,30 @@ import (
 	"time"
 
 	"github.com/c1ngular/aiformly/internal/config"
-	"github.com/c1ngular/aiformly/internal/fields"
+	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 )
 
 // Uploads 上传文件接口：上传落盘 + 内容下载/预览。
 // 安全策略：扩展名+MIME 双白名单、拒绝清单优先、随机落盘文件名、
 // file 类强制下载（Content-Disposition: attachment）防存储型 XSS。
+//
+// 访问控制：附件是「被记录引用的共享资源」，id 为自增整数，
+// 因此下载与元数据接口必须按 internal/policy 收口——上传者本人，
+// 或存在对该用户可见的引用记录。不做校验时任意登录用户可枚举下载
+// 他人记录乃至 view=deny 类型的附件。
 type Uploads struct {
 	cfg    *config.Config
 	handle *sql.DB
+	pm     *permissions.Manager
 }
 
-func NewUploads(cfg *config.Config, handle *sql.DB) *Uploads {
-	return &Uploads{cfg: cfg, handle: handle}
+func NewUploads(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Uploads {
+	return &Uploads{cfg: cfg, handle: handle, pm: pm}
 }
+
+// pol 按当前 pm 构造判定器（不缓存，避免 pm 替换/重载后持有旧引用）。
+func (h *Uploads) pol() *policy.Policy { return policy.New(h.handle, h.pm) }
 
 // 各 kind 允许的扩展名（小写，不含点）。
 var uploadExtWhitelist = map[string][]string{
@@ -198,7 +208,9 @@ func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 // BatchMeta GET /api/uploads/batch-meta?ids=1,2,3 —— 批量取文件元数据
-// （记录表格/详情展示原始文件名用，登录即可）。
+// （记录表格/详情展示原始文件名用）。
+// 仅返回当前用户可访问的附件（见 Uploads 访问控制说明）；不可访问的 id
+// 静默剔除，不泄漏其存在性。
 func (h *Uploads) BatchMeta(w http.ResponseWriter, r *http.Request) {
 	idsRaw := strings.Split(r.URL.Query().Get("ids"), ",")
 	if len(idsRaw) > 100 {
@@ -219,9 +231,25 @@ func (h *Uploads) BatchMeta(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, []any{})
 		return
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, len(ids))
-	for i, id := range ids {
+	u := currentUser(r)
+	allowed := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		ok, err := h.pol().CanAccessUpload(u.ID, u.Role, id)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "校验附件权限失败")
+			return
+		}
+		if ok {
+			allowed = append(allowed, id)
+		}
+	}
+	if len(allowed) == 0 {
+		JSON(w, http.StatusOK, []any{})
+		return
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(allowed)), ",")
+	args := make([]any, len(allowed))
+	for i, id := range allowed {
 		args[i] = id
 	}
 	rows, err := h.handle.Query(
@@ -252,11 +280,23 @@ func (h *Uploads) BatchMeta(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, items)
 }
 
-// Content GET /api/uploads/{id}/content —— 流式返回文件内容（登录即可访问）。
+// Content GET /api/uploads/{id}/content —— 流式返回文件内容。
+// 访问控制见 Uploads 说明：上传者本人，或存在对该用户可见的引用记录。
+// 无权访问一律 404（不用 403），避免成为「附件 id 是否存在」的枚举探针。
 func (h *Uploads) Content(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		Error(w, http.StatusBadRequest, "无效的文件 ID")
+		return
+	}
+	u := currentUser(r)
+	allowed, err := h.pol().CanAccessUpload(u.ID, u.Role, id)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验附件权限失败")
+		return
+	}
+	if !allowed {
+		Error(w, http.StatusNotFound, "文件不存在")
 		return
 	}
 	var storedName, originalName, mimeType, kind string
@@ -310,21 +350,16 @@ func (h *Uploads) Content(w http.ResponseWriter, r *http.Request) {
 // 填报值里只存 upload id（逗号分隔，无外键），删除记录或更新附件不会
 // 级联到 uploads；此处提供引用判定 + 清理。策略：宁留孤儿，不误删在用文件。
 
-// uploadTypeFilter 上传类字段类型的 SQL IN 子句与参数（与字段注册表一致，
+// uploadTypeFilter 上传类字段类型的 SQL 条件与参数（与字段注册表一致，
 // 避免把 user 等同为逗号分隔数字的字段值误认成 upload id）。
+// 类型集合的唯一实现在 internal/policy.UploadFieldTypes（附件访问校验与
+// 孤儿清扫共用），此处只做 SQL 片段包装。
 func uploadTypeFilter() (string, []any) {
-	var codes []string
-	for _, def := range fields.Catalog() {
-		if def.UploadKind() != "" {
-			codes = append(codes, def.Code)
-		}
+	in, args := policy.UploadFieldTypes()
+	if in == "" {
+		return "1=0", nil // 注册表无上传类字段：条件恒假，宁留孤儿不误删
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(codes)), ",")
-	args := make([]any, len(codes))
-	for i, c := range codes {
-		args[i] = c
-	}
-	return "f.field_type IN (" + ph + ")", args
+	return "f.field_type IN (" + in + ")", args
 }
 
 // uploadIDsInValue 解析上传类字段值（逗号分隔 upload id 串）。

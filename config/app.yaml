@@ -7,10 +7,14 @@
 # systemd, hardening) lives in server.yaml.
 
 # 应用展示配置
+# 仓库级默认值必须部署中立：本文件既是 dev 实例，也是 Release Bundle 与首次部署的
+# 基线（scripts/build_release.sh 打包、scripts/deploy_ssh.sh 首次安装），还会被
+# scripts/ops_init.sh 逐字复制为新站点 app.yaml。故此处只放中立占位，
+# 真实品牌值一律写在 ops/sites/<站点>/app.yaml（见 docs/multisite_ops_design.md）。
 app:
   # 应用显示名称：登录页 / 顶部 logo / 浏览器标题展示；
   # 部署后的应用名以本配置为准（与项目中文名相互独立）
-  name: "舆情值班登记管理系统"
+  name: "内部信息管理系统"
 
   # 每部署品牌 Logo（可选）：指向部署自有 Logo 文件（svg/png/jpg/webp/gif，
   # 宽高比不限），登录页与侧边栏头部展示（与名称并列，名称始终保留）。
@@ -19,7 +23,8 @@ app:
   # logo_file: "/etc/aiformly/branding/logo.svg"
 
   # 公司/组织名称：页脚版权信息展示（留空则只显示通用版权文案）
-  company: "AIFormly"
+  # 部署中立：真实公司名写在 ops/sites/<站点>/app.yaml
+  company: ""
 
   # 界面主题预设：themes/ 目录下的 CSS 文件名（不含扩展名），
   # 如 tencent-blue / wechat-green / government-red（官方 15 个预设见 docs/theme_design.md）。
@@ -149,8 +154,10 @@ bootstrap:
     # 本地凭据文件即于容器启动前写入该卷（全新引导零竞态）
     password_file: "/etc/aiformly/keys/bootstrap.password"
     # password: "..."   # 与 password_file 互斥；长度须不小于 security.password.min_length；两者皆缺省 → 随机生成
-    email: "306881449@qq.com"
-    phone: "13508884323"
+    # 引导管理员的联系信息：仓库级留空（部署中立、不入个人信息），
+    # 真实值写在 ops/sites/<站点>/app.yaml
+    email: ""
+    phone: ""
 
 limits:
   # 全局请求体硬上限（字节，含 multipart 开销）：登录/填报等所有接口统一封顶，

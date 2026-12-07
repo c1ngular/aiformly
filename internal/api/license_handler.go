@@ -14,7 +14,7 @@ import (
 
 // LicenseHandler 授权状态查询与续期上传。
 // Get 登录即可（前端横幅/卡片数据源）；Upload 运营管理员及以上（路由层 RBAC），
-// 且在只读模式下经 WriteExemptPaths 放行——续期通道永不被锁。
+// 且在只读模式下经 license.WriteExempt 放行——续期通道永不被锁。
 type LicenseHandler struct {
 	mgr *license.Manager
 }

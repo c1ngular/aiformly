@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 	"github.com/c1ngular/aiformly/internal/search"
 	"github.com/c1ngular/aiformly/internal/workflow"
 )
@@ -104,30 +105,19 @@ func (h *Search) Search(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// visibleTypes 按启用类型逐个解析当前用户 view 作用域：
-// all 进 AllTypes，own 进 OwnTypes，deny 不入列（天然排除）。
+// visibleTypes 当前用户的可见类型集合（all 全量 / own 仅本人；deny 不入列）。
+//
+// 走 internal/policy 与统计、填报、导出同口径：停用与归档类型的历史数据
+// 仍可检索（原先此处自带 WHERE enabled = 1，与其他入口不一致——
+// 停用类型的记录在搜索里消失，却能在统计和详情里看到）。
 func (h *Search) visibleTypes(r *http.Request) (allTypes, ownTypes []int64) {
 	u := currentUser(r)
-	rows, err := h.handle.Query(`
-		SELECT id, COALESCE(NULLIF(config, ''), '{}') FROM registry_types WHERE enabled = 1`)
+	s, err := policy.New(h.handle, h.pm).VisibleTypes(u.Role, u.ID)
 	if err != nil {
-		return nil, nil // fail-open 无类型可见（查询故障走全局 500 不可控，返回空更保守）
+		// 查询故障时返回空集合（无类型可见）比 fail-open 更保守
+		return nil, nil
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var cfg string
-		if err := rows.Scan(&id, &cfg); err != nil {
-			continue
-		}
-		switch h.pm.EntryScope(u.Role, permissions.ParseTypeConfig(cfg), "view") {
-		case permissions.ValueAll:
-			allTypes = append(allTypes, id)
-		case permissions.ValueOwn:
-			ownTypes = append(ownTypes, id)
-		}
-	}
-	return allTypes, ownTypes
+	return s.AllTypes, s.OwnTypes
 }
 
 // typeNames 全部类型 id → 名称（结果标注用，未收录类型显示空）。

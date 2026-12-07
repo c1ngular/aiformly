@@ -3,19 +3,19 @@
 -- ==========================================
 -- 0019 起 entries.view 与 update/delete 同域（deny/own/all），
 -- view 作用域解析链收敛为：类型级覆盖 > 模块级矩阵。
--- 原 entries_visibility 运行时设置（0009）的职责由矩阵格子承担：
---   1) 存量设置值转写为 normal 行 view 格子（保留行为）；
---      INSERT OR IGNORE：部署若已在矩阵页显式配置过 view，尊重既有配置；
---   2) admin 行 view 同域化（allow 开关值 → all 作用域值）；
---   3) 删除废弃设置键。
--- 种子缺省（无设置行）= all，与历史缺省一致。
-
-INSERT OR IGNORE INTO role_module_permissions (role, module, action, value)
-SELECT 'normal', 'entries', 'view',
-       CASE WHEN (SELECT value FROM settings WHERE key = 'entries_visibility') = 'own'
-            THEN 'own' ELSE 'all' END;
-
-UPDATE role_module_permissions SET value = 'all'
- WHERE role = 'admin' AND module = 'entries' AND action = 'view' AND value = 'allow';
+--
+-- 历史说明（保留以解释为何本迁移不再做设置转写）：
+--   最初本迁移用 INSERT OR IGNORE 把 settings.entries_visibility 转写进
+--   normal 行的 view 格子。但 0017 已经插入过 ('normal','entries','view')，
+--   主键冲突使 INSERT OR IGNORE 被静默吞掉，转写从未生效；随后
+--   DELETE FROM settings 又销毁了原始设置值。结果是升级前设为 own 的部署，
+--   升级后 Reload 丢弃非法残留值、回退代码种子 all —— 普通用户可见范围
+--   静默从 own 扩大为 all。
+--
+--   现已改为：0017 直接以作用域值（all）种子 view 格子，本迁移仅清理
+--   废弃设置键。本项目从未部署，无任何站点设置过该键，故无需转写逻辑。
+--   若将来需要在已部署环境做此类转写，必须用
+--   INSERT ... ON CONFLICT(role,module,action) DO UPDATE，
+--   且不得在同一次迁移里销毁源数据。
 
 DELETE FROM settings WHERE key = 'entries_visibility';

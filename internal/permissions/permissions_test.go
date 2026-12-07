@@ -14,8 +14,9 @@ func newTestDB(t *testing.T) *sql.DB {
 		t.Fatalf("打开内存库: %v", err)
 	}
 	t.Cleanup(func() { handle.Close() })
+	// role 不再带写死 CHECK（0026 改为引用 roles.key），否则自定义角色无法入库。
 	if _, err := handle.Exec(`CREATE TABLE role_module_permissions (
-		role   TEXT NOT NULL CHECK (role IN ('admin', 'normal')),
+		role   TEXT NOT NULL,
 		module TEXT NOT NULL,
 		action TEXT NOT NULL,
 		value  TEXT NOT NULL CHECK (value IN ('allow', 'deny', 'own', 'all')),
@@ -24,10 +25,11 @@ func newTestDB(t *testing.T) *sql.DB {
 		t.Fatalf("建表: %v", err)
 	}
 	if _, err := handle.Exec(`CREATE TABLE registry_types (
-		id      INTEGER PRIMARY KEY AUTOINCREMENT,
-		code    TEXT NOT NULL,
-		enabled INTEGER NOT NULL DEFAULT 1,
-		config  TEXT NOT NULL DEFAULT '{}'
+		id       INTEGER PRIMARY KEY AUTOINCREMENT,
+		code     TEXT NOT NULL,
+		enabled  INTEGER NOT NULL DEFAULT 1,
+		archived INTEGER NOT NULL DEFAULT 0,
+		config   TEXT NOT NULL DEFAULT '{}'
 	)`); err != nil {
 		t.Fatalf("建类型表: %v", err)
 	}
@@ -37,6 +39,21 @@ func newTestDB(t *testing.T) *sql.DB {
 		updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 	)`); err != nil {
 		t.Fatalf("建设置表: %v", err)
+	}
+	if _, err := handle.Exec(`CREATE TABLE roles (
+		key        TEXT PRIMARY KEY,
+		name       TEXT    NOT NULL,
+		builtin    INTEGER NOT NULL DEFAULT 0,
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+	)`); err != nil {
+		t.Fatalf("建角色表: %v", err)
+	}
+	if _, err := handle.Exec(`INSERT INTO roles (key, name, builtin, sort_order) VALUES
+		('systemadmin', '系统管理员', 1, 0),
+		('admin',       '运营管理员', 1, 1),
+		('normal',      '普通用户',   1, 2)`); err != nil {
+		t.Fatalf("种子角色: %v", err)
 	}
 	return handle
 }
@@ -176,8 +193,10 @@ func TestTypePerms(t *testing.T) {
 	if tp == nil || tp[RoleNormal]["view"] != ValueOwn || tp[RoleNormal]["export"] != ValueDeny {
 		t.Fatalf("解析结果不符: %#v", tp)
 	}
-	if _, ok := tp["boss"]; ok {
-		t.Error("未知角色应被清洗掉")
+	// 角色键不做白名单过滤：自定义角色与内置角色一视同仁，是否已定义由
+	// Manager 侧查 roles 表校验（未知角色在 EntryScope 里永远不会被查到）。
+	if tp["boss"]["view"] != ValueAll {
+		t.Errorf("自定义角色的类型级覆盖应被保留, got %#v", tp["boss"])
 	}
 	if tp2 := ParseTypeConfig(`{"other":1}`); tp2 != nil {
 		t.Errorf("无 permissions 键应返回 nil, got %#v", tp2)
@@ -186,19 +205,52 @@ func TestTypePerms(t *testing.T) {
 		t.Errorf("非法 JSON 应返回 nil, got %#v", tp3)
 	}
 
+	// 角色存在性由调用方注入；此处用「内置三角色 + 自定义角色 reviewer 都存在」。
+	roleExists := func(k string) bool {
+		return k == RoleSystemAdmin || k == RoleAdmin || k == RoleNormal || k == "reviewer"
+	}
+	// 授权校验由调用方注入；nil = 不校验（systemadmin 地板）。
+	// 镜像 registry_handler.coversFor：作用域型动作取 own，开关型取 allow。
+	// 故调用者（view=own）提交 view=all 必须被拒——类型覆盖优先于模块矩阵，
+	// 不校验即等于允许 type_admin 持有者自我提权。
+	coversOwn := func(action, value string) bool {
+		actor := ValueAllow
+		if IsScopeAction(ModuleEntries, action) {
+			actor = ValueOwn
+		}
+		return Covers(actor, value)
+	}
+
 	if err := ValidateTypePerms(map[string]map[string]string{
 		RoleNormal: {"view": ValueOwn, "create": ValueDeny},
-	}); err != nil {
+	}, roleExists, coversOwn); err != nil {
 		t.Errorf("合法配置不应报错: %v", err)
+	}
+	// 自定义角色与内置角色一视同仁（原先只接受 admin/normal）
+	if err := ValidateTypePerms(map[string]map[string]string{
+		"reviewer": {"view": ValueOwn, "update": ValueDeny},
+	}, roleExists, coversOwn); err != nil {
+		t.Errorf("自定义角色的类型级覆盖不应报错: %v", err)
+	}
+	// 类型覆盖优先于模块矩阵：不校验授权等于允许 type_admin 持有者自我提权
+	if err := ValidateTypePerms(map[string]map[string]string{
+		RoleNormal: {"view": ValueAll},
+	}, roleExists, coversOwn); err == nil {
+		t.Error("提交值超出调用者自身权限应报错（否则可把 own 放宽到 all）")
+	}
+	if err := ValidateTypePerms(map[string]map[string]string{
+		"ghost": {"view": ValueOwn},
+	}, roleExists, coversOwn); err == nil {
+		t.Error("引用未定义角色应报错")
 	}
 	if err := ValidateTypePerms(map[string]map[string]string{
 		RoleNormal: {"admin": ValueAllow},
-	}); err == nil {
+	}, roleExists, coversOwn); err == nil {
 		t.Error("类型级不支持 admin 动作，应报错")
 	}
 	if err := ValidateTypePerms(map[string]map[string]string{
 		RoleNormal: {"view": "sometimes"},
-	}); err == nil {
+	}, roleExists, coversOwn); err == nil {
 		t.Error("非法取值应报错")
 	}
 
@@ -282,5 +334,163 @@ func TestSnapshotMatrixViewScope(t *testing.T) {
 	entries := s.Modules[ModuleEntries].(map[string]string)
 	if entries["view"] != ValueOwn {
 		t.Errorf("矩阵 view=own 时快照 = %s, want own", entries["view"])
+	}
+}
+
+// newCustomRole 建一个自定义角色并写入矩阵行（0026 起 roles 表可扩展）。
+func newCustomRole(t *testing.T, handle *sql.DB, key string, cells map[string]string) {
+	t.Helper()
+	if _, err := handle.Exec(
+		`INSERT INTO roles (key, name, builtin, sort_order) VALUES (?, ?, 0, 9)`, key, key); err != nil {
+		t.Fatalf("建自定义角色 %s: %v", key, err)
+	}
+	for k, v := range cells {
+		module, action, ok := ModuleAction(k)
+		if !ok {
+			t.Fatalf("非法格子键 %q", k)
+		}
+		if _, err := handle.Exec(
+			`INSERT INTO role_module_permissions (role, module, action, value) VALUES (?, ?, ?, ?)`,
+			key, module, action, v); err != nil {
+			t.Fatalf("写矩阵 %s.%s: %v", key, k, err)
+		}
+	}
+}
+
+// TestSaveRolePerCellReplacement 逐格替换回归：提交 {"entries.view":"own"}
+// 不得清空同模块其余动作的存量行。
+//
+// 若 SaveRole 按 module 整块 DELETE，内置角色因回退代码种子恰好等于原值而看不出
+// 差异，但自定义角色没有种子——create/update/delete/export 会被静默清成 deny，
+// 一次只改一个格子的保存就等于把整个角色废掉。
+func TestSaveRolePerCellReplacement(t *testing.T) {
+	handle := newTestDB(t)
+	newCustomRole(t, handle, "reviewer", map[string]string{
+		ModuleEntries + ".view":        ValueAll,
+		ModuleEntries + ".create":      ValueDeny,
+		ModuleEntries + ".update":      ValueDeny,
+		ModuleEntries + ".delete":      ValueDeny,
+		ModuleEntries + ".export":      ValueAllow,
+		ModuleWorkflow + ".transition": ValueAllow,
+	})
+	pm, err := NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载: %v", err)
+	}
+
+	reload, err := pm.SaveRole("reviewer", map[string]string{ModuleEntries + ".view": ValueOwn})
+	if err != nil {
+		t.Fatalf("SaveRole: %v", err)
+	}
+	if err := reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+
+	if got := pm.Access("reviewer", ModuleEntries, "view"); got != ValueOwn {
+		t.Errorf("提交的格子应被替换: entries.view = %s, want own", got)
+	}
+	for action, want := range map[string]string{
+		"create": ValueDeny, "update": ValueDeny, "delete": ValueDeny, "export": ValueAllow,
+	} {
+		if got := pm.Access("reviewer", ModuleEntries, action); got != want {
+			t.Errorf("未提交的格子应保留存量: entries.%s = %s, want %s", action, got, want)
+		}
+	}
+	if got := pm.Access("reviewer", ModuleWorkflow, "transition"); got != ValueAllow {
+		t.Errorf("其他模块的格子应保留存量: workflow.transition = %s, want allow", got)
+	}
+	if n := countMatrixRows(t, handle, "reviewer"); n != 6 {
+		t.Errorf("矩阵行数 = %d, want 6（只替换 1 格，其余 5 行保留）", n)
+	}
+}
+
+// countMatrixRows 某角色的矩阵行数（先收齐再关闭，避免 :memory: 嵌套查询）。
+func countMatrixRows(t *testing.T, handle *sql.DB, role string) int {
+	t.Helper()
+	var n int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM role_module_permissions WHERE role = ?`, role).Scan(&n); err != nil {
+		t.Fatalf("统计矩阵行: %v", err)
+	}
+	return n
+}
+
+// TestCanGrantRoleSameLevelBlock 授权规则：actor ⊇ target 且不与 target 权限集合
+// 完全相同。相同即拒绝——同级授予等于允许自我复制账号（横向扩散）。
+func TestCanGrantRoleSameLevelBlock(t *testing.T) {
+	handle := newTestDB(t)
+	// 自建角色：审核员（admin 的严格子集）与 admin_clone（与 admin 权限集合完全相同）
+	newCustomRole(t, handle, "reviewer", map[string]string{
+		ModuleEntries + ".view":        ValueAll,
+		ModuleEntries + ".create":      ValueDeny,
+		ModuleEntries + ".update":      ValueDeny,
+		ModuleEntries + ".delete":      ValueDeny,
+		ModuleEntries + ".export":      ValueAllow,
+		ModuleWorkflow + ".transition": ValueAllow,
+	})
+	clone := map[string]string{}
+	for _, mod := range Catalog {
+		for _, a := range mod.Actions {
+			clone[mod.Name+"."+a.Name] = DefaultValue(RoleAdmin, mod.Name, a.Name)
+		}
+	}
+	newCustomRole(t, handle, "admin_clone", clone)
+
+	pm, err := NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载: %v", err)
+	}
+
+	cases := []struct {
+		name          string
+		actor, target string
+		want          bool
+	}{
+		{"admin→admin 同级", RoleAdmin, RoleAdmin, false},
+		{"normal→normal 同级", RoleNormal, RoleNormal, false},
+		{"admin→normal 严格更大", RoleAdmin, RoleNormal, true},
+		{"normal→admin 不覆盖", RoleNormal, RoleAdmin, false},
+		{"admin→reviewer 严格子集", RoleAdmin, "reviewer", true},
+		{"reviewer→admin 不覆盖", "reviewer", RoleAdmin, false},
+		{"admin→admin_clone 权限集合相同", RoleAdmin, "admin_clone", false},
+		{"admin_clone→admin 权限集合相同", "admin_clone", RoleAdmin, false},
+		{"systemadmin→admin 地板", RoleSystemAdmin, RoleAdmin, true},
+		{"systemadmin→normal 地板", RoleSystemAdmin, RoleNormal, true},
+		{"systemadmin→systemadmin 地板", RoleSystemAdmin, RoleSystemAdmin, true},
+	}
+	for _, c := range cases {
+		if got := pm.CanGrantRole(c.actor, c.target); got != c.want {
+			t.Errorf("%s: CanGrantRole(%s, %s) = %v, want %v", c.name, c.actor, c.target, got, c.want)
+		}
+	}
+}
+
+// TestSnapshotIncludesDisabledAndArchivedTypes 快照不过滤 enabled/archived：
+// 停用与归档类型的类型级覆盖仍须下发，否则前端回落模块级（偏宽），
+// 与服务端按覆盖拦截不一致。
+func TestSnapshotIncludesDisabledAndArchivedTypes(t *testing.T) {
+	handle := newTestDB(t)
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, enabled, archived, config) VALUES
+		('t1', 1, 0, '{"permissions":{"normal":{"view":"own"}}}'),
+		('t2', 0, 0, '{"permissions":{"normal":{"export":"deny"}}}'),
+		('t3', 0, 1, '{"permissions":{"normal":{"update":"deny"}}}')`); err != nil {
+		t.Fatalf("建类型: %v", err)
+	}
+	pm, err := NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载: %v", err)
+	}
+	s, err := pm.Snapshot(handle, RoleNormal)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if got := s.Types["1"]["view"]; got != ValueOwn {
+		t.Errorf("启用类型 t1 view = %s, want own", got)
+	}
+	if got := s.Types["2"]["export"]; got != ValueDeny {
+		t.Errorf("停用类型 t2 的覆盖应下发: export = %s, want deny", got)
+	}
+	if got := s.Types["3"]["update"]; got != ValueDeny {
+		t.Errorf("归档类型 t3 的覆盖应下发: update = %s, want deny", got)
 	}
 }

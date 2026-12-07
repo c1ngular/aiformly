@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 )
 
 // Me 个人维度接口：跨信息类型的「我的填报」聚合视图。
@@ -41,10 +42,12 @@ type myTypeSummary struct {
 // 摘要，与概览页「最近填报」同口径），以及该类型是否可填报（快捷按钮）。
 func (h *Me) Summary(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
+	// 不过滤 enabled：停用与归档类型的历史数据仍属「我的填报」，用户应当
+	// 看得见自己的历史记录（原先 WHERE enabled = 1 会让停用类型的记录凭空消失）。
+	// 是否可新增由 policy 的 create 作用域判定（停用/归档一律 deny）。
 	trows, err := h.handle.Query(`
-		SELECT id, name, COALESCE(NULLIF(description, ''), ''),
-		       COALESCE(NULLIF(config, ''), '{}')
-		FROM registry_types WHERE enabled = 1
+		SELECT id, name, COALESCE(NULLIF(description, ''), '')
+		FROM registry_types
 		ORDER BY sort_order, id`)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "查询信息类型失败")
@@ -54,32 +57,38 @@ func (h *Me) Summary(w http.ResponseWriter, r *http.Request) {
 
 	// 先收齐类型再逐个处理：迭代行集期间嵌套查询会占用池中另一连接，
 	// 内存库场景下是独立的空库（无表）
-	type typeCfg struct {
-		t         myTypeSummary
-		typePerms permissions.TypePerms
-	}
-	all := []typeCfg{}
+	all := []myTypeSummary{}
 	for trows.Next() {
 		var t myTypeSummary
-		var cfg string
-		if err := trows.Scan(&t.ID, &t.Name, &t.Description, &cfg); err != nil {
+		if err := trows.Scan(&t.ID, &t.Name, &t.Description); err != nil {
 			Error(w, http.StatusInternalServerError, "读取信息类型失败")
 			return
 		}
-		all = append(all, typeCfg{t: t, typePerms: permissions.ParseTypeConfig(cfg)})
+		all = append(all, t)
 	}
 	if err := trows.Err(); err != nil {
 		Error(w, http.StatusInternalServerError, "读取信息类型失败")
 		return
 	}
+	trows.Close()
 
+	pol := policy.New(h.handle, h.pm)
 	types := []myTypeSummary{}
-	for _, it := range all {
-		if h.pm.EntryScope(u.Role, it.typePerms, "view") == permissions.ValueDeny {
+	for _, t := range all {
+		view, err := pol.EntryScopeForType(u.Role, t.ID, "view")
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "校验类型权限失败")
+			return
+		}
+		if view == permissions.ValueDeny {
 			continue
 		}
-		t := it.t
-		t.CanCreate = h.pm.EntryScope(u.Role, it.typePerms, "create") != permissions.ValueDeny
+		create, err := pol.EntryScopeForType(u.Role, t.ID, "create")
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "校验类型权限失败")
+			return
+		}
+		t.CanCreate = create != permissions.ValueDeny
 		if err := h.fillMine(&t, u.ID); err != nil {
 			Error(w, http.StatusInternalServerError, "查询我的填报失败")
 			return

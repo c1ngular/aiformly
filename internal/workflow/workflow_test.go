@@ -21,9 +21,33 @@ func validConfig() *Config {
 	}
 }
 
+// testRoleExists 测试用角色表：内置两角色 + 一个自建「审核员」。
+func testRoleExists(k string) bool {
+	return k == "admin" || k == "normal" || k == "reviewer"
+}
+
 func TestValidateOK(t *testing.T) {
-	if err := validConfig().Validate(); err != nil {
+	if err := validConfig().Validate(testRoleExists); err != nil {
 		t.Fatalf("合法配置不应报错: %v", err)
+	}
+}
+
+// TestValidateCustomRole 自建角色可作为流转角色（原先只接受 admin/normal，
+// 导致「审核员」这类角色无法表达）。
+func TestValidateCustomRole(t *testing.T) {
+	c := validConfig()
+	c.Transitions[1].Roles = []string{"reviewer"}
+	if err := c.Validate(testRoleExists); err != nil {
+		t.Fatalf("自建角色应可作为流转角色: %v", err)
+	}
+}
+
+// TestValidateUnknownRole 引用未定义角色必须报错（不静默丢弃）。
+func TestValidateUnknownRole(t *testing.T) {
+	c := validConfig()
+	c.Transitions[1].Roles = []string{"ghost"}
+	if err := c.Validate(testRoleExists); err == nil {
+		t.Fatal("引用未定义角色应报错")
 	}
 }
 
@@ -74,13 +98,13 @@ func TestValidateErrors(t *testing.T) {
 		}, "可执行角色"},
 		{"roles 非法角色", func(c *Config) {
 			c.Transitions[0].Roles = []string{"systemadmin"}
-		}, "仅支持"},
+		}, "地板全量放行"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := validConfig()
 			tc.mut(c)
-			err := c.Validate()
+			err := c.Validate(testRoleExists)
 			if err == nil {
 				t.Fatalf("应报错: %s", tc.want)
 			}

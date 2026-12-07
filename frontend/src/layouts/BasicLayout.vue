@@ -34,6 +34,11 @@ import api, {
 } from '../api/client'
 import { licenseInfo, licenseLoaded, licenseState, loadLicense } from '../api/license'
 import { usePermissions, refreshPermissions, setPermissions } from '../composables/usePermissions'
+import { useRoles } from '../composables/useRoles'
+import { fmtDateOnly } from '../utils/format'
+import { roleLabel } from '../utils/roles'
+import { readStoredUser } from '../utils/user'
+import { PHONE_RE } from '../utils/validators'
 import { getTheme, setTheme } from '../theme'
 
 const route = useRoute()
@@ -41,14 +46,10 @@ const router = useRouter()
 
 const collapsed = ref(false)
 
-// 从 localStorage 读取当前登录用户信息（登录接口返回，含角色）
-const currentUser = (() => {
-  try {
-    return JSON.parse(localStorage.getItem('aiformly_user') || 'null') || {}
-  } catch {
-    return {}
-  }
-})()
+// 从 localStorage 读取当前登录用户信息（登录接口返回，含角色）。
+// 必须 reactive：onMounted 里 /api/auth/me 返回后 Object.assign 补齐 role，
+// 普通对象不会触发下方 computed 重算（角色标签会永远停在旧值）。
+const currentUser = reactive(readStoredUser())
 const userName = ref(currentUser.display_name || currentUser.username || '未登录')
 // 系统名称：登录时缓存于 localStorage；启动时从服务端刷新（配置可改）
 const appTitle = ref(getAppName())
@@ -62,15 +63,22 @@ const year = new Date().getFullYear()
 // 版权后缀：有公司名时 " 公司名."，空则仅年份（模板内联空格会被
 // Vue whitespace condense 吞掉，故用计算属性拼接保证空格稳定）
 const companySuffix = computed(() => (appCompany.value ? ` ${appCompany.value}.` : ''))
-// 角色三分：systemadmin（系统管理员，全权）/ admin（运营管理员，特定权限，
-// 自身也是普通用户）/ normal（普通用户）。菜单与页面能力一律按权限快照
-//（usePermissions）判定；role 仅保留身份语义（顶栏角色标签）。
-const isSystemAdmin = computed(() => currentUser.role === 'systemadmin')
-const isAdmin = computed(() => currentUser.role === 'systemadmin' || currentUser.role === 'admin')
+// 角色不再固定三选一：顶栏角色名称来自角色表（GET /api/roles）。菜单与页面能力
+// 一律按权限快照（usePermissions）判定；role 仅保留身份语义（顶栏角色标签）。
 const { can } = usePermissions()
-const userRole = computed(() =>
-  ({ systemadmin: '系统管理员', admin: '运营管理员', normal: '普通用户' }[currentUser.role] || '普通用户'),
-)
+const { loadRoles } = useRoles()
+const userRole = computed(() => roleLabel(currentUser.role))
+
+// 角色表需 users.admin 或 perm_admin.admin 之一（否则 403）：无权限者不请求，
+// 顶栏标签回退内置文案，自建角色显示 key
+async function syncRoleLabels() {
+  if (!can('users', 'admin') && !can('perm_admin')) return
+  try {
+    await loadRoles()
+  } catch {
+    // 标签回退内置文案
+  }
+}
 
 const profileVisible = ref(false)
 // 信息详情页挂在 /registry/:typeId/entry/:id 下，菜单高亮回所属类型的数据填报项
@@ -90,9 +98,16 @@ async function loadRegistryTypes() {
 window.addEventListener('aiformly:types-change', loadRegistryTypes)
 // 权限矩阵保存后刷新快照（菜单即时重算，无需整页刷新）；
 // 类型列表按可见范围过滤下发，权限变化可能增减菜单项，一并重拉
-window.addEventListener('aiformly:permissions-change', () => {
-  refreshPermissions()
+window.addEventListener('aiformly:permissions-change', async () => {
+  await refreshPermissions()
   loadRegistryTypes()
+  syncRoleLabels()
+  // 权限被收回后当前页可能已不可访问：按路由 meta.perm 重算，不满足则回数据概览
+  const perm = route.meta.perm
+  if (perm) {
+    const [module, action] = perm.split('.')
+    if (!can(module, action)) router.replace('/dashboard')
+  }
 })
 
 // ========== 全局搜索（头部搜索框 → /search 结果页） ==========
@@ -141,20 +156,21 @@ onMounted(async () => {
     if (me.permissions) {
       setPermissions(me.permissions)
     } else {
-      refreshPermissions()
+      await refreshPermissions()
     }
+    // 权限就绪后再按需拉角色表（顶栏角色名称）
+    await syncRoleLabels()
   } catch {
     // 会话失效时由接口层与路由守卫处理
   }
 })
 
-// 菜单按权限快照分段（每个菜单项声明所需权限格子）：
+// 菜单按权限快照分段（每个菜单项声明所需权限格子，角色不再决定菜单）：
 //   数据类（全员）：数据概览 + 每个启用中的信息类型一个独立菜单项
-//   运营管理员（种子）：用户管理（受限视角）/ 权限管理 / 字段管理 /
-//     选项管理 / 授权管理（授权管理仅当授权校验启用时进入菜单——disabled
-//     隐藏，授权启停由 app.yaml license.file 配置 + 重启控制，
-//     docs/license_design.md §5）
-//   系统管理员（地板）：类型管理 / 系统管理
+//   管理类：用户管理 / 权限管理 / 字段管理 / 选项管理
+//   授权管理（仅当授权校验启用时进入菜单——disabled 隐藏，授权启停由
+//     app.yaml license.file 配置 + 重启控制，docs/license_design.md §5）
+//   系统类：类型管理 / 系统管理（系统管理员地板恒有）
 const adminMenus = computed(() => [
   can('users', 'view') && { path: '/users', title: '用户管理', icon: () => UsergroupIcon },
   can('perm_admin') && { path: '/permissions', title: '权限管理', icon: () => LockOnIcon },
@@ -202,21 +218,21 @@ function onDropdownClick(data) {
 }
 
 // ========== 授权横幅（docs/license_design.md §5） ==========
-// 琥珀色到期提醒对两个管理员角色可见（续期上传已放宽到管理员——他们能行动，
-// 才需要提醒）；普通用户无操作入口不制造噪音。过期只读红横幅向全体用户
+// 琥珀色到期提醒对有续期上传权（license.admin）的用户可见——他们能行动，
+// 才需要提醒；其余用户无操作入口不制造噪音。过期只读红横幅向全体用户
 // 广播——他们需要知道为什么填报按钮不可用。
 const licState = licenseState
 const licInfo = licenseInfo
 const licAdminWarn = computed(() => {
-  if (!isAdmin.value) return null
+  if (!can('license')) return null
   if (licState.value === 'grace') {
     // 剩余宽限期天数按 grace_until 计算（days_left 相对到期日已为负）
     const graceMs = new Date(licInfo.value.grace_until || 0).getTime() - Date.now()
     const days = Math.max(Math.ceil(graceMs / 86400000), 0)
-    return `系统授权已过期，宽限期至 ${fmtDate(licInfo.value.grace_until)}（剩余 ${days} 天），期满后系统将进入只读模式。请尽快在"授权管理"中续期`
+    return `系统授权已过期，宽限期至 ${fmtDateOnly(licInfo.value.grace_until)}（剩余 ${days} 天），期满后系统将进入只读模式。请尽快在"授权管理"中续期`
   }
   if (licState.value === 'valid' && licInfo.value.days_left <= licInfo.value.warn_days) {
-    return `系统授权将于 ${fmtDate(licInfo.value.expires)} 到期（剩余 ${licInfo.value.days_left} 天），请尽快在"授权管理"中续期`
+    return `系统授权将于 ${fmtDateOnly(licInfo.value.expires)} 到期（剩余 ${licInfo.value.days_left} 天），请尽快在"授权管理"中续期`
   }
   return null
 })
@@ -225,11 +241,6 @@ const licReadonlyMsg = computed(() =>
     ? '系统授权已过期，当前为只读模式：可查看与导出数据，暂不能填报。请联系系统管理员续期授权'
     : null,
 )
-function fmtDate(v) {
-  if (!v) return '—'
-  const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('zh-CN')
-}
 
 // ========== 个人信息弹窗 ==========
 const profileForm = reactive({ display_name: '', email: '', phone: '' })
@@ -238,9 +249,8 @@ const profileSaving = ref(false)
 const profileFormRef = ref(null)
 const pwdFormRef = ref(null)
 
-// email/phone 允许为空，填了必须合法
+// email/phone 允许为空，填了必须合法（手机号正则与服务端一致）
 const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
-const PHONE_RE = /^1\d{10}$/
 
 const profileRules = {
   display_name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],

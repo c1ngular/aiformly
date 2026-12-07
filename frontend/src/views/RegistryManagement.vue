@@ -1,16 +1,24 @@
 <template>
   <div class="page-container">
-    <t-card :title="activeTypeName">
+    <t-card>
+      <template #title>
+        <t-space size="small" align="center">
+          <span>{{ activeTypeName }}</span>
+          <t-tag v-if="activeType && !activeType.enabled" :theme="lifecycleTheme(activeType)" variant="light">
+            {{ lifecycleLabel(activeType) }}
+          </t-tag>
+        </t-space>
+      </template>
       <template #actions>
         <t-space size="small">
           <t-tooltip
-            content="没有删除该类型信息数据的权限"
-            :disabled="canOnType(activeTypeId, 'delete')"
+            :content="licenseReadonly ? LICENSE_READONLY_TIP : typeArchived ? ARCHIVED_TIP : '没有删除该类型信息数据的权限'"
+            :disabled="!licenseReadonly && !typeArchived && canOnType(activeTypeId, 'delete')"
           >
             <t-button
               variant="outline"
               theme="danger"
-              :disabled="licenseReadonly || !canOnType(activeTypeId, 'delete') || !selectedRowKeys.length"
+              :disabled="licenseReadonly || typeArchived || !canOnType(activeTypeId, 'delete') || !selectedRowKeys.length"
               @click="batchDeleteVisible = true"
             >
               <template #icon><DeleteIcon /></template>
@@ -32,13 +40,17 @@
           </t-tooltip>
           <t-tooltip
             :content="licenseReadonly
-              ? '授权已过期，系统为只读模式'
-              : '没有填报该类型信息数据的权限'"
-            :disabled="!licenseReadonly && canOnType(activeTypeId, 'create')"
+              ? LICENSE_READONLY_TIP
+              : typeArchived
+                ? ARCHIVED_TIP
+                : !typeCreatable
+                  ? '该信息类型已停用，不能新增填报（历史记录仍可查看与编辑）'
+                  : '没有填报该类型信息数据的权限'"
+            :disabled="!licenseReadonly && !typeArchived && typeCreatable && canOnType(activeTypeId, 'create')"
           >
             <t-button
               theme="primary"
-              :disabled="licenseReadonly || !canOnType(activeTypeId, 'create')"
+              :disabled="licenseReadonly || typeArchived || !typeCreatable || !canOnType(activeTypeId, 'create')"
               @click="openCreate"
             >
               <template #icon><AddIcon /></template>
@@ -131,16 +143,22 @@
         <template #op="{ row }">
           <t-space size="small">
             <t-link theme="default" hover="color" @click="goDetail(row)">详情</t-link>
-            <t-link
+            <t-tooltip
               v-for="tr in transitionsFrom(row)"
               :key="tr.to"
-              theme="primary"
-              hover="color"
-              @click="doTransition(row, tr)"
-            >{{ tr.label }}</t-link>
+              :content="LICENSE_READONLY_TIP"
+              :disabled="!licenseReadonly"
+            >
+              <t-link
+                theme="primary"
+                hover="color"
+                :disabled="licenseReadonly"
+                @click="doTransition(row, tr)"
+              >{{ tr.label }}</t-link>
+            </t-tooltip>
             <t-tooltip
               v-if="rowEditable(row)"
-              :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
+              :content="LICENSE_READONLY_TIP"
               :disabled="!licenseReadonly"
             >
               <t-link
@@ -159,7 +177,7 @@
             >
               <t-link theme="danger" hover="color">删除</t-link>
             </t-popconfirm>
-            <t-tooltip v-else-if="rowDeletable(row)" content="授权已过期，系统为只读模式">
+            <t-tooltip v-else-if="rowDeletable(row)" :content="LICENSE_READONLY_TIP">
               <t-link theme="danger" hover="color" disabled>删除</t-link>
             </t-tooltip>
           </t-space>
@@ -234,13 +252,14 @@
 
     <!-- 新增/编辑抽屉 -->
     <t-drawer
-      v-model:visible="drawerVisible"
+      :visible="drawerVisible"
       attach="body"
       :header="editingId ? '编辑记录' : '新增填报'"
       size="680px"
       size-draggable
       destroy-on-close
       :footer="true"
+      @update:visible="onDrawerVisibleChange"
     >
       <t-form ref="formRef" :data="formModel" :rules="formRules" label-width="90px">
         <t-form-item
@@ -431,7 +450,7 @@
       </t-form>
       <template #footer>
         <t-space>
-          <t-button variant="outline" @click="drawerVisible = false">取消</t-button>
+          <t-button variant="outline" @click="onDrawerVisibleChange(false)">取消</t-button>
           <!-- 新建用「创建」，编辑用「保存」；只读态禁用（API 层同样拦截） -->
           <t-button theme="primary" :loading="saving" :disabled="licenseReadonly" @click="save">
             {{ editingId ? '保存' : '创建' }}
@@ -444,7 +463,7 @@
 
 <script setup>
 import '@wangeditor/editor/dist/css/style.css'
-import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Editor, Toolbar } from '@wangeditor/editor-for-vue'
 import { MessagePlugin } from 'tdesign-vue-next'
@@ -453,11 +472,19 @@ import api, { getCookie, getFirstDayOfWeek } from '../api/client'
 import { useEntryDisplay } from '../composables/useEntryDisplay'
 import { useFieldVisibility } from '../composables/useFieldVisibility'
 import { usePermissions } from '../composables/usePermissions'
-import { licenseReadonly } from '../api/license'
+import { useCloseGuard } from '../composables/useUnsavedGuard'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../api/license'
+import { esc, safeUrl } from '../utils/html'
+import { storedUserId } from '../utils/user'
+import { PHONE_RE } from '../utils/validators'
+import { canCreateOnType, isArchived, lifecycleLabel, lifecycleTheme } from '../utils/typeLifecycle'
 import { themeMode } from '../theme'
 
 const route = useRoute()
 const router = useRouter()
+
+// 归档类型历史只读：写入口统一灰化并说明原因（后端 create/update/delete 一律 403）
+const ARCHIVED_TIP = '该信息类型已归档，历史记录只读（可查询与导出）'
 
 // 字段/选项集/人员/上传文件名 加载与展示辅助（与信息详情页共用）
 const {
@@ -486,13 +513,7 @@ const UPLOAD_ACCEPT = {
 }
 
 // 当前登录用户 ID（登录时写入 localStorage）；能力判断一律走权限快照
-const myId = (() => {
-  try {
-    return JSON.parse(localStorage.getItem('aiformly_user') || '{}').id
-  } catch {
-    return null
-  }
-})()
+const myId = storedUserId()
 const { canOnType, scopeOnType, isOwnAction } = usePermissions()
 // 创建者筛选下拉仅对拥有全部查看作用域的人展示（own 作用域下后端强制本人过滤）
 const canFilterByCreator = computed(() =>
@@ -501,6 +522,17 @@ const canFilterByCreator = computed(() =>
 // ========== 基础数据 ==========
 const registryTypes = ref([])
 const activeTypeId = ref(null)
+
+// 当前类型生命周期（停用：不可新增、历史可改；归档：历史只读）。
+// 非类型管理视角下后端列表已剔除停用/归档类型，此时取不到对象，按「不拦截」处理，
+// 写操作由后端 403 兜底。
+const activeType = computed(() =>
+  registryTypes.value.find((t) => t.id === activeTypeId.value) || null,
+)
+const typeArchived = computed(() => isArchived(activeType.value))
+const typeCreatable = computed(() =>
+  activeType.value ? canCreateOnType(activeType.value) : true,
+)
 
 // ========== 列表 ==========
 const entries = ref([])
@@ -522,9 +554,10 @@ function stateLabel(key) {
   return activeWorkflow.value?.states.find((s) => s.key === key)?.label || key || ''
 }
 
-// 行内流转按钮：from = 当前状态、allowed = 当前角色可执行；终态无出边
+// 行内流转按钮：from = 当前状态、allowed = 当前角色可执行；终态无出边。
+// 归档类型历史只读：流转也是写操作，页面不再提供入口（后端未拦截时由提示兜底）
 function transitionsFrom(row) {
-  if (!activeWorkflow.value) return []
+  if (!activeWorkflow.value || typeArchived.value) return []
   const st = activeWorkflow.value.states.find((s) => s.key === row.state)
   if (!st || st.terminal) return []
   return activeWorkflow.value.transitions
@@ -533,6 +566,7 @@ function transitionsFrom(row) {
 }
 
 async function doTransition(row, tr) {
+  if (blockIfReadonly()) return
   try {
     await api.post(`/api/entries/${row.id}/transition`, { to: tr.to })
     MessagePlugin.success(`已转至「${stateLabel(tr.to)}」`)
@@ -658,9 +692,11 @@ const columns = computed(() => {
 
 // 行操作按权限/属主显示（服务端同样硬校验）
 // 行内编辑/删除链接显隐：按类型级 update/delete 作用域（all → 可操作；
-// own → 仅本人记录；deny → 隐藏，后端同样 403 兜底）
-const rowEditable = (row) => isOwnAction(activeTypeId.value, 'update', row.created_by, myId)
-const rowDeletable = (row) => isOwnAction(activeTypeId.value, 'delete', row.created_by, myId)
+// own → 仅本人记录；deny → 隐藏，后端同样 403 兜底）；归档类型历史只读，一律隐藏
+const rowEditable = (row) =>
+  !typeArchived.value && isOwnAction(activeTypeId.value, 'update', row.created_by, myId)
+const rowDeletable = (row) =>
+  !typeArchived.value && isOwnAction(activeTypeId.value, 'delete', row.created_by, myId)
 
 // 跳转信息详情页（所有可见该记录的用户均可查看）
 const goDetail = (row) => router.push(`/registry/${activeTypeId.value}/entry/${row.id}`)
@@ -669,10 +705,8 @@ const goDetail = (row) => router.push(`/registry/${activeTypeId.value}/entry/${r
 // 选项标签取值（optionLabel/optionLabelPath）与人员/上传名称展示
 // 已上移至 useEntryDisplay 组合式函数，与信息详情页共用
 
-// esc HTML 转义（模块级：optionLabelHtml 与 formatCell 共用；拼接 HTML 前必须过这里）
-const esc = (s) =>
-  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
+// esc / safeUrl 来自共享模块（src/utils/html.js）：拼接 HTML 前必须过 esc，
+// 链接必须过 safeUrl（仅放行 http/https，阻断 javascript: 等伪协议注入）
 function optionLabelHtml(field, value) {
   const set = optionsBySet[field.option_set_id]
   const opt = set?.byValue[value]
@@ -700,18 +734,22 @@ function formatCell(field, raw) {
     case 'user':
       return esc(raw.split(',').map((id) => userName(id)).join('、'))
     case 'richtext':
+      // 富文本入库已过服务端 bluemonday 净化；列表只展示去标签后的纯文本
       return esc(stripHtml(raw).slice(0, 40))
     case 'image':
     case 'video':
     case 'audio':
     case 'document':
     case 'archive': {
-      const names = raw.split(',').map((id) => uploadName(id))
-      return names
-        .map(
-          (n, i) =>
-            `<a href="/api/uploads/${esc(raw.split(',')[i])}/content" target="_blank" rel="noopener">${esc(n)}</a>`,
-        )
+      const ids = raw.split(',')
+      return ids
+        .map((id, i) => {
+          const name = esc(uploadName(id))
+          // 仅纯数字 upload id 生成链接（存储值不可信，防路径/属性注入）
+          return /^\d+$/.test(id.trim())
+            ? `<a href="/api/uploads/${esc(id.trim())}/content" target="_blank" rel="noopener">${name}</a>`
+            : name
+        })
         .join(' ')
     }
     case 'daterange':
@@ -724,8 +762,14 @@ function formatCell(field, raw) {
       const c = /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : '#999999'
       return `<span style="display:inline-flex;align-items:center;gap:6px"><i style="width:12px;height:12px;border-radius:2px;background:${esc(c)};border:1px solid var(--td-component-stroke)"></i>${esc(raw)}</span>`
     }
-    case 'url':
-      return `<a href="${esc(raw)}" target="_blank" rel="noopener noreferrer">${esc(raw.slice(0, 40))}</a>`
+    case 'url': {
+      // 链接仅在协议为 http/https 时可点击，否则降级为纯文本（存储型 XSS 防护）
+      const url = safeUrl(raw)
+      const text = esc(raw.slice(0, 40))
+      return url
+        ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`
+        : text
+    }
     default:
       return esc(raw)
   }
@@ -798,6 +842,15 @@ const formRef = ref(null)
 const formModel = reactive({}) // fieldId -> 表单值（类型各异：string/array/number）
 const uploadNames = reactive({}) // uploadId -> 原始文件名（表单标签展示用；编辑回显时拿不到名字则回退 文件 #id）
 
+// 未保存更改守卫：打开抽屉后（等条件字段可见性 watcher 落定）记表单快照，
+// 关闭前比对（有改动才二次确认）
+const formSnapshot = ref('')
+const formDirty = computed(() => JSON.stringify(formModel) !== formSnapshot.value)
+const { onVisibleChange: onDrawerVisibleChange } = useCloseGuard(drawerVisible, formDirty)
+function markFormClean() {
+  formSnapshot.value = JSON.stringify(formModel)
+}
+
 // 条件字段可见性（fields.visibility，迁移 0021）：字段仅在源字段值命中条件
 // 时渲染；由可见转隐藏即清空表单值（类型感知），保证陈旧值不随表单提交、
 // 与服务端「隐藏字段空值跳过」的校验口径一致。
@@ -824,7 +877,6 @@ function hasValue(v) {
 }
 
 const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
-const PHONE_RE = /^1[3-9]\d{9}$/
 const LANDLINE_RE = /^0\d{2,3}-\d{7,8}(-\d{1,6})?$/
 const IDCARD_RE = /^\d{17}[0-9Xx]$/
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -987,8 +1039,9 @@ function treeChoices(f) {
 // 树形集合是否放开任意层级选取（leaf_only=0）
 const anyNodeSelectable = (f) => isTreeSet(f) && optionsBySet[f.option_set_id]?.leafOnly === false
 
+// 人员选项（GET /api/users/options 只返回 id/display_name，username 已不再下发）
 const userChoices = computed(() =>
-  usersList.value.map((u) => ({ value: u.id, label: u.display_name || u.username })),
+  usersList.value.map((u) => ({ value: u.id, label: u.display_name || `#${u.id}` })),
 )
 
 function onEditorCreated(f, editor) {
@@ -1080,9 +1133,15 @@ function openCreate() {
   editingId.value = null
   resetForm()
   drawerVisible.value = true
+  nextTick(markFormClean)
 }
 
 async function openEdit(row) {
+  // 归档类型历史只读：抽屉入口一律不打开（后端 update 同样 403）
+  if (typeArchived.value) {
+    MessagePlugin.warning(ARCHIVED_TIP)
+    return
+  }
   const detail = await api.get(`/api/entries/${row.id}`)
   // 深链直达时（详情页跳回），列表行可能不在当前页——按记录归属校验
   if (!rowEditable(row) && detail.created_by !== myId) {
@@ -1095,7 +1154,7 @@ async function openEdit(row) {
     const raw = detail.values[String(f.id)]
     if (raw == null || raw === '') continue
     if (isUpload(f) || f.field_type === 'multiselect') {
-      formModel[f.id] = raw.split(',')
+      // 多选存字符串 id，上传类存数字 id
       formModel[f.id] = f.field_type === 'multiselect' ? raw.split(',') : raw.split(',').map(Number)
     } else if (f.field_type === 'user' && configOf(f).multiple === 1) {
       formModel[f.id] = raw.split(',').map(Number)
@@ -1106,6 +1165,7 @@ async function openEdit(row) {
     }
   }
   drawerVisible.value = true
+  nextTick(markFormClean)
 }
 
 // 表单值 → 提交值（统一字符串）。隐藏的条件字段跳过：值已在转隐藏时清空，
@@ -1124,6 +1184,7 @@ function serializeForm() {
 }
 
 async function save() {
+  if (blockIfReadonly()) return
   // 提交前统一走表单校验（含动态必填字段）
   if ((await formRef.value.validate()) !== true) return
   saving.value = true
@@ -1147,6 +1208,7 @@ async function save() {
 }
 
 async function deleteEntry(row) {
+  if (blockIfReadonly()) return
   try {
     await api.del(`/api/entries/${row.id}`)
     MessagePlugin.success('已删除')
@@ -1261,6 +1323,7 @@ async function doExport() {
 }
 
 async function doBatchDelete() {
+  if (blockIfReadonly()) return
   if (!selectedRowKeys.value.length) {
     MessagePlugin.warning('请先勾选要删除的记录')
     return
@@ -1384,19 +1447,6 @@ onBeforeUnmount(() => {
   gap: var(--td-comp-margin-s);
   margin-bottom: var(--td-comp-margin-l);
   align-items: center;
-}
-.upload-area {
-  width: 100%;
-}
-.upload-files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--td-comp-margin-s);
-  margin-top: var(--td-comp-margin-s);
-}
-.upload-files a {
-  color: var(--td-text-color-primary);
-  text-decoration: none;
 }
 .richtext-area {
   width: 100%;

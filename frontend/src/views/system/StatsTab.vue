@@ -3,6 +3,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import api from '../../api/client'
+import { fmtBytes, fmtDateTime } from '../../utils/format'
 
 const stats = ref(null)
 const loading = ref(false)
@@ -20,18 +21,6 @@ async function load() {
   }
 }
 
-function fmtBytes(n) {
-  if (n == null || n < 0) return '—'
-  const u = ['B', 'KB', 'MB', 'GB', 'TB']
-  let v = n
-  let i = 0
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024
-    i++
-  }
-  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`
-}
-
 function fmtDuration(sec) {
   if (sec == null || sec < 0) return '—'
   const d = Math.floor(sec / 86400)
@@ -40,16 +29,6 @@ function fmtDuration(sec) {
   if (d > 0) return `${d} 天 ${h} 时`
   if (h > 0) return `${h} 时 ${m} 分`
   return `${m} 分`
-}
-
-function fmtTime(unix) {
-  if (!unix) return '—'
-  return new Date(unix * 1000).toLocaleString()
-}
-
-function fmtDateTime(iso) {
-  if (!iso) return '—'
-  return new Date(iso).toLocaleString()
 }
 
 function na(v) {

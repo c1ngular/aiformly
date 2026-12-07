@@ -14,6 +14,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
+	"github.com/c1ngular/aiformly/internal/policy"
 	"github.com/c1ngular/aiformly/internal/search"
 	"github.com/c1ngular/aiformly/internal/workflow"
 )
@@ -32,6 +33,9 @@ type Entries struct {
 func NewEntries(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Entries {
 	return &Entries{cfg: cfg, handle: handle, pm: pm}
 }
+
+// pol 按当前 pm 构造判定器（不缓存，避免 pm 替换/重载后持有旧引用）。
+func (h *Entries) pol() *policy.Policy { return policy.New(h.handle, h.pm) }
 
 // richtextPolicy 富文本入库净化白名单（UGC 级：段落/标题/加粗/斜体/列表/
 // 链接/图片/表格等结构性标签，剥 script/style/事件属性）。
@@ -538,10 +542,14 @@ func (h *Entries) Delete(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// UserOptions GET /api/users/options —— 人员字段选择器数据源（登录即可）。
+// UserOptions GET /api/users/options —— 人员字段（user 类型）的下拉数据源。
+//
+// 只返回 id 与 display_name，**不返回 username**：username 是登录标识，
+// 在 users.view=deny 的部署里把它交给任意登录用户等于绕过该权限泄漏账号名。
+// 人员姓名本身是 user 类型字段的固有需求，无法再收窄。
 func (h *Entries) UserOptions(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.handle.Query(
-		`SELECT id, username, display_name FROM users
+		`SELECT id, display_name FROM users
 		 WHERE status = 'active' ORDER BY id`)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "查询用户失败")
@@ -550,13 +558,12 @@ func (h *Entries) UserOptions(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	type userOption struct {
 		ID          int64  `json:"id"`
-		Username    string `json:"username"`
 		DisplayName string `json:"display_name"`
 	}
 	list := []userOption{}
 	for rows.Next() {
 		var u userOption
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName); err != nil {
+		if err := rows.Scan(&u.ID, &u.DisplayName); err != nil {
 			Error(w, http.StatusInternalServerError, "读取用户失败")
 			return
 		}
@@ -574,16 +581,6 @@ type entryWithMeta struct {
 	entryRow
 }
 
-// typePerms 读取信息类型的类型级权限覆盖（类型不存在/配置非法 → 无覆盖）。
-func (h *Entries) typePerms(typeID int64) permissions.TypePerms {
-	var config string
-	if err := h.handle.QueryRow(
-		`SELECT config FROM registry_types WHERE id = ?`, typeID).Scan(&config); err != nil {
-		return nil
-	}
-	return permissions.ParseTypeConfig(config)
-}
-
 // typeWorkflow 读取信息类型的工作流配置（类型不存在/未配置 → nil 未启用）。
 func (h *Entries) typeWorkflow(typeID int64) *workflow.Config {
 	var config string
@@ -595,16 +592,23 @@ func (h *Entries) typeWorkflow(typeID int64) *workflow.Config {
 }
 
 // viewScope 当前用户在该类型上的查看作用域（deny/own/all）。
+// 类型不存在 → deny；停用与归档类型的历史数据可读，不因生命周期而 deny
+// （统一口径，经 internal/policy）。
 func (h *Entries) viewScope(r *http.Request, typeID int64) string {
-	u := currentUser(r)
-	return h.pm.EntryScope(u.Role, h.typePerms(typeID), "view")
+	return h.entryScope(r, typeID, "view")
 }
 
 // entryScope 当前用户在该类型上的填报动作生效值（create/export 为
 // allow/deny；view/update/delete 为 deny/own/all）。
+// 统一走 internal/policy：类型不存在/读取失败一律 fail-closed 为 deny；
+// 生命周期叠加在作用域之上（停用禁 create，归档禁 create/update/delete）。
 func (h *Entries) entryScope(r *http.Request, typeID int64, action string) string {
 	u := currentUser(r)
-	return h.pm.EntryScope(u.Role, h.typePerms(typeID), action)
+	scope, err := h.pol().EntryScopeForType(u.Role, typeID, action)
+	if err != nil {
+		return permissions.ValueDeny
+	}
+	return scope
 }
 
 // entryByID 取条目（不做归属校验，查看用）。
@@ -669,7 +673,8 @@ func (h *Entries) entryWithScope(w http.ResponseWriter, r *http.Request, action 
 }
 
 // Transition POST /api/entries/{id}/transition，body: {"to": "状态 key"}。
-// 四步链：view 非 deny → 矩阵 workflow.transition 非 deny（systemadmin 直通）
+// 五步链：view 非 deny → 类型未归档（policy.IsArchived，流转属写操作）
+// → 矩阵 workflow.transition 非 deny（systemadmin 直通）
 // → (from,to) 流转存在且角色在列 → 更新 state/updated_by/updated_at。
 // 归属不做要求（流转授权是类型级能力，docs/workflow_design.md §3）。
 func (h *Entries) Transition(w http.ResponseWriter, r *http.Request) {
@@ -696,6 +701,20 @@ func (h *Entries) Transition(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusForbidden, "只能查看本人创建的信息记录")
 			return
 		}
+	}
+	// 1b) 归档类型的历史数据只读：流转会改写记录状态，属写操作。
+	// 必须用 policy.IsArchived 显式判定生命周期——不能拿 update 作用域当代理，
+	// 否则 update=deny 的角色（审核员：能流转、不能编辑）会被误判成归档。
+	// systemadmin 为代码地板不受生命周期限制，与 EntryScopeForType 及
+	// Registry.Workflow 的 allowed 计算保持一致（否则前端会显示必然 403 的按钮）。
+	archived, err := h.pol().IsArchived(e.RegistryTypeID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "校验类型状态失败")
+		return
+	}
+	if archived && !currentUser(r).IsSystemAdmin() {
+		Error(w, http.StatusForbidden, "该信息类型已归档，历史数据只读，无法流转状态")
+		return
 	}
 
 	wf := h.typeWorkflow(e.RegistryTypeID)

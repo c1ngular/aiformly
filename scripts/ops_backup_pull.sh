@@ -13,21 +13,16 @@ SITES_DIR="ops/sites"
 CERT_CONFIG="config/cert.yaml"
 SERVER_CONFIG="config/server.yaml"
 
-# yq_field <点分路径> <yaml文件>: 标量值（基于缩进的通用解析，与 ops_status.sh 同源）
-yq_field() {
-    want="$1"
-    awk -v want="$want" '
-        function full() { s=path[1]; for (i=2; i<=n; i++) s=s"."path[i]; return s }
-        {
-            if ($0 ~ /^[ \t]*#/ || $0 !~ /:/) next
-            match($0, /^[ \t]*/); indent=RLENGTH
-            key=$0; sub(/^[ \t]*/, "", key); sub(/:.*/, "", key)
-            while (n > 0 && ind[n] >= indent) n--
-            rest=$0; sub(/^[ \t]*[^:]+:[ \t]*/, "", rest); sub(/[ \t]*#.*/, "", rest); gsub(/"/, "", rest)
-            path[++n]=key; ind[n]=indent
-            if (full() == want && rest != "") { print rest; exit }
-        }
-    ' "$2"
+# sitecfg_run <参数...>: 优先预编译二进制（运维机无需 Go 工具链），其次回落 go run。
+sitecfg_run() {
+    _root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd) || return 1
+    if [ -n "${AIFORMLY_SITECFG:-}" ]; then
+        "$AIFORMLY_SITECFG" "$@"
+    elif [ -x "$_root/bin/sitecfg" ]; then
+        "$_root/bin/sitecfg" "$@"
+    else
+        (cd "$_root" && go run ./cmd/sitecfg "$@")
+    fi
 }
 
 # pull_site <site.yaml>: 拉取单站备份归档；失败 return 1
@@ -36,36 +31,39 @@ pull_site() {
     site_dir=$(dirname "$site_yaml")
     site=$(basename "$site_dir")
 
-    host=$(yq_field deployed.host "$site_yaml")
+    cy="$site_dir/cert.yaml"; [ -f "$cy" ] || cy="$CERT_CONFIG"
+    sy="$site_dir/server.yaml"; [ -f "$sy" ] || sy="$SERVER_CONFIG"
+
+    # 一次调用取全部字段（台账 + 部署凭据 + 服务路径），eval 后按变量消费
+    if ! SITECFG_ENV=$(sitecfg_run env --cert "$cy" --server "$sy" --site "$site_yaml"); then
+        echo "  - $site: [fail] 站点配置解析失败（$site_yaml / $cy / ${sy}）"
+        return 1
+    fi
+    eval "$SITECFG_ENV"
+
+    host=$SITE_DEPLOYED_HOST
     if [ -z "$host" ]; then
         echo "  - $site: 未部署（deployed.host 为空），跳过"
         return 0
     fi
 
-    cy="$site_dir/cert.yaml"; [ -f "$cy" ] || cy="$CERT_CONFIG"
-    sy="$site_dir/server.yaml"; [ -f "$sy" ] || sy="$SERVER_CONFIG"
-
-    p_user=$(yq_field deploy.user "$cy")
-    p_port=$(yq_field deploy.port "$cy")
-    p_key=$(yq_field deploy.ssh_key "$cy"); p_key=${p_key/#\~/$HOME}
-    if [ -z "$p_user" ] || [ -z "$p_key" ]; then
-        echo "  - $site: [fail] cert.yaml deploy 段缺少 user/ssh_key（$cy）"
+    p_key=${DEPLOY_KEY/#\~/$HOME}
+    if [ -z "$DEPLOY_USER" ] || [ -z "$p_key" ]; then
+        echo "  - $site: [fail] cert.yaml deploy 段缺少 user/ssh_key（${cy}）"
         return 1
     fi
-    svcuser=$(yq_field service.user "$sy")
-    bakdir=$(yq_field directories.backups "$sy")
-    if [ -z "$svcuser" ] || [ -z "$bakdir" ]; then
-        echo "  - $site: [fail] server.yaml 缺少 service.user / directories.backups（$sy）"
+    if [ -z "$SVC_USER" ] || [ -z "$BACKUP_DIR" ]; then
+        echo "  - $site: [fail] server.yaml 缺少 service.user / directories.backups（${sy}）"
         return 1
     fi
 
-    opts="-o BatchMode=yes -o ConnectTimeout=10 -p ${p_port:-22} -i $p_key"
+    opts="-o BatchMode=yes -o ConnectTimeout=10 -p ${DEPLOY_PORT:-22} -i $p_key"
     out_dir="$SITES_DIR/../backups/$site"
     mkdir -p "$out_dir"
     out="$out_dir/$(date "+%Y%m%dT%H%M%S").tar.gz"
     echo "  - $site ($host) → $out"
-    if ! ssh $opts "$p_user@$host" \
-            "sudo runuser -u '$svcuser' -- /usr/bin/tar -C '$bakdir' -czf - ." > "$out"; then
+    if ! ssh $opts "$DEPLOY_USER@$host" \
+            "sudo runuser -u '$SVC_USER' -- /usr/bin/tar -C '$BACKUP_DIR' -czf - ." > "$out"; then
         rm -f "$out"
         echo "    [fail] SSH 拉取失败"
         return 1
@@ -76,7 +74,7 @@ pull_site() {
         return 1
     fi
     n=$(tar -tzf "$out" | grep -c . || true)
-    echo "    [ok] $(du -h "$out" | cut -f1 | tr -d '\t') / $n 个文件（远端 $bakdir）"
+    echo "    [ok] $(du -h "$out" | cut -f1 | tr -d '\t') / $n 个文件（远端 ${BACKUP_DIR}）"
 }
 
 fails=0
@@ -85,7 +83,7 @@ if [ $# -ge 1 ] && [ -n "$1" ]; then
     pull_site "$SITES_DIR/$1/site.yaml" || fails=$((fails+1))
 else
     if [ ! -d "$SITES_DIR" ] || [ -z "$(ls "$SITES_DIR" 2>/dev/null)" ]; then
-        echo "未找到站点台账目录 $SITES_DIR（ops/sites 尚无站点）"
+        echo "未找到站点台账目录 ${SITES_DIR}（ops/sites 尚无站点）"
         exit 0
     fi
     for site_yaml in "$SITES_DIR"/*/site.yaml; do

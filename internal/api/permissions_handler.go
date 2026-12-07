@@ -10,8 +10,9 @@ import (
 )
 
 // Permissions 权限矩阵接口：模块级矩阵的读取与保存。
-// 读取：perm_admin 允许者（admin 及以上）；保存：admin 角色仅可写 user 行，
-// systemadmin 可写 admin/user 两行（systemadmin 自身为代码地板不可写）。
+// 读取：perm_admin.admin 允许者。保存：写入角色必须是 roles 表中已定义且非
+// systemadmin（代码地板不可写）的角色，且不得是调用者自己所属角色行；
+// 授权规则见 Update（逐格 Covers + ControlledModules 管辖范围）。
 type Permissions struct {
 	cfg    *config.Config
 	handle *sql.DB
@@ -35,9 +36,8 @@ type permAction struct {
 	Values []string `json:"values"`
 }
 
-// Get GET /api/permissions —— 全量矩阵（含种子缺省补全）+ 目录。
-// controlled = 当前调用者可管辖的模块（矩阵页据此过滤行；admin 只能看到
-// 自身非 deny 的模块——不能授权自己没有的权限）。
+// Get GET /api/permissions —— 全量矩阵（含种子缺省补全）+ 目录 + 角色表。
+// controlled = 当前调用者可管辖的模块（矩阵页据此过滤可编辑的格子）。
 func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 	catalog := []permCatalogItem{}
 	for _, m := range permissions.Catalog {
@@ -53,12 +53,18 @@ func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{
 		"catalog":    catalog,
 		"matrix":     h.pm.Matrix(),
+		"roles":      h.pm.Roles(),
 		"controlled": h.pm.ControlledModules(u.Role),
 	})
 }
 
-// Update PUT /api/permissions，body: {"role": "admin"|"user", "cells": {"entries.view": "allow", ...}}
-// 整角色整页替换；调用者为 admin 时仅允许 role=normal（不可改自身角色行）。
+// Update PUT /api/permissions，body: {"role": "<角色 key>", "cells": {"entries.view": "all", ...}}
+// 只替换本次提交的模块（见 Manager.SaveRole）。
+//
+// 授权规则只有一条：不能授予自己没有的权限。逐格校验提交值是否被调用者
+// 自身的生效值覆盖（作用域型：own 需自身 ∈ {own, all}，all 需自身 = all）。
+// 这条规则取代了角色固定时期的「admin 只能编辑 normal 行」特例——角色可扩展
+// 后不再需要按角色名硬编码层级。
 func (h *Permissions) Update(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Role  string            `json:"role"`
@@ -69,29 +75,51 @@ func (h *Permissions) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := currentUser(r)
-	if body.Role != permissions.RoleAdmin && body.Role != permissions.RoleNormal {
-		Error(w, http.StatusBadRequest, "role 只能是 admin 或 normal")
+	if body.Role == "" {
+		Error(w, http.StatusBadRequest, "role 不能为空")
 		return
 	}
-	// 层级保护：运营管理员不可改自身角色行（systemadmin 行不在矩阵内）
-	if !u.IsSystemAdmin() && body.Role != permissions.RoleNormal {
-		Error(w, http.StatusForbidden, "运营管理员只能修改普通用户（normal）的权限行")
+	if !h.pm.RoleExists(body.Role) {
+		Error(w, http.StatusBadRequest, "角色不存在: "+body.Role)
+		return
+	}
+	if !permissions.IsConfigurableRole(body.Role) {
+		Error(w, http.StatusForbidden, "系统管理员为代码地板，不可配置")
+		return
+	}
+	// 不可改自己的角色行：授权规则虽已挡住「授予自己没有的」，但仍可把自己
+	// 收窄到锁定自己，属于无收益的误操作面。
+	if body.Role == u.Role {
+		Error(w, http.StatusForbidden, "不能修改自己所属角色的权限行")
 		return
 	}
 	if body.Cells == nil {
 		Error(w, http.StatusBadRequest, "cells 不能为空")
 		return
 	}
-	// 管辖范围保护：运营管理员只能配置自己非 deny 的模块（不能授权自己没有的权限）
+	// 逐格授权校验：提交值必须被调用者自身权限覆盖。
 	if !u.IsSystemAdmin() {
+		// 管辖范围：只能配置自己全部动作均非 deny 的模块。缺这条时，
+		// 逐格 Covers 会放行「收窄」提交（deny 恒被覆盖），于是持有 perm_admin
+		// 的角色可以剥夺任意角色（含内置 admin）在任意模块的权限——完整性/DoS。
 		controlled := map[string]bool{}
 		for _, mod := range h.pm.ControlledModules(u.Role) {
 			controlled[mod] = true
 		}
-		for key := range body.Cells {
-			mod, _, ok := permissions.ModuleAction(key)
-			if ok && !controlled[mod] {
-				Error(w, http.StatusForbidden, "无权配置模块 "+mod+"：不能授权自身没有的权限")
+		for key, value := range body.Cells {
+			module, action, ok := permissions.ModuleAction(key)
+			if !ok {
+				Error(w, http.StatusBadRequest, "非法的权限项: "+key)
+				return
+			}
+			if !controlled[module] {
+				Error(w, http.StatusForbidden,
+					"无权配置模块 "+module+"：不能配置自己没有的模块")
+				return
+			}
+			if !permissions.Covers(h.pm.Access(u.Role, module, action), value) {
+				Error(w, http.StatusForbidden,
+					"无权授予 "+key+"="+value+"：不能授予自己没有的权限")
 				return
 			}
 		}

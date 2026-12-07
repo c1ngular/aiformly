@@ -342,7 +342,7 @@ if [ -f config/server.yaml ]; then
 $(list2 "$ROOT/server.yaml" ssh allow_users)
 " in
                 *"$v_adminuser"*) ;;
-                *) echo "警告: ssh.allow_users 未包含 $v_adminuser，请同步 $ROOT/server.yaml 的 allow_users 段" >&2 ;;
+                *) echo "警告: ssh.allow_users 未包含 ${v_adminuser}，请同步 $ROOT/server.yaml 的 allow_users 段" >&2 ;;
             esac
         fi
         v_mcidrs=$(list2 "$TEMPLATE" server management_cidrs | tr '\n' ' '); v_mcidrs=${v_mcidrs% }

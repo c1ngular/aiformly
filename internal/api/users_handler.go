@@ -10,6 +10,7 @@ import (
 	"github.com/c1ngular/aiformly/internal/auth"
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
 )
 
 // 手机号：1 开头的 11 位数字
@@ -23,20 +24,30 @@ func validEmail(email string) bool {
 	return email == "" || emailRE.MatchString(email)
 }
 
-// Users 用户管理接口（运营管理员及以上）。
-// 用户无法自助注册，全部由管理员创建。层级委派规则：
-//   - 系统管理员（systemadmin）：全权，管理全部账号，可分配任意角色
-//   - 运营管理员（admin）：持有特定权限（数据运营等），仅能创建/管理普通用户
-//     账号、只能分配普通用户角色；其自身也是普通用户（可填报、维护本人数据）
-//   - 运营管理员触达不了系统管理员/其他运营管理员账号（403，非仅前端隐藏）
-//   - 最后一个系统管理员不可降级/停用/删除
+// Users 用户管理接口。
+// 用户无法自助注册，全部由管理员创建。授权规则只有一条：
+// **不能授予自己没有的权限，且不能授予与自己同级的权限**——创建/改角色要求目标角色
+// 的全部权限被调用者自身覆盖且权限集合不完全相同（permissions.CanGrantRole），
+// 触达不了权限高于或等于自己的账号（403，非仅前端隐藏）。
+// 这取代了角色固定时期的「运营管理员只能管理普通用户」特例。
+// 最后一个系统管理员不可降级/停用/删除。
 type Users struct {
 	cfg    *config.Config
 	handle *sql.DB
+	pm     *permissions.Manager
 }
 
-func NewUsers(cfg *config.Config, handle *sql.DB) *Users {
-	return &Users{cfg: cfg, handle: handle}
+func NewUsers(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Users {
+	return &Users{cfg: cfg, handle: handle, pm: pm}
+}
+
+// canAssignRole 调用者能否把用户设为该角色。
+// 角色必须已定义，且其全部权限被调用者自身覆盖（且两者权限集合不完全相同）。
+func (h *Users) canAssignRole(role string, actor *middleware.User) (bool, bool) {
+	if !h.pm.RoleExists(role) {
+		return false, false // 不存在
+	}
+	return h.pm.CanGrantRole(actor.Role, role), true
 }
 
 // uniqueConflictMessage 定位 UNIQUE 冲突来源列并给出对应文案
@@ -84,15 +95,31 @@ const userSelect = `
 	       COALESCE(last_login_at, ''), created_at
 	FROM users`
 
-// List GET /api/users —— 运营管理员受限视角：仅返回普通用户账号；
-// 系统管理员返回全部账号。
+// List GET /api/users —— 受限视角：仅返回调用者能授予其角色的账号
+// （CanGrantRole），系统管理员返回全部账号。
+//
+// 原先硬编码「非超管只返回 role='normal'」，在角色可扩展后会让自建角色
+// （如审核员）的用户在运营管理员视角下完全不可见——自定义角色形同虚设。
 func (h *Users) List(w http.ResponseWriter, r *http.Request) {
 	actor := currentUser(r)
 	where := ` ORDER BY is_builtin DESC, id`
 	args := []any{}
 	if !actor.IsSystemAdmin() {
-		where = ` WHERE role = ? ORDER BY id`
-		args = append(args, middleware.RoleNormal)
+		var grantable []string
+		for _, role := range h.pm.Roles() {
+			if h.pm.CanGrantRole(actor.Role, role.Key) {
+				grantable = append(grantable, role.Key)
+			}
+		}
+		if len(grantable) == 0 {
+			JSON(w, http.StatusOK, []userRow{})
+			return
+		}
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(grantable)), ",")
+		where = ` WHERE role IN (` + ph + `) ORDER BY id`
+		for _, k := range grantable {
+			args = append(args, k)
+		}
 	}
 	rows, err := h.handle.Query(userSelect+where, args...)
 	if err != nil {
@@ -118,18 +145,7 @@ func (h *Users) List(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-// validRole 角色取值合法性与层级校验。
-// 运营管理员（非系统管理员）只能分配普通用户角色；系统管理员可分配任意角色。
-func validRole(role string, actor *middleware.User) bool {
-	switch role {
-	case middleware.RoleSystemAdmin, middleware.RoleAdmin:
-		return actor.IsSystemAdmin()
-	default: // 仅允许 normal
-		return role == middleware.RoleNormal
-	}
-}
-
-// Create POST /api/users —— 运营管理员创建用户（仅普通用户角色；密码必填，长度不小于
+// Create POST /api/users —— 创建用户（密码必填，长度不小于
 // security.password.min_length；前端建号表单同样强制必填）。
 func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	actor := currentUser(r)
@@ -166,12 +182,11 @@ func (h *Users) Create(w http.ResponseWriter, r *http.Request) {
 	if body.Role == "" {
 		body.Role = middleware.RoleNormal
 	}
-	if !validRole(body.Role, actor) {
-		if body.Role == middleware.RoleAdmin || body.Role == middleware.RoleSystemAdmin {
-			Error(w, http.StatusBadRequest, "仅系统管理员可分配运营管理员角色")
-		} else {
-			Error(w, http.StatusBadRequest, "角色只能是 systemadmin / admin / normal")
-		}
+	if ok, exists := h.canAssignRole(body.Role, actor); !exists {
+		Error(w, http.StatusBadRequest, "角色不存在: "+body.Role)
+		return
+	} else if !ok {
+		Error(w, http.StatusForbidden, "无权分配该角色：不能授予自己没有的权限")
 		return
 	}
 	// 内置管理员用户名保留（来自 bootstrap.admin.username 配置），防止绕过保护逻辑
@@ -260,17 +275,17 @@ func (h *Users) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "查询用户失败")
 		return
 	}
-	// 运营管理员只能管理普通用户账号（先于角色合法性校验，保证层级越权返回 403）
-	if !actor.IsSystemAdmin() && oldRole != middleware.RoleNormal {
-		Error(w, http.StatusForbidden, "运营管理员只能管理普通用户账号")
+	// 触达不了权限高于自己的账号：目标用户的现有角色与新角色都必须是调用者
+	// 能授予的（先于角色合法性校验，保证越权返回 403）。
+	if !actor.IsSystemAdmin() && !h.pm.CanGrantRole(actor.Role, oldRole) {
+		Error(w, http.StatusForbidden, "无权管理该用户：不能管理权限高于自己的账号")
 		return
 	}
-	if !validRole(body.Role, actor) {
-		if body.Role == middleware.RoleAdmin || body.Role == middleware.RoleSystemAdmin {
-			Error(w, http.StatusBadRequest, "仅系统管理员可分配运营管理员角色")
-		} else {
-			Error(w, http.StatusBadRequest, "角色只能是 systemadmin / admin / normal")
-		}
+	if ok, exists := h.canAssignRole(body.Role, actor); !exists {
+		Error(w, http.StatusBadRequest, "角色不存在: "+body.Role)
+		return
+	} else if !ok {
+		Error(w, http.StatusForbidden, "无权分配该角色：不能授予自己没有的权限")
 		return
 	}
 	// 内置管理员不可停用/降级
@@ -449,7 +464,8 @@ func (h *Users) Delete(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// actorManagesTarget 层级校验：运营管理员只能操作普通用户账号（含重置密码）。
+// actorManagesTarget 层级校验：调用者能否操作目标账号（含重置密码/删除）——
+// 目标账号的角色必须可被调用者授予（CanGrantRole，含同级拒绝）。
 // 返回 false 时已写入响应。
 func (h *Users) actorManagesTarget(w http.ResponseWriter, r *http.Request, targetID int64) bool {
 	actor := currentUser(r)
@@ -466,8 +482,11 @@ func (h *Users) actorManagesTarget(w http.ResponseWriter, r *http.Request, targe
 		Error(w, http.StatusInternalServerError, "查询用户失败")
 		return false
 	}
-	if role != middleware.RoleNormal {
-		Error(w, http.StatusForbidden, "运营管理员只能管理普通用户账号")
+	// 统一的授权规则：不能管理权限高于（或等于）自己的账号。
+	// 原先硬编码 role != 'normal' → 403，在角色可扩展后会让自建角色用户
+	// 对运营管理员完全不可管理。
+	if !h.pm.CanGrantRole(actor.Role, role) {
+		Error(w, http.StatusForbidden, "无权管理该用户：不能管理权限高于自己的账号")
 		return false
 	}
 	return true

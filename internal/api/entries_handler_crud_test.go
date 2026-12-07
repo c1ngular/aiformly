@@ -659,11 +659,65 @@ func TestNewEEntriesUserOptions(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("选项数 = %d, want 2（停用用户剔除）", len(list))
 	}
-	if list[0].ID != 1 || list[0].Username != "alice" || list[0].DisplayName != "阿花" {
+	// 不返回 username：登录标识在 users.view=deny 的部署里不应泄漏给任意登录用户
+	if list[0].ID != 1 || list[0].DisplayName != "阿花" {
 		t.Errorf("选项[0] = %+v", list[0])
+	}
+	if list[0].Username != "" {
+		t.Errorf("选项不应包含 username，got %q", list[0].Username)
 	}
 	if list[1].ID != 2 || list[1].DisplayName != "阿伟" {
 		t.Errorf("选项[1] = %+v", list[1])
+	}
+}
+
+// TestNewEEntriesUserOptionsShape 响应形状：每个元素只有 id 与 display_name 两个键
+// （username 键必须不存在，而非存在但为空——后者同样会把登录标识的形态泄漏出去），
+// 且 status != 'active' 的用户被剔除。
+func TestNewEEntriesUserOptionsShape(t *testing.T) {
+	handle := newEEntriesDB(t)
+	// 再补一个 locked/disabled 之外的状态用户与一个无 display_name 的活跃用户
+	if _, err := handle.Exec(
+		`INSERT INTO users (id, username, password_hash, display_name, status) VALUES
+			(4, 'dave', 'x', '小戴', 'disabled'),
+			(5, 'eve', 'x', '', 'active')`); err != nil {
+		t.Fatalf("预置用户: %v", err)
+	}
+	h := newEEntries(t, handle)
+
+	req := newEReq(&middleware.User{ID: 1, Role: middleware.RoleNormal},
+		http.MethodGet, "/api/users/options", "")
+	rec := httptest.NewRecorder()
+	h.UserOptions(rec, req)
+	getECheck(t, rec, http.StatusOK, "UserOptions")
+
+	var raw []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if len(raw) != 3 {
+		t.Fatalf("选项数 = %d, want 3（1/2/5 活跃；3/4 停用剔除）: %s", len(raw), rec.Body.String())
+	}
+	for i, item := range raw {
+		if _, ok := item["username"]; ok {
+			t.Errorf("选项[%d] 不应含 username 键: %v", i, item)
+		}
+		if len(item) != 2 {
+			t.Errorf("选项[%d] 应只有 id 与 display_name 两个键, got %v", i, item)
+		}
+		if _, ok := item["id"]; !ok {
+			t.Errorf("选项[%d] 缺 id: %v", i, item)
+		}
+		if _, ok := item["display_name"]; !ok {
+			t.Errorf("选项[%d] 缺 display_name: %v", i, item)
+		}
+	}
+	// 按 id 升序；停用用户 3/4 不出现
+	wantIDs := []float64{1, 2, 5}
+	for i, want := range wantIDs {
+		if got, _ := raw[i]["id"].(float64); got != want {
+			t.Errorf("选项[%d].id = %v, want %v", i, raw[i]["id"], want)
+		}
 	}
 }
 

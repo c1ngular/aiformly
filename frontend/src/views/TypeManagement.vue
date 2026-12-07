@@ -1,9 +1,12 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { AddIcon, SearchIcon } from 'tdesign-icons-vue-next'
 import api from '../api/client'
-import { licenseReadonly } from '../api/license'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../api/license'
+import { useRoles } from '../composables/useRoles'
+import { BUILTIN_ROLE_LABELS } from '../utils/roles'
+import { lifecycleError, lifecycleLabel, lifecycleTheme } from '../utils/typeLifecycle'
 
 // ========== 列表 ==========
 const types = ref([])
@@ -39,16 +42,22 @@ function notifyTypesChanged() {
   window.dispatchEvent(new CustomEvent('aiformly:types-change'))
 }
 
-// 启用/停用 = 右侧菜单显示开关
+// 启用/停用 = 右侧菜单显示开关（归档类型必须先取消归档才能重新启用）
 async function toggleEnabled(row) {
+  if (blockIfReadonly()) return
+  if (row.archived) {
+    MessagePlugin.warning('已归档的信息类型为只读，请先在「编辑」中取消归档')
+    return
+  }
   try {
     await api.put(`/api/registry-types/${row.id}`, {
       name: row.name,
       description: row.description,
       sort_order: row.sort_order,
       enabled: !row.enabled,
+      archived: !!row.archived,
     })
-    MessagePlugin.success(row.enabled ? `「${row.name}」已停用（菜单隐藏）` : `「${row.name}」已启用`)
+    MessagePlugin.success(row.enabled ? `「${row.name}」已停用（菜单隐藏，历史记录仍可查看与编辑）` : `「${row.name}」已启用`)
     loadTypes()
     notifyTypesChanged()
   } catch (err) {
@@ -56,11 +65,37 @@ async function toggleEnabled(row) {
   }
 }
 
+// ========== 角色（类型级权限覆盖与流转白名单的取值域） ==========
+// GET /api/roles 需 users.admin 或 perm_admin.admin；仅有 type_admin 的角色会 403，
+// 此时回退内置两角色（自建角色不可见，保存时其既有覆盖值原样保留）。
+const { roles, loadRoles } = useRoles()
+const roleLoadFailed = ref(false)
+onMounted(async () => {
+  try {
+    await loadRoles()
+  } catch {
+    roleLoadFailed.value = true
+  }
+})
+// systemadmin 为代码地板：类型级覆盖对它无效，流转白名单也不允许列入（后端 400）
+const knownRoles = computed(() => {
+  const list = roles.value.filter((r) => r.key !== 'systemadmin')
+  if (list.length) return list
+  return ['admin', 'normal'].map((key) => ({ key, name: BUILTIN_ROLE_LABELS[key], builtin: true }))
+})
+
 // ========== 新增类型 ==========
 const createVisible = ref(false)
 const creating = ref(false)
 const createFormRef = ref(null)
-const createForm = reactive({ code: '', name: '', description: '', sort_order: 0, enabled: true })
+const createForm = reactive({
+  code: '',
+  name: '',
+  description: '',
+  sort_order: 0,
+  enabled: true,
+  archived: false,
+})
 
 // 编码：小写字母/数字/_-，服务端 code 唯一
 const CODE_RE = /^[a-z][a-z0-9_-]*$/
@@ -78,11 +113,18 @@ function openCreate() {
   createForm.description = ''
   createForm.sort_order = 0
   createForm.enabled = true
+  createForm.archived = false
   createVisible.value = true
 }
 
 async function submitCreate() {
+  if (blockIfReadonly()) return
   if ((await createFormRef.value.validate()) !== true) return
+  const lifeError = lifecycleError(createForm)
+  if (lifeError) {
+    MessagePlugin.error(lifeError)
+    return
+  }
   creating.value = true
   try {
     await api.post('/api/registry-types', { ...createForm })
@@ -101,7 +143,15 @@ async function submitCreate() {
 const editVisible = ref(false)
 const editing = ref(false)
 const editFormRef = ref(null)
-const editForm = reactive({ id: null, code: '', name: '', description: '', sort_order: 0, enabled: true })
+const editForm = reactive({
+  id: null,
+  code: '',
+  name: '',
+  description: '',
+  sort_order: 0,
+  enabled: true,
+  archived: false,
+})
 
 // ========== 类型级访问权限（permissions 键；空 = 继承模块级矩阵默认） ==========
 // 取值域与后端 permissions.ConfigurableActions 保持一致（仅填报类动作）
@@ -113,11 +163,27 @@ const TYPE_PERM_ACTIONS = [
   { action: 'export', label: '导出', values: ['deny', 'allow'] },
 ]
 const permValueLabels = { allow: '允许', deny: '禁止', own: '仅本人', all: '全部' }
-const permRoles = [
-  { role: 'admin', label: '运营管理员' },
-  { role: 'normal', label: '普通用户' },
-]
-const editPermissions = reactive({ admin: {}, normal: {} })
+// 存量的类型级覆盖（提交时以此为底，未知角色的覆盖原样保留，避免静默丢配置）
+const savedPermissions = ref({})
+const editPermissions = reactive({})
+// 权限表列：已知角色 + 存量里引用了已删除角色的键（后者可在此清掉，否则保存会被后端 400）
+const permRoles = computed(() => {
+  const known = knownRoles.value.map((r) => ({ role: r.key, label: r.name, missing: false }))
+  const knownKeys = new Set(known.map((r) => r.role))
+  const missing = Object.keys(savedPermissions.value)
+    .filter((k) => !knownKeys.has(k) && k !== 'systemadmin')
+    .map((k) => ({ role: k, label: `${k}（角色已删除）`, missing: true }))
+  return [...known, ...missing]
+})
+// 流转白名单可选角色：已知角色 + 该流转已引用但角色已删除的键
+function transitionRoleChoices(t) {
+  const known = knownRoles.value.map((r) => ({ role: r.key, label: r.name, missing: false }))
+  const knownKeys = new Set(known.map((r) => r.role))
+  const missing = (t.roles || [])
+    .filter((k) => !knownKeys.has(k))
+    .map((k) => ({ role: k, label: `${k}（角色已删除）`, missing: true }))
+  return [...known, ...missing]
+}
 
 // ========== 流程配置（workflow 键；null = 未启用） ==========
 // 数据结构与后端 internal/workflow.Config 一致；key 为入库稳定标识
@@ -183,11 +249,14 @@ function openEdit(row) {
   editForm.description = row.description
   editForm.sort_order = row.sort_order
   editForm.enabled = row.enabled
+  editForm.archived = !!row.archived
   // config.permissions 直出对象（后端 json.RawMessage），不 JSON.parse
-  const saved = row.config?.permissions || {}
-  for (const r of permRoles) {
+  savedPermissions.value = row.config?.permissions || {}
+  for (const k of Object.keys(editPermissions)) delete editPermissions[k]
+  for (const r of permRoles.value) {
+    editPermissions[r.role] = {}
     for (const a of TYPE_PERM_ACTIONS) {
-      editPermissions[r.role][a.action] = saved[r.role]?.[a.action] || ''
+      editPermissions[r.role][a.action] = savedPermissions.value[r.role]?.[a.action] || ''
     }
   }
   // config.workflow 同样对象直取；未配置 = 未启用
@@ -203,7 +272,13 @@ function openEdit(row) {
 }
 
 async function submitEdit() {
+  if (blockIfReadonly()) return
   if ((await editFormRef.value.validate()) !== true) return
+  const lifeError = lifecycleError(editForm)
+  if (lifeError) {
+    MessagePlugin.error(lifeError)
+    return
+  }
   const wfError = wfValid()
   if (wfError) {
     MessagePlugin.error(wfError)
@@ -211,15 +286,21 @@ async function submitEdit() {
   }
   editing.value = true
   try {
-    // 仅提交显式设置的覆盖项（空 = 继承模块级矩阵默认）
-    const permissions = {}
-    for (const r of permRoles) {
+    // 以存量覆盖为底叠加本次编辑（空 = 继承模块级矩阵默认，即删除该覆盖项）
+    const permissions = JSON.parse(JSON.stringify(savedPermissions.value || {}))
+    for (const r of permRoles.value) {
+      const row = editPermissions[r.role] || {}
       for (const a of TYPE_PERM_ACTIONS) {
-        const v = editPermissions[r.role][a.action]
+        const v = row[a.action]
         if (v) {
           if (!permissions[r.role]) permissions[r.role] = {}
           permissions[r.role][a.action] = v
+        } else if (permissions[r.role]) {
+          delete permissions[r.role][a.action]
         }
+      }
+      if (permissions[r.role] && !Object.keys(permissions[r.role]).length) {
+        delete permissions[r.role]
       }
     }
     await api.put(`/api/registry-types/${editForm.id}`, {
@@ -227,6 +308,7 @@ async function submitEdit() {
       description: editForm.description,
       sort_order: editForm.sort_order,
       enabled: editForm.enabled,
+      archived: editForm.archived,
       permissions,
       workflow: wfPayload(),
     })
@@ -245,6 +327,7 @@ async function submitEdit() {
 
 // ========== 删除 ==========
 async function deleteRow(row) {
+  if (blockIfReadonly()) return
   try {
     await api.del(`/api/registry-types/${row.id}`)
     MessagePlugin.success(`已删除「${row.name}」`)
@@ -263,9 +346,36 @@ const columns = [
   { colKey: 'description', title: '描述', minWidth: 200, ellipsis: true },
   { colKey: 'fields_count', title: '字段数', width: 90 },
   { colKey: 'sort_order', title: '排序', width: 80 },
+  { colKey: 'lifecycle', title: '状态', width: 100 },
   { colKey: 'enabled', title: '菜单显示', width: 130 },
   { colKey: 'op', title: '操作', width: 130 },
 ]
+
+// 启用与归档互斥：勾归档即停用，重新启用即取消归档（提交前 lifecycleError 兜底校验）
+watch(
+  () => createForm.archived,
+  (v) => {
+    if (v) createForm.enabled = false
+  },
+)
+watch(
+  () => createForm.enabled,
+  (v) => {
+    if (v) createForm.archived = false
+  },
+)
+watch(
+  () => editForm.archived,
+  (v) => {
+    if (v) editForm.enabled = false
+  },
+)
+watch(
+  () => editForm.enabled,
+  (v) => {
+    if (v) editForm.archived = false
+  },
+)
 </script>
 
 <template>
@@ -283,7 +393,7 @@ const columns = [
           </template>
         </t-input>
         <t-tooltip
-          :content="licenseReadonly ? '授权已过期，系统为只读模式' : ''"
+          :content="LICENSE_READONLY_TIP"
           :disabled="!licenseReadonly"
         >
           <t-button theme="primary" :disabled="licenseReadonly" @click="openCreate">
@@ -303,18 +413,33 @@ const columns = [
       :loading="loading"
       hover-shadow
     >
-      <!-- 菜单显示开关：启用中的类型出现在右侧菜单 -->
+      <!-- 生命周期状态：启用中 / 已停用（历史可改）/ 已归档（历史只读） -->
+      <template #lifecycle="{ row }">
+        <t-tag :theme="lifecycleTheme(row)" variant="light">
+          {{ lifecycleLabel(row) }}
+        </t-tag>
+      </template>
+      <!-- 菜单显示开关：启用中的类型出现在右侧菜单；归档类型须先取消归档 -->
       <template #enabled="{ row }">
-        <t-switch
-          :value="row.enabled"
-          :label="['显示', '隐藏']"
-          @change="toggleEnabled(row)"
-        />
+        <t-tooltip
+          :content="row.archived ? '已归档的信息类型为只读，请先在「编辑」中取消归档' : LICENSE_READONLY_TIP"
+          :disabled="!row.archived && !licenseReadonly"
+        >
+          <t-switch
+            :value="row.enabled"
+            :label="['显示', '隐藏']"
+            :disabled="licenseReadonly || row.archived"
+            @change="toggleEnabled(row)"
+          />
+        </t-tooltip>
       </template>
       <template #op="{ row }">
         <t-space size="small">
-          <t-link theme="primary" @click="openEdit(row)">编辑</t-link>
+          <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+            <t-link theme="primary" :disabled="licenseReadonly" @click="openEdit(row)">编辑</t-link>
+          </t-tooltip>
           <t-popconfirm
+            v-if="!licenseReadonly"
             theme="danger"
             :content="`确定删除「${row.name}」吗？已有信息数据的类型无法删除（可停用）。`"
             :confirm-btn="{ content: '删除', theme: 'danger' }"
@@ -322,6 +447,9 @@ const columns = [
           >
             <t-link theme="danger">删除</t-link>
           </t-popconfirm>
+          <t-tooltip v-else :content="LICENSE_READONLY_TIP">
+            <t-link theme="danger" disabled>删除</t-link>
+          </t-tooltip>
         </t-space>
       </template>
       <template #empty>
@@ -336,7 +464,7 @@ const columns = [
       header="新增类型"
       mode="modal"
       width="520px"
-      :confirm-btn="{ content: '创建', theme: 'primary', loading: creating }"
+      :confirm-btn="{ content: '创建', theme: 'primary', loading: creating, disabled: licenseReadonly }"
       @confirm="submitCreate"
     >
       <t-form
@@ -361,6 +489,9 @@ const columns = [
         <t-form-item label="菜单显示" name="enabled">
           <t-switch v-model="createForm.enabled" :label="['显示', '隐藏']" />
         </t-form-item>
+        <t-form-item label="归档" name="archived" help="归档后历史记录只读（可查询与导出，不可新增/修改/删除）；归档与启用互斥">
+          <t-switch v-model="createForm.archived" :label="['已归档', '未归档']" />
+        </t-form-item>
       </t-form>
     </t-dialog>
 
@@ -370,7 +501,7 @@ const columns = [
       :header="`编辑类型：${editForm.name}`"
       mode="modal"
       width="760px"
-      :confirm-btn="{ content: '保存', theme: 'primary', loading: editing }"
+      :confirm-btn="{ content: '保存', theme: 'primary', loading: editing, disabled: licenseReadonly }"
       @confirm="submitEdit"
     >
       <t-form
@@ -395,6 +526,9 @@ const columns = [
         <t-form-item label="菜单显示" name="enabled">
           <t-switch v-model="editForm.enabled" :label="['显示', '隐藏']" />
         </t-form-item>
+        <t-form-item label="归档" name="archived" help="归档后历史记录只读（可查询与导出，不可新增/修改/删除）；归档与启用互斥">
+          <t-switch v-model="editForm.archived" :label="['已归档', '未归档']" />
+        </t-form-item>
 
         <!-- 访问权限（类型级覆盖；空 = 继承权限矩阵的模块级默认） -->
         <div class="perm-group">
@@ -402,6 +536,13 @@ const columns = [
           <p class="perm-group-hint">
             仅对该信息类型生效，优先于「权限管理」中的模块级默认；留空表示继承默认
           </p>
+          <t-alert
+            v-if="roleLoadFailed"
+            theme="warning"
+            :close="false"
+            message="未能获取角色列表（需要用户管理或权限管理权限），仅显示内置角色；自建角色的既有覆盖值会原样保留。"
+            style="margin-bottom: 8px"
+          />
           <table class="perm-table">
             <thead>
               <tr>
@@ -497,9 +638,13 @@ const columns = [
                     </t-select>
                   </td>
                   <td>
+                    <!-- 可执行角色来自角色表（自建角色同样可流转）；systemadmin 为地板无需列入 -->
                     <t-checkbox-group v-model="t.roles">
-                      <t-checkbox value="normal">普通用户</t-checkbox>
-                      <t-checkbox value="admin">运营管理员</t-checkbox>
+                      <t-checkbox
+                        v-for="r in transitionRoleChoices(t)"
+                        :key="r.role"
+                        :value="r.role"
+                      >{{ r.label }}</t-checkbox>
                     </t-checkbox-group>
                   </td>
                   <td>

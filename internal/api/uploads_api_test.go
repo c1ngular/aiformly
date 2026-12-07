@@ -17,10 +17,21 @@ import (
 	"github.com/c1ngular/aiformly/internal/config"
 	"github.com/c1ngular/aiformly/internal/db"
 	"github.com/c1ngular/aiformly/internal/middleware"
+	"github.com/c1ngular/aiformly/internal/permissions"
 	"github.com/c1ngular/aiformly/migrations"
 
 	_ "modernc.org/sqlite"
 )
+
+// newSUploadsPM 权限矩阵（附件访问校验依赖：上传者本人 OR 可见引用记录）。
+func newSUploadsPM(t *testing.T, handle *sql.DB) *permissions.Manager {
+	t.Helper()
+	pm, err := permissions.NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载权限矩阵: %v", err)
+	}
+	return pm
+}
 
 // newSUploadsDB 建内存库并全量迁移，预置三条上传元数据（Content/BatchMeta 用）。
 func newSUploadsDB(t *testing.T) *sql.DB {
@@ -125,7 +136,7 @@ func newSUploadsCreate(t *testing.T, h *Uploads, filename string, content []byte
 func TestUploadsCreatePNGSuccess(t *testing.T) {
 	handle := newSUploadsDB(t)
 	cfg := newSUploadsCfg(t)
-	h := NewUploads(cfg, handle)
+	h := NewUploads(cfg, handle, newSUploadsPM(t, handle))
 	png := newSPNG()
 
 	rec := newSUploadsCreate(t, h, "截图 一.png", png, map[string]string{"kind": "image"})
@@ -185,7 +196,7 @@ func TestUploadsCreatePNGSuccess(t *testing.T) {
 func TestUploadsCreateOversize(t *testing.T) {
 	handle := newSUploadsDB(t)
 	cfg := newSUploadsCfg(t) // MaxFileSize=2MB, image=1MB
-	h := NewUploads(cfg, handle)
+	h := NewUploads(cfg, handle, newSUploadsPM(t, handle))
 
 	// 字段级：1.5MB > image 1MB，但 < 请求硬上限 2MB+64KiB → 解析成功后拒绝
 	big := append(newSPNG(), bytes.Repeat([]byte{0}, 1<<20+512<<10)...)
@@ -218,7 +229,7 @@ func TestUploadsCreateOversize(t *testing.T) {
 func TestUploadsCreateDeniedTypes(t *testing.T) {
 	handle := newSUploadsDB(t)
 	cfg := newSUploadsCfg(t)
-	h := NewUploads(cfg, handle)
+	h := NewUploads(cfg, handle, newSUploadsPM(t, handle))
 
 	cases := []struct {
 		name    string
@@ -264,7 +275,7 @@ func TestUploadsCreateDisabled(t *testing.T) {
 	handle := newSUploadsDB(t)
 	cfg := newSUploadsCfg(t)
 	cfg.Security.Upload.Enabled = false
-	h := NewUploads(cfg, handle)
+	h := NewUploads(cfg, handle, newSUploadsPM(t, handle))
 	rec := newSUploadsCreate(t, h, "a.png", newSPNG(), map[string]string{"kind": "image"})
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("关闭上传应 403, got %d: %s", rec.Code, rec.Body.String())
@@ -286,7 +297,7 @@ func urlQueryEscape(s string) string {
 // 超过 100 个 ID 拒绝。
 func TestUploadsBatchMeta(t *testing.T) {
 	handle := newSUploadsDB(t)
-	h := NewUploads(newSUploadsCfg(t), handle)
+	h := NewUploads(newSUploadsCfg(t), handle, newSUploadsPM(t, handle))
 
 	call := func(ids string) (*httptest.ResponseRecorder, []newSUploadMeta) {
 		t.Helper()
@@ -359,7 +370,7 @@ func TestUploadsContent(t *testing.T) {
 			t.Fatalf("写文件 %s: %v", name, err)
 		}
 	}
-	h := NewUploads(cfg, handle)
+	h := NewUploads(cfg, handle, newSUploadsPM(t, handle))
 
 	call := func(id string) *httptest.ResponseRecorder {
 		t.Helper()

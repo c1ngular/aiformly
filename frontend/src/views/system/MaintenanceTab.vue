@@ -4,6 +4,8 @@
 import { reactive, ref } from 'vue'
 import { MessagePlugin, DialogPlugin } from 'tdesign-vue-next'
 import api from '../../api/client'
+import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../../api/license'
+import { fmtBytes } from '../../utils/format'
 
 // 各动作状态：loading + 最近一次结果
 const results = reactive({
@@ -19,18 +21,6 @@ const busy = ref('')
 // 表单参数
 const orphanHours = ref(24)
 const auditDays = ref(365)
-
-function fmtBytes(n) {
-  if (n == null || n < 0) return '—'
-  const u = ['B', 'KB', 'MB', 'GB', 'TB']
-  let v = n
-  let i = 0
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024
-    i++
-  }
-  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`
-}
 
 async function run(name, fn) {
   if (busy.value) return
@@ -50,9 +40,11 @@ async function dbCheck() {
   await run('check', () => api.get('/api/maintenance/db/check'))
 }
 async function walCheckpoint() {
+  if (blockIfReadonly()) return
   await run('checkpoint', () => api.post('/api/maintenance/db/wal-checkpoint'))
 }
 async function purgeOrphans() {
+  if (blockIfReadonly()) return
   await run('purgeOrphans', () =>
     api.post('/api/maintenance/uploads/purge-orphans', {
       older_than_hours: Number(orphanHours.value) || 24,
@@ -60,6 +52,7 @@ async function purgeOrphans() {
   )
 }
 async function purgeAudit() {
+  if (blockIfReadonly()) return
   await run('purgeAudit', () =>
     api.post('/api/maintenance/audit-logs/purge', {
       older_than_days: Number(auditDays.value) || 365,
@@ -67,15 +60,18 @@ async function purgeAudit() {
   )
 }
 async function vacuum() {
+  if (blockIfReadonly()) return
   await run('vacuum', () => api.post('/api/maintenance/db/vacuum'))
 }
 async function rebuildSearch() {
+  if (blockIfReadonly()) return
   await run('rebuildSearch', () => api.post('/api/maintenance/search/rebuild'))
 }
 
 // 破坏性动作确认弹窗
 const confirm = ref(null)
 function askConfirm(action) {
+  if (blockIfReadonly()) return
   const texts = {
     purgeOrphans: {
       header: '确认清扫孤儿上传？',
@@ -146,7 +142,9 @@ function askConfirm(action) {
       <t-card class="card" hover-shadow :bordered="true">
         <template #header>WAL Checkpoint</template>
         <p class="desc">截断 WAL 文件，防止 -wal 持续膨胀。安全、可随时执行。</p>
-        <t-button :loading="busy === 'checkpoint'" @click="walCheckpoint">执行 Checkpoint</t-button>
+        <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+          <t-button :loading="busy === 'checkpoint'" :disabled="licenseReadonly" @click="walCheckpoint">执行 Checkpoint</t-button>
+        </t-tooltip>
         <div v-if="results.checkpoint" class="result">
           <template v-if="results.checkpoint.error">
             <t-tag theme="danger" variant="light">失败：{{ results.checkpoint.error }}</t-tag>
@@ -170,9 +168,11 @@ function askConfirm(action) {
           <t-input-number v-model="orphanHours" :min="1" :max="8760" theme="column" style="width: 110px" />
           小时前的孤儿
         </div>
-        <t-button :loading="busy === 'purgeOrphans'" theme="warning" @click="askConfirm('purgeOrphans')">
-          清扫孤儿
-        </t-button>
+        <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+          <t-button :loading="busy === 'purgeOrphans'" theme="warning" :disabled="licenseReadonly" @click="askConfirm('purgeOrphans')">
+            清扫孤儿
+          </t-button>
+        </t-tooltip>
         <div v-if="results.purgeOrphans" class="result">
           <template v-if="results.purgeOrphans.error">
             <t-tag theme="danger" variant="light">失败：{{ results.purgeOrphans.error }}</t-tag>
@@ -191,9 +191,11 @@ function askConfirm(action) {
           <t-input-number v-model="auditDays" :min="30" :max="36500" theme="column" style="width: 130px" />
           天前的记录
         </div>
-        <t-button :loading="busy === 'purgeAudit'" theme="danger" variant="outline" @click="askConfirm('purgeAudit')">
-          清理审计日志
-        </t-button>
+        <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+          <t-button :loading="busy === 'purgeAudit'" theme="danger" variant="outline" :disabled="licenseReadonly" @click="askConfirm('purgeAudit')">
+            清理审计日志
+          </t-button>
+        </t-tooltip>
         <div v-if="results.purgeAudit" class="result">
           <template v-if="results.purgeAudit.error">
             <t-tag theme="danger" variant="light">失败：{{ results.purgeAudit.error }}</t-tag>
@@ -207,9 +209,11 @@ function askConfirm(action) {
       <t-card class="card" hover-shadow :bordered="true">
         <template #header>VACUUM 空间回收</template>
         <p class="desc">重整数据库文件、回收删除产生的空洞。执行期间短暂锁库，建议低峰执行。</p>
-        <t-button :loading="busy === 'vacuum'" theme="danger" variant="outline" @click="askConfirm('vacuum')">
-          执行 VACUUM
-        </t-button>
+        <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+          <t-button :loading="busy === 'vacuum'" theme="danger" variant="outline" :disabled="licenseReadonly" @click="askConfirm('vacuum')">
+            执行 VACUUM
+          </t-button>
+        </t-tooltip>
         <div v-if="results.vacuum" class="result">
           <template v-if="results.vacuum.error">
             <t-tag theme="danger" variant="light">失败：{{ results.vacuum.error }}</t-tag>
@@ -225,9 +229,11 @@ function askConfirm(action) {
       <t-card class="card" hover-shadow :bordered="true">
         <template #header>重建搜索索引</template>
         <p class="desc">按当前字段/选项定义全量重建全局搜索的 FTS 索引。索引漂移（搜索结果缺失或过期）时的兜底动作。</p>
-        <t-button :loading="busy === 'rebuildSearch'" variant="outline" @click="askConfirm('rebuildSearch')">
-          重建索引
-        </t-button>
+        <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
+          <t-button :loading="busy === 'rebuildSearch'" variant="outline" :disabled="licenseReadonly" @click="askConfirm('rebuildSearch')">
+            重建索引
+          </t-button>
+        </t-tooltip>
         <div v-if="results.rebuildSearch" class="result">
           <template v-if="results.rebuildSearch.error">
             <t-tag theme="danger" variant="light">失败：{{ results.rebuildSearch.error }}</t-tag>
