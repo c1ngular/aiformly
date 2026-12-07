@@ -706,6 +706,13 @@ stage_s13_teardown() {
 # ============================================================
 # 编排
 # ============================================================
+# task ops:drill -- STAGE=x 时，CLI_ARGS 以位置参数到达（POSIX 里 var=value 出现在
+# 脚本名之后只是位置参数而非赋值）；这里同时兼容 env STAGE=x 与位置参数两种来源。
+for _arg in "$@"; do
+    case "$_arg" in
+        STAGE=*) STAGE=${_arg#STAGE=} ;;
+    esac
+done
 STAGE="${STAGE:-all}"
 t0=$(date +%s)
 case "$STAGE" in

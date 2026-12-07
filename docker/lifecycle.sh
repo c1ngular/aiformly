@@ -487,6 +487,13 @@ stage_s8_reset() {
 # ============================================================
 # 编排
 # ============================================================
+# task docker:lifecycle -- STAGE=x 时，CLI_ARGS 以位置参数到达（同 ops_drill.sh）；
+# 兼容 env STAGE=x 与位置参数两种来源。
+for _arg in "$@"; do
+    case "$_arg" in
+        STAGE=*) STAGE=${_arg#STAGE=} ;;
+    esac
+done
 STAGE="${STAGE:-all}"
 case "$STAGE" in
     all)

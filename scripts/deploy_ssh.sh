@@ -849,10 +849,12 @@ REMOTE
 run_system() {
         run_preflight
         script=$(build_system_script)
+        LOCAL_SCRIPT=$script
         if [ "$DRY_RUN" = 1 ]; then
             echo "-- DRY-RUN: 以下为将在 ${REMOTE} 上执行的脚本 --"
             cat "$script"
             rm -f "$script"
+            LOCAL_SCRIPT=""
             return 0
         fi
         echo "== system（${REMOTE}）=="
@@ -864,6 +866,7 @@ run_system() {
         scp $SCP_OPTS "$script" "$REMOTE:$REMOTE_TMP/system.sh"
         ssh $SSH_OPTS -tt "$REMOTE" "sh '$REMOTE_TMP/system.sh'"
         rm -f "$script"
+        LOCAL_SCRIPT=""
         ssh $SSH_OPTS "$REMOTE" "rm -rf '$REMOTE_TMP'" >/dev/null 2>&1 || true
         PENDING_REMOTE_TMP=""
 }

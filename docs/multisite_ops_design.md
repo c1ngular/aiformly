@@ -3,7 +3,10 @@
 > 状态：方案定稿并已落地 P0–P2（2026-12-04，实现提交 1a0884e）。
 > 后续补齐（2026-12-04）：`site:maintain` 维护入口、`SITE=all` 只读批量（写动词一律拒绝）、
 > 破坏性迁移 CI 门禁（`scripts/check_migrations.sh`）、回滚显式提示。
-> 唯一遗留规划项：**staging 真机演练**（deploy:all → verify → rollback → verify，需 staging 主机）。
+> 容器等价演练已落地（2026-12-07）：`task ops:drill`——假 RHEL 目标机（sshd + 真
+> sudo/runuser + systemd/firewalld shim）上实弹跑通建站→授权→证书→密钥备份→
+> deploy:all→verify→升级→回滚→维护→批量门禁全生命周期（docker/ops_drill.sh，
+> 92 项断言）。可选增强：**staging 真机演练**（同一 runbook，需 staging 主机）。
 > 底层部署机制见 docs/deploy_design.md，站点台账模板见 docs/license_design.md §7，
 > 使用手册见 docs/ops_manual.md。
 
@@ -189,7 +192,7 @@ cron 每日跑前两个视图即构成无人值守巡检（手册见 docs/ops_ma
 | P0 | ops/sites/<site>/ 建档补全（cert/server/app.yaml + artifacts/，证书材料按站隔离）；`AIFORMLY_CONFIG_DIR` 参数化（仅 deploy_ssh.sh）；`deploy:config` 动词；Taskfile SITE 透传 | **已完成**（2026-12-04） |
 | P1 | 备份 systemd timer（server.yaml backup 段）+ `deploy:backup` + `ops:backup:pull` | **已完成**（2026-12-04） |
 | P2 | 台账自动回写（license/cert/deploy 域）+ `site:key:backup` + `site:upgrade` 编排 | **已完成**（2026-12-04） |
-| P3 | staging VM 全流程演练（deploy:all → verify → rollback → verify）；`SITE=all` 只读批量 | `SITE=all` **已完成**；staging 演练待办（需 staging 主机） |
+| P3 | staging VM 全流程演练（deploy:all → verify → rollback → verify）；`SITE=all` 只读批量 | `SITE=all` **已完成**；容器等价演练 **已完成**（`task ops:drill`，假 RHEL 目标机，2026-12-07）；staging 真机演练可选（需 staging 主机） |
 | 后续 | `site:maintain` 维护入口（VACUUM/清扫 API 已有） | **已完成**（`scripts/site_maintain.sh`；凭据方案：复用 deploy SSH 账号 + 站点专用运维账号短会话） |
 | 后续 | 破坏性迁移 CI 门禁（拒绝 DROP/改类型类迁移）+ 回滚提示 | **已完成**（`scripts/check_migrations.sh` 接入 CI；回滚输出显式声明「数据库未回滚」+ 快照位置与恢复命令） |
 
