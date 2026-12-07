@@ -10,6 +10,12 @@ bin/
 installer/
 release/
 
+# docker/lifecycle.sh 演练现场（state.json/cookie jar/备份下载/日志）
+docker/lifecycle-run/
+
+# docker/ops_drill.sh 多站点运维演练现场（仓库沙箱副本/known_hosts/日志/fixture）
+docker/ops-run/
+
 # go:embed 构建期拷贝的 CA 证书（由 scripts/build_windows_clients.sh 生成）
 cmd/ca-windows-client-installer/ca.crt
 cmd/ca-windows-client-uninstaller/ca.crt

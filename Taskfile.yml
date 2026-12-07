@@ -423,3 +423,9 @@ tasks:
       - task: docker:build:bundle
       - task: docker:up:bundle
       - task: docker:verify
+  docker:lifecycle:
+    desc: 站点全生命周期 E2E 演练（全新安装→开通→备份→升级→授权三态→恢复→证书轮换→回滚→退役；-- STAGE=x 单跑某阶段）
+    cmd: sh docker/lifecycle.sh {{.CLI_ARGS}}
+  ops:drill:
+    desc: 多站点运维全生命周期 E2E 演练（建站→授权→证书→密钥备份→假RHEL目标机→deploy:all→巡检→配置→备份拉回→升级→回滚→维护→批量门禁；沙箱副本，真实 ops/ 零污染；-- STAGE=x 单跑）
+    cmd: sh docker/ops_drill.sh {{.CLI_ARGS}}
