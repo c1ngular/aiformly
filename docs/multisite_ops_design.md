@@ -3,10 +3,13 @@
 > 状态：方案定稿并已落地 P0–P2（2026-12-04，实现提交 1a0884e）。
 > 后续补齐（2026-12-04）：`site:maintain` 维护入口、`SITE=all` 只读批量（写动词一律拒绝）、
 > 破坏性迁移 CI 门禁（`scripts/check_migrations.sh`）、回滚显式提示。
-> 容器等价演练已落地（2026-12-07）：`task ops:drill`——假 RHEL 目标机（sshd + 真
-> sudo/runuser + systemd/firewalld shim）上实弹跑通建站→授权→证书→密钥备份→
-> deploy:all→verify→升级→回滚→维护→批量门禁全生命周期（docker/ops_drill.sh，
-> 92 项断言）。可选增强：**staging 真机演练**（同一 runbook，需 staging 主机）。
+> 容器等价演练已落地（2026-12-07；2026-12-09 扩展 bootstrap 实弹）：`task ops:drill`
+> ——假目标机**双剖面**（rocky+firewalld / debian+ufw，sshd + 真 sudo/runuser +
+> systemd/防火墙 shim）上实弹跑通 pristine bootstrap（site:preflight → site:init-server：
+> 建号/装钥/加组 + 幂等复跑 + 错误密码负例）→建站→授权→证书→密钥备份→deploy:all
+> →sshd 加固终态实弹断言（root 密码登录被拒、部署账号密钥路径存活）→verify→升级
+> →回滚→维护→批量门禁全生命周期（docker/ops_drill.sh，单剖面 101 项断言）。
+> 可选增强：**staging 真机演练**（同一 runbook，需 staging 主机）。
 > 底层部署机制见 docs/deploy_design.md，站点台账模板见 docs/license_design.md §7，
 > 使用手册见 docs/ops_manual.md。
 
@@ -38,7 +41,7 @@
 ops/sites/<site>/          Taskfile 编排层            执行层（薄封装脚本）         站点服务器 ×N
 （单一事实源）              site:<verb> 动词            （逻辑零迁移）              systemd + SQLite
 ─────────────             ───────────────            ──────────────────         ─────────────
-site.yaml     台账    ──► site:init / test      ──► deploy_ssh.sh  ──SSH──► 原子切换/回滚
+site.yaml     台账    ──► license:init / site:test ──► deploy_ssh.sh  ──SSH──► 原子切换/回滚
 app.yaml      身份         deploy:all/certs/app       cert-tool                  授权/证书
 server.yaml   供给         deploy:config (P0)         licensegen
 cert.yaml     证书         backup/restore (P1)        ops_status.sh ◄─拉模式探活─┘
@@ -86,6 +89,8 @@ P0 改造（已落地）：
 | 动词 | 作用 | 状态 |
 |---|---|---|
 | `site:init` | 建站脚手架：接入单展开（TEMPLATE=）或空白模板；身份配置副本 + artifacts/（CA 签发与私钥备份见手册 Step 3/8） | 已建成（license:init + intake） |
+| `site:preflight` | bootstrap 前备料（只读，不改服务器）：幂等 keygen（缺才生成）+ intake 必填校验 + 部署账号 SSH 连通性探测 | 已建成（`task site:preflight`） |
+| `site:init-server` | 服务器 bootstrap：root 密码运行时输入（不落盘）建部署账号 + 装公钥 + 加 sudo 组；加固后 root 密码自毁 | 已建成（`task site:init-server`；实弹覆盖见 ops:drill s4a 阶段） |
 | `site:test` | 上线前演练：docker:fresh（全新引导）/ docker:upgrade（迁移演练）+ verify | 已建成（docker:release / docker:fresh / docker:upgrade） |
 | `site:deploy:all` | 首次部署：system → certs → app | 已建成（deploy:all + SITE） |
 | `site:deploy:system` | 仅系统供给（幂等，不动版本；含每日备份 timer 安装） | 已建成（deploy:system + SITE） |
