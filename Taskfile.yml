@@ -166,6 +166,24 @@ tasks:
         msg: '{{.SITE_GUARD_MSG}}'
     cmd: sh scripts/ops_key_backup.sh {{.SITE}}
 
+  site:preflight:
+    desc: 站点 bootstrap 前置检查（幂等 keygen + intake 校验 + SSH 连通性探测，只读）
+    requires:
+      vars: [SITE]
+    preconditions:
+      - sh: '{{.SITE_GUARD}} site:preflight {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    cmd: sh scripts/site_bootstrap.sh preflight {{.SITE}}
+
+  site:init-server:
+    desc: 服务器一次性初始化（root 密码运行时输入不落盘：建部署账号+公钥+sudo 组；sshd 加固仍由 deploy:system 负责，完成后 root 密码自动失效）
+    requires:
+      vars: [SITE]
+    preconditions:
+      - sh: '{{.SITE_GUARD}} site:init-server {{.SITE}}'
+        msg: '{{.SITE_GUARD_MSG}}'
+    cmd: sh scripts/site_bootstrap.sh init-server {{.SITE}}
+
   # ---------- 构建 ----------
   build:sitecfg:
     desc: 预编译运维配置助手 bin/sitecfg（部署/巡检脚本优先用它，省掉 go run 的工具链与编译开销）

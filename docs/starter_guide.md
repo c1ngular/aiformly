@@ -103,7 +103,7 @@ task docker:lifecycle          # 全生命周期 E2E 演练
 | 3 | CA + 服务端证书 | `task cert:ca:create`、`cert:https:create/sign/verify` | **SAN 必须覆盖实际访问的域名/IP**；站点内隔离 |
 | 4 | Windows CA 客户端（如有 Windows 终端） | `task build:win-clients` | 内嵌当前 ca.crt；**CA 变更后必须重建** |
 | 5 | 发布包 + 上线前演练 | `git tag` → `task build:release`；`ops:drill` | 版本号烙进产物；演练通过再上线 |
-| 6 | 服务器侧 | systemd 单元、目录、防火墙 | `task deploy:system` 首次供给 |
+| 6 | 服务器侧 | systemd 单元、目录、防火墙 | `task deploy:system` 首次供给；账号 bootstrap 可用 `site:preflight` + `site:init-server`（root 密码运行时输入，不落盘，见 ops_manual §1 Step 0） |
 | 7 | 部署后校验 | `task deploy:verify` / `deploy:status` / `deploy:logs` | 版本、健康检查、登录链路 |
 | 8 | **私钥备份（不可跳过）** | `task license:key:backup`、`site:key:backup` | CA 私钥/license 私钥丢失 = 全部作废重签 |
 

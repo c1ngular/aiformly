@@ -20,6 +20,22 @@ deploy 专用 SSH 私钥。
 
 ## 1. 接入一个新站点（runbook）
 
+### Step 0 服务器与密钥 bootstrap（可选自动化）【可用】
+
+把服务器带到「SSH 可部署」状态（deploy.user 账号 + 公钥 + sudo 组）。两个前置 task 只备料不改链：
+
+```sh
+task site:preflight SITE=<站点>     # 幂等 keygen（缺才生成）+ intake 校验 + SSH 连通性探测（只读）
+task site:init-server SITE=<站点>   # root 密码运行时输入（不落盘）：建账号+装公钥+加 sudo 组
+```
+
+- 也可以手动完成（useradd + ssh-copy-id + sudo 组），两个 task 只是同样动作的幂等封装。
+- **分工边界**：sudoers 命令白名单与 sshd 加固（禁 root/禁密码登录）由 `deploy:system` 负责；
+  加固完成后 init-server 输入的 root 密码自动失效（自毁设计）。
+- 凭证规则：root 密码只在交互终端输入一次（非 TTY 直接拒绝），永不落盘、永不写入 intake；
+  init-server 之后建议在云控制台改掉/禁用 root 密码（双保险）。
+- 幂等：重复执行只补齐差异（账号已存在则跳过建号），失败无残留。
+
 ### Step 1 建档（接入单模式，推荐）【可用】
 
 ```sh
