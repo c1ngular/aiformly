@@ -175,6 +175,25 @@ const permRoles = computed(() => {
     .map((k) => ({ role: k, label: `${k}（角色已删除）`, missing: true }))
   return [...known, ...missing]
 })
+// permRoles 晚于编辑对话框首次渲染时（/api/roles 异步返回或 403 回退前），
+// 模板里 editPermissions[r.role][a.action] 的 v-model 求值会因格子缺失抛
+// TypeError（TDialog 非 destroyOnClose 时关闭态也渲染内容）。这里保证
+// 「已知角色 × 动作」格子始终就绪；openEdit 打开时仍全量重建。
+watch(
+  permRoles,
+  (roles) => {
+    for (const r of roles) {
+      if (!editPermissions[r.role]) {
+        editPermissions[r.role] = {}
+        for (const a of TYPE_PERM_ACTIONS) {
+          editPermissions[r.role][a.action] = savedPermissions.value[r.role]?.[a.action] || ''
+        }
+      }
+    }
+  },
+  { immediate: true },
+)
+
 // 流转白名单可选角色：已知角色 + 该流转已引用但角色已删除的键
 function transitionRoleChoices(t) {
   const known = knownRoles.value.map((r) => ({ role: r.key, label: r.name, missing: false }))
@@ -539,7 +558,7 @@ watch(
           <t-alert
             v-if="roleLoadFailed"
             theme="warning"
-            :close="false"
+            :close-btn="false"
             message="未能获取角色列表（需要用户管理或权限管理权限），仅显示内置角色；自建角色的既有覆盖值会原样保留。"
             style="margin-bottom: 8px"
           />

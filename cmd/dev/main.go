@@ -16,6 +16,10 @@ func main() {
 	cfg.Server.Host = "127.0.0.1"
 	cfg.TLS.Enabled = false
 	cfg.HTTPRedirect.Enabled = false
+	// 会话 Cookie 的 Secure 标志随 TLS 一起关闭：明文 HTTP 下非 localhost 源
+	// （局域网 IP 访问 Vite dev server 联调）浏览器会拒收 Secure Cookie，
+	// 表现为登录 200 后仍全部 401；localhost 豁免掩盖了该问题
+	cfg.Security.Session.CookieSecure = false
 	cfg.Database.Path = "/tmp/aiformly_dev.db"
 	// 开发环境可写目录，避免生产路径（/var/backups、/var/lib）权限问题
 	cfg.Backup.Directory = "/tmp/aiformly_dev_backups"

@@ -107,6 +107,10 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	rr.Public("POST", "/api/auth/login", api.NewAuth(cfg, handle, pm).Login)
 	// 界面主题预设：登录页同样需要主题；CSS 无敏感信息
 	rr.Public("GET", "/theme.css", api.NewTheme(cfg).Serve)
+	// 登录页品牌信息：未登录即可读（系统名称/公司名称/Logo 路由地址），无敏感信息；
+	// 与 theme.css/logo 同理——登录页展示部署品牌所需（版本/密码策略等仍在登录后的 /api/app-config）
+	sysH := api.NewSystem(cfg, handle)
+	rr.Public("GET", "/api/brand", sysH.Brand)
 	// 每部署品牌图标/Logo：仅在配置时接管；未配置时由 SPA 静态服务返回内嵌缺省
 	if cfg.App.FaviconFile != "" {
 		rr.Public("GET", "/favicon.svg", api.NewFavicon(cfg).Serve)
@@ -132,7 +136,6 @@ func newRouter(cfg *config.Config, handle *sql.DB, licMgr *license.Manager, pm *
 	rr.Module("POST", "/api/license", "license", "admin", licH.Upload)
 
 	// ---------- 应用展示配置 ----------
-	sysH := api.NewSystem(cfg, handle)
 	rr.Session("GET", "/api/app-config", "系统名称/版本/主题等展示配置，无敏感信息", sysH.AppConfig)
 
 	// ---------- 我的填报 / 全局搜索（handler 内按 policy 逐类型收口） ----------

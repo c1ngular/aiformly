@@ -112,7 +112,7 @@ function askConfirm(action) {
 
 <template>
   <div class="maint-body">
-    <t-alert theme="info" :close="false">
+    <t-alert theme="info" :close-btn="false">
       应用数据层维护动作（每次执行均记录审计）。主机层维护（磁盘加密、日志上限、服务重启）请在服务器上操作。
     </t-alert>
 

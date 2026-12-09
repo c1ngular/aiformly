@@ -125,7 +125,7 @@ onMounted(load)
       </template>
     </t-table>
 
-    <t-alert theme="warning" :close="false">
+    <t-alert theme="warning" :close-btn="false">
       恢复会用所选备份整库覆盖当前数据（恢复前自动做安全备份），完成后必须重启服务才生效。
       下载加密备份（.enc）后需配合原密钥文件才能解密。
     </t-alert>

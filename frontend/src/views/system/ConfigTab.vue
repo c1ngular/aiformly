@@ -106,7 +106,7 @@ onMounted(load)
 
 <template>
   <div v-loading="loading" class="tab-body">
-    <t-alert theme="info" :close="false">
+    <t-alert theme="info" :close-btn="false">
       以下为当前运行配置（只读，敏感项已脱敏）。如需修改请编辑 config/app.yaml 后重启服务。
     </t-alert>
 

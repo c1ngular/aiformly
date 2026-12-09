@@ -123,8 +123,14 @@
       </t-card>
     </t-loading>
 
-    <!-- 图片大图预览（单图打开，避免受控 index 与内部翻页互抢状态） -->
-    <t-image-viewer v-model:visible="previewVisible" :images="previewImages"></t-image-viewer>
+    <!-- 图片大图预览（单图打开，避免受控 index 与内部翻页互抢状态）。
+         viewer 仅由 openPreview 编程式打开，trigger 槽给空占位，
+         防止 TDesign 默认触发器在页面底部渲染「图片无法显示/预览」残留 -->
+    <t-image-viewer v-model:visible="previewVisible" :images="previewImages">
+      <template #trigger>
+        <span style="display: none"></span>
+      </template>
+    </t-image-viewer>
   </div>
 </template>
 

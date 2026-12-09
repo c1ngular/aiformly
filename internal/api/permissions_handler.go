@@ -36,8 +36,10 @@ type permAction struct {
 	Values []string `json:"values"`
 }
 
-// Get GET /api/permissions —— 全量矩阵（含种子缺省补全）+ 目录 + 角色表。
+// Get GET /api/permissions —— 矩阵 + 目录 + 角色表。
 // controlled = 当前调用者可管辖的模块（矩阵页据此过滤可编辑的格子）。
+// 读侧收口：非 systemadmin 的 matrix 仅下发其管辖模块的格子，与 PUT 的
+// 管辖范围对齐——未管辖模块的矩阵值不随响应泄露（systemadmin 全量）。
 func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 	catalog := []permCatalogItem{}
 	for _, m := range permissions.Catalog {
@@ -50,9 +52,24 @@ func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 		catalog = append(catalog, item)
 	}
 	u := currentUser(r)
+	matrix := h.pm.Matrix()
+	if !u.IsSystemAdmin() {
+		// Matrix() 每次返回深拷贝，可安全原地剔除未管辖模块的格子
+		allowed := make(map[string]bool, len(permissions.Catalog))
+		for _, mod := range h.pm.ControlledModules(u.Role) {
+			allowed[mod] = true
+		}
+		for _, cells := range matrix {
+			for key := range cells {
+				if mod, _, ok := permissions.ModuleAction(key); ok && !allowed[mod] {
+					delete(cells, key)
+				}
+			}
+		}
+	}
 	JSON(w, http.StatusOK, map[string]any{
 		"catalog":    catalog,
-		"matrix":     h.pm.Matrix(),
+		"matrix":     matrix,
 		"roles":      h.pm.Roles(),
 		"controlled": h.pm.ControlledModules(u.Role),
 	})

@@ -268,8 +268,12 @@ const pwdRules = {
   new_password: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
     {
-      validator: (v) => !v || v.length >= getPasswordMinLength(),
-      message: () => `新密码长度至少 ${getPasswordMinLength()} 位`,
+      // validator 返回 {result, message}：文案校验时求值（TDesign 不支持
+      // 函数型 message，函数会被原样渲染成提示文案）
+      validator: (v) => ({
+        result: !v || v.length >= getPasswordMinLength(),
+        message: `新密码长度至少 ${getPasswordMinLength()} 位`,
+      }),
       trigger: 'blur',
     },
   ],

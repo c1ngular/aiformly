@@ -22,7 +22,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         openssh-server sudo ufw bash util-linux openssl tar gzip sqlite3 procps curl \
-        libcap2-bin \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/sshd /run/systemd/system /var/lib/aiformly-ufw /var/log/aiformly
 

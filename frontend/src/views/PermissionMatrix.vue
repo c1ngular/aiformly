@@ -250,7 +250,7 @@ onMounted(load)
       <t-alert
         class="perm-hint"
         theme="info"
-        :close="false"
+        :close-btn="false"
         message="系统管理员永远拥有全部权限（不可配置）；每个格子可按部署需求调整并即时生效，变更记录审计日志。不能授予自己没有的权限：比自身更宽的取值不可选，自身角色行不可修改。类型级填报差异（按信息类型覆盖）请在「类型管理」对应类型的「访问权限」中设置。"
       />
 

@@ -112,8 +112,12 @@ const createRules = {
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
     {
-      validator: (v) => !v || v.length >= getPasswordMinLength(),
-      message: () => `密码长度至少 ${getPasswordMinLength()} 位`,
+      // validator 返回 {result, message}：文案校验时求值（password_min_length
+      // 由 /api/app-config 下发）；TDesign 不支持函数型 message，会原样渲染
+      validator: (v) => ({
+        result: !v || v.length >= getPasswordMinLength(),
+        message: `密码长度至少 ${getPasswordMinLength()} 位`,
+      }),
       trigger: 'blur',
     },
   ],
@@ -242,8 +246,11 @@ const resetRules = {
   new_password: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
     {
-      validator: (v) => !v || v.length >= getPasswordMinLength(),
-      message: () => `密码长度至少 ${getPasswordMinLength()} 位`,
+      // 同上：{result, message} 形式，文案校验时求值
+      validator: (v) => ({
+        result: !v || v.length >= getPasswordMinLength(),
+        message: `密码长度至少 ${getPasswordMinLength()} 位`,
+      }),
       trigger: 'blur',
     },
   ],

@@ -14,7 +14,7 @@
       <t-alert
         v-if="loadError"
         theme="error"
-        :close="false"
+        :close-btn="false"
         style="margin-bottom: 12px"
         :message="`无法读取选项集：${loadError}`"
       />

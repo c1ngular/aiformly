@@ -76,6 +76,7 @@ var reviewedPublicRoutes = map[string]string{
 	"GET /api/health":      "深度健康检查，仅返回 200/503，无敏感信息",
 	"POST /api/auth/login": "登录是唯一公开写端点",
 	"GET /theme.css":       "主题 CSS，登录页同样需要，无敏感信息",
+	"GET /api/brand":       "登录页品牌信息（系统名称/公司名称/Logo 路由地址），无敏感信息",
 	"GET /favicon.svg":     "品牌图标（仅配置 favicon_file 时注册）",
 	"GET /logo":            "品牌 Logo（仅配置 logo_file 时注册）",
 }

@@ -159,6 +159,16 @@ func TestUPermissionsGetAdminView(t *testing.T) {
 		t.Errorf("admin 行 users.view = %s, want allow",
 			resp.Matrix["admin"][permissions.ModuleUsers+".view"])
 	}
+	// 读侧收口：矩阵只下发管辖模块的格子（type_admin/system/backups 已剔除）
+	for role, cells := range resp.Matrix {
+		for key := range cells {
+			if strings.HasPrefix(key, permissions.ModuleTypeAdmin+".") ||
+				strings.HasPrefix(key, permissions.ModuleSystem+".") ||
+				strings.HasPrefix(key, permissions.ModuleBackups+".") {
+				t.Errorf("admin 视角矩阵 %s 行含未管辖模块格子 %s", role, key)
+			}
+		}
+	}
 }
 
 // TestUPermissionsUpdateAdminCannotWriteAdminRow 运营管理员提交 role=admin 必须 403。

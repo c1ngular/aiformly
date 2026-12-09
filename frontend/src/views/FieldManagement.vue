@@ -702,7 +702,7 @@ onMounted(async () => {
       <t-alert
         v-if="!optionSetsOk"
         theme="warning"
-        :close="false"
+        :close-btn="false"
         style="margin-bottom: 12px"
         message="未获取到选项集列表（需要「选项管理」权限）：可查看与编辑字段，但无法为单选/多选字段选择关联选项集。"
       />

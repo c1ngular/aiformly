@@ -196,9 +196,26 @@ func (h *System) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 运行配置（只读脱敏） ----------
 
+// Brand GET /api/brand —— 公开品牌信息（系统名称/公司名称/Logo 路由地址），
+// 供登录页在未登录时展示部署品牌。严格为 AppConfig 的无敏感子集：
+// 不含版本/密码策略/运行时设置，与公开的 /theme.css、/logo 同理。
+func (h *System) Brand(w http.ResponseWriter, r *http.Request) {
+	// logo_url：仅在配置 app.logo_file 时下发路由地址，空值 = 前端仅展示文字名称
+	logoURL := ""
+	if h.cfg.App.LogoFile != "" {
+		logoURL = "/logo"
+	}
+	JSON(w, http.StatusOK, map[string]any{
+		"name":     h.cfg.AppName(),
+		"company":  h.cfg.AppCompany(),
+		"logo_url": logoURL,
+	})
+}
+
 // AppConfig GET /api/app-config —— 登录可读的应用展示配置（系统名称、
-// 公司名称、Logo 地址、版本、密码最小长度）。前端登录页/logo/浏览器标题/
-// 页脚/改密表单校验从该端点取值；不含任何敏感信息。
+// 公司名称、Logo 地址、版本、密码最小长度）。前端 logo/浏览器标题/
+// 页脚/改密表单校验从该端点取值（登录页品牌走公开的 /api/brand）；
+// 不含任何敏感信息。
 func (h *System) AppConfig(w http.ResponseWriter, r *http.Request) {
 	// logo_url：仅在配置 app.logo_file 时下发路由地址，空值 = 前端仅展示文字名称
 	logoURL := ""

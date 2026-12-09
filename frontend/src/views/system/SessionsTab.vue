@@ -95,7 +95,7 @@ onMounted(load)
         </t-tooltip>
       </template>
     </t-table>
-    <t-alert theme="info" :close="false">
+    <t-alert theme="info" :close-btn="false">
       说明：列表为当前未过期的会话；不能强制下线自己的会话。恢复备份后所有会话需重新登录。
     </t-alert>
   </div>

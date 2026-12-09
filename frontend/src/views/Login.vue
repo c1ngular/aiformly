@@ -10,22 +10,22 @@ const router = useRouter()
 // 系统名称：优先缓存；挂载时尝试刷新（首次部署/改名后即时生效）
 const appTitle = ref(getAppName())
 // 品牌 Logo：配置 logo_file 后展示于名称上方，留空仅显示名称；
-// 未登录环境下 app-config 401 也无妨，沿用缓存（登录后即刷新）
+// 品牌信息走公开端点 /api/brand（未登录可读，不再产生 401 噪音）
 const appLogoUrl = ref(getAppLogoUrl())
 onMounted(async () => {
   try {
-    const res = await fetch('/api/app-config', { credentials: 'same-origin' })
+    const res = await fetch('/api/brand', { credentials: 'same-origin' })
     if (res.ok) {
-      const cfg = await res.json()
-      if (cfg.name) {
-        setAppName(cfg.name)
-        appTitle.value = cfg.name
+      const brand = await res.json()
+      if (brand.name) {
+        setAppName(brand.name)
+        appTitle.value = brand.name
       }
-      setAppLogoUrl(cfg.logo_url || '')
+      setAppLogoUrl(brand.logo_url || '')
       appLogoUrl.value = getAppLogoUrl()
     }
   } catch {
-    // 未登录环境下 401 也无妨，沿用缓存/缺省名称
+    // 网络异常时沿用缓存/缺省名称
   }
 })
 

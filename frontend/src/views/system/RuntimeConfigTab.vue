@@ -66,7 +66,7 @@ onMounted(load)
 
 <template>
   <div v-loading="loading" class="tab-body">
-    <t-alert theme="info" :close="false">
+    <t-alert theme="info" :close-btn="false">
       以下配置在线修改、即时生效，无需重启服务；改动会记入审计日志。
       需要重启生效的静态配置（安全基线、备份开关等）见「系统状态」页签。
     </t-alert>

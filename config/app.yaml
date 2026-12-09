@@ -14,7 +14,7 @@
 app:
   # 应用显示名称：登录页 / 顶部 logo / 浏览器标题展示；
   # 部署后的应用名以本配置为准（与项目中文名相互独立）
-  name: "内部信息管理系统"
+  name: "舆情值班登记管理系统"
 
   # 每部署品牌 Logo（可选）：指向部署自有 Logo 文件（svg/png/jpg/webp/gif，
   # 宽高比不限），登录页与侧边栏头部展示（与名称并列，名称始终保留）。
@@ -29,7 +29,7 @@ app:
   # 界面主题预设：themes/ 目录下的 CSS 文件名（不含扩展名），
   # 如 tencent-blue / wechat-green / government-red（官方 15 个预设见 docs/theme_design.md）。
   # 留空使用内置默认；非法值或缺文件自动回退内置默认（fail-open）。修改后重启生效。
-  theme: "agapanthus-purple"
+  theme: "tencent-blue"
 
   # 主题 CSS 目录覆盖（相对路径按进程工作目录解析）。
   # 缺省 themes/（systemd 单元已设 WorkingDirectory=<应用目录>/current），一般无需配置。
