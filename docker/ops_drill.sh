@@ -11,10 +11,14 @@
 #   s2_certs       站点 CA/服务端证书签发（材料落 ops/sites/acme/certs/）+
 #                  台账自动回写 ca_expires/https_expires
 #   s3_keybackup   CA 私钥 age 加密备份 + 回验（expect 驱动交互口令）
-#   s4_server      假目标机两剖面（rocky+firewalld / debian+ufw）：sshd + 真
-#                  sudo/runuser + shim（应用真起真停）；密钥探测 + SSH 连通
+#   s4_server      假目标机两剖面（rocky+firewalld / debian+ufw）：pristine
+#                  启动（仅 root 密码可登录，部署账号不预建）
+#   s4a_bootstrap  site:preflight（bootstrap 前探测失败前提）→ site:init-server
+#                  实弹（expect 喂 root 密码：建号/装钥/加组；幂等复跑 + 错误
+#                  密码负例）+ 演练惯例 NOPASSWD 补装；末段补查免密可用
 #   s5_deploy_all  deploy:all（system→certs→app）实弹：sudoers 白名单/systemd unit/
 #                  备份 timer/证书/current 软链/health/台账自动回写 deployed 段
+#                  + sshd 加固实弹（root 密码登录被拒、密钥路径仍可用）
 #   s6_verify_status  deploy:verify 全 pass + deploy:status + license.json 推送并
 #                  deploy:config 启用 + ops:status 探活表（可达=yes）
 #   s7_config      仅配置变更（公司名）→ 服务器 app.yaml.bak 备份存在 + API 生效
@@ -35,6 +39,7 @@
 #   task ops:drill -- STAGE=s5_deploy_all   # 单跑某阶段（读沙箱现场续跑）
 #   task ops:drill -- TARGET_PROFILE=debian # 目标机剖面：rocky+firewalld（默认，
 #                                           # Tier 1）/ debian+ufw（Tier 2）
+#   task ops:drill -- APP_PORT=8444         # 应用端口被本机其他服务占用时改端口
 #
 # macOS /bin/sh 约定：中文一律不进 $()；命令输出全部落文件后 grep 断言。
 set -eu
@@ -48,7 +53,9 @@ ROOT=$(pwd)
 RUN="$ROOT/docker/ops-run"
 SB="$RUN/sandbox"
 SSH_PORT=2222
-APP_PORT=8443
+# APP_PORT 可被 env/CLI 覆盖（task ops:drill -- APP_PORT=8444）：本机 8443 被
+# 其他服务（如 dev 环境）占用时演练照常可跑
+APP_PORT="${APP_PORT:-8443}"
 SITE=acme
 SITE2=beta
 V1=ops-drill-v1
@@ -56,7 +63,9 @@ V2=ops-drill-v2
 OPS_USER_NAME=aiformly-ops
 OPS_PASS='Ops1-Maintain-Pass7'
 KEY_PASS='Drill-CA-Key-Pass-1'
-BASE="https://127.0.0.1:$APP_PORT"
+# pristine 目标机的 root 密码（演练现场生成，仅 bootstrap 会话用；deploy:system
+# 加固后自动失效——s5 有「root 密码登录被拒」实弹断言验证自毁）
+DRILL_ROOT_PASS='Drill-Root-Pass-9'
 JAR="$RUN/admin.jar"
 CURLOG=""
 
@@ -107,15 +116,18 @@ for _arg in "$@"; do
     case "$_arg" in
         STAGE=*) STAGE=${_arg#STAGE=} ;;
         TARGET_PROFILE=*) TARGET_PROFILE=${_arg#TARGET_PROFILE=} ;;
+        APP_PORT=*) APP_PORT=${_arg#APP_PORT=} ;;
     esac
 done
 TARGET_PROFILE="${TARGET_PROFILE:-rocky}"
 case "$TARGET_PROFILE" in
-    rocky)  TARGET_NAME=aiformly-ops-target;        TARGET_IMG=aiformly:ops-target ;;
-    debian) TARGET_NAME=aiformly-ops-target-debian; TARGET_IMG=aiformly:ops-target-debian ;;
+    rocky)  TARGET_NAME=aiformly-ops-target;        TARGET_IMG=aiformly:ops-target;        SUDO_GROUP_NAME=wheel ;;
+    debian) TARGET_NAME=aiformly-ops-target-debian; TARGET_IMG=aiformly:ops-target-debian; SUDO_GROUP_NAME=sudo ;;
     *) log "unknown TARGET_PROFILE=$TARGET_PROFILE (rocky/debian)" >&2
        exit 2 ;;
 esac
+# BASE 在 CLI 覆盖解析后计算（APP_PORT 可能已被 -- APP_PORT=... 改写）
+BASE="https://127.0.0.1:$APP_PORT"
 # 剖面归一：debian 剖面的目标机只有 ufw shim，站点 server.yaml 的
 # firewall.backend 固定值必须改为 auto（探测→ufw）；rocky 剖面保持 firewalld。
 # 剖面切换不改写真实仓库 config/（沙箱内的站点文件独立）。
@@ -454,38 +466,126 @@ stage_s3_keybackup() {
     [ "$FAIL_N" -eq 0 ] || die "s3_keybackup assertions failed"
 }
 
-# ---------- s4_server 假 RHEL 目标机 ----------
+# ---------- s4_server 假 RHEL 目标机（pristine 启动） ----------
 stage_s4_server() {
-    log "== stage s4_server"
+    log "== stage s4_server（pristine：仅 root 密码可登录，部署账号留给 s4a bootstrap）"
     normalize_fw_backend_for_profile
     [ -f "$SB/ops/sites/$SITE/deploy_key" ] || {
         ssh-keygen -q -t ed25519 -N "" -f "$SB/ops/sites/$SITE/deploy_key" \
             -C "ops-drill" >/dev/null
         ok "部署密钥对已生成（ops/sites/acme/deploy_key）"
     }
-    if ! docker ps --format '{{.Names}}' | grep -qx "$TARGET_NAME"; then
-        docker rm -f "$TARGET_NAME" >/dev/null 2>&1 || true
-        # sudo 组名随发行版：RHEL 系 wheel / Debian 系 sudo（entrypoint 消费）
-        case "$TARGET_PROFILE" in
-            rocky)  sudo_group=wheel ;;
-            debian) sudo_group=sudo ;;
-        esac
-        docker run -d --name "$TARGET_NAME" \
-            -p "127.0.0.1:$SSH_PORT:22" -p "127.0.0.1:$APP_PORT:443" \
-            -e "SUDO_GROUP=$sudo_group" \
-            -v "$SB/ops/sites/$SITE/deploy_key.pub:/opt/drill/deploy.pub:ro" \
-            -v "$SB/config/bootstrap.password:/opt/drill/bootstrap.password:ro" \
-            "$TARGET_IMG" > /dev/null || die "target container up failed"
-    fi
+    # pristine 启动：不预建部署账号/公钥（deploy.pub 不再挂载），root 密码由
+    # 演练现场写入（bootstrap.password 仅作应用侧首次引导，与此无关）
+    printf '%s\n' "$DRILL_ROOT_PASS" > "$SB/config/drill-root.password"
+    chmod 600 "$SB/config/drill-root.password"
+    docker rm -f "$TARGET_NAME" >/dev/null 2>&1 || true
+    docker run -d --name "$TARGET_NAME" \
+        -p "127.0.0.1:$SSH_PORT:22" -p "127.0.0.1:$APP_PORT:443" \
+        -e "DRILL_PRISTINE=1" \
+        -v "$SB/config/drill-root.password:/opt/drill/root.password:ro" \
+        -v "$SB/config/bootstrap.password:/opt/drill/bootstrap.password:ro" \
+        "$TARGET_IMG" > /dev/null || die "target container up failed"
     i=0
     until ssh-keyscan -p "$SSH_PORT" 127.0.0.1 > "$RUN/known_hosts.$TARGET_PROFILE" 2>/dev/null; do
         [ "$i" -ge 30 ] && die "ssh-keyscan timeout"
         sleep 1; i=$((i + 1))
     done
-    ok "目标机 sshd 就绪 (127.0.0.1:$SSH_PORT; 剖面 $TARGET_PROFILE; known_hosts: $RUN)"
-    ssh_d 'echo ok' > "$RUN/s4_probe.log" 2>&1 || die "SSH 连通失败（见 $RUN/s4_probe.log）"
-    ok "SSH 密钥登录连通（aiformly-admin@127.0.0.1）"
+    ok "目标机 sshd 就绪（pristine: 127.0.0.1:${SSH_PORT}；剖面 ${TARGET_PROFILE}）"
     [ "$FAIL_N" -eq 0 ] || die "s4_server assertions failed"
+}
+
+# ---------- s4a_bootstrap site:preflight → site:init-server 实弹 ----------
+# 把 pristine 目标机带到「SSH 可部署」状态：建号/装钥/加组全部由
+# site_bootstrap.sh 经 root 密码会话现场完成（expect 驱动 TTY 输入，
+# 与运维真实操作路径一致）。末尾按演练既有约定补装全量 NOPASSWD sudoers
+# （模拟「客户端已建好部署账号」），deploy:system 随后以白名单收紧。
+stage_s4a_bootstrap() {
+    log "== stage s4a_bootstrap（preflight → init-server 实弹）"
+
+    # 1) bootstrap 前提：部署账号尚不可用（探测失败是正确前提）
+    rc=0; (cd "$SB" && sh scripts/site_bootstrap.sh preflight acme) \
+        > "$RUN/s4a_preflight0.log" 2>&1 || rc=$?
+    assert_contains "preflight：bootstrap 前探测失败（前提正确）" \
+        "$RUN/s4a_preflight0.log" "部署账号尚不可用"
+
+    # 2) init-server：expect 经 pty 喂 root 密码（运行时输入，不落盘）
+    (cd "$SB" && DRILL_ROOT_PASS="$DRILL_ROOT_PASS" expect -c '
+        set timeout 180
+        spawn sh scripts/site_bootstrap.sh init-server acme
+        expect {
+            -re {[Pp]ermission denied|认证失败} { exit 1 }
+            -re "root 密码" { send "$env(DRILL_ROOT_PASS)\r"; exp_continue }
+            eof
+        }
+        catch wait result
+        exit [lindex $result 3]
+    ') > "$RUN/s4a_init.log" 2>&1 \
+        || die "site:init-server failed（见 $RUN/s4a_init.log）"
+    assert_contains "init-server：部署账号免密 SSH 可用" "$RUN/s4a_init.log" "免密 SSH 可用"
+
+    # 3) 远端状态断言（走部署账号密钥路径）
+    assert_ssh "init-server：部署账号已创建" "id -u aiformly-admin >/dev/null"
+    assert_ssh "init-server：authorized_keys 非空" \
+        "test -s /home/aiformly-admin/.ssh/authorized_keys"
+    assert_ssh "init-server：sudo 组就位（${SUDO_GROUP_NAME}）" \
+        "id -nG aiformly-admin | grep -qw $SUDO_GROUP_NAME"
+
+    # 4) 幂等复跑：账号/公钥已存在 → 全 skip 且退出 0
+    (cd "$SB" && DRILL_ROOT_PASS="$DRILL_ROOT_PASS" expect -c '
+        set timeout 120
+        spawn sh scripts/site_bootstrap.sh init-server acme
+        expect {
+            -re {[Pp]ermission denied|认证失败} { exit 1 }
+            -re "root 密码" { send "$env(DRILL_ROOT_PASS)\r"; exp_continue }
+            eof
+        }
+        catch wait result
+        exit [lindex $result 3]
+    ') > "$RUN/s4a_rerun.log" 2>&1 \
+        || die "init-server 复跑失败（幂等被破坏，见 $RUN/s4a_rerun.log）"
+    assert_contains "init-server 复跑幂等（账号已存在跳过）" "$RUN/s4a_rerun.log" "账号已存在"
+
+    # 5) 负例：错误 root 密码被拒（fail-closed 实弹——同时证明密码路径真实生效）；
+    #    等脚本自己的「认证失败」文案。注意「认证失败」必须排在「root 密码」
+    #    之前——die 文案（…禁止 root 密码登录）含后者子串，expect 按命令序
+    #    先匹配先得，反序会把拒绝误判成成功
+    rc=0; (cd "$SB" && expect -c '
+        set timeout 120
+        spawn sh scripts/site_bootstrap.sh init-server acme
+        expect {
+            -re "认证失败" { exit 0 }
+            -re "root 密码" { send "Wrong-Drill-Pass-x\r"; exp_continue }
+            eof { exit 1 }
+        }
+    ') > "$RUN/s4a_wrongpw.log" 2>&1 || rc=$?
+    assert_eq "错误 root 密码被拒（fail-closed）" "$rc" "0"
+    assert_contains "拒绝文案指向真实原因" "$RUN/s4a_wrongpw.log" "认证失败"
+
+    # 6) preflight 复查：免密 SSH 可用
+    (cd "$SB" && sh scripts/site_bootstrap.sh preflight acme) \
+        > "$RUN/s4a_preflight1.log" 2>&1
+    assert_contains "preflight 复查：免密 SSH 可用" "$RUN/s4a_preflight1.log" "免密 SSH 可用"
+
+    # 7) 演练惯例补装：经 root 密码会话写入全量 NOPASSWD sudoers（s5 收紧）
+    printf '%s ALL=(root) NOPASSWD: ALL\n' aiformly-admin > "$RUN/s4a_sudoers"
+    SUDO_CMD="cat ../s4a_sudoers | ssh -p $SSH_PORT -o ConnectTimeout=10 \
+-o StrictHostKeyChecking=accept-new -o PubkeyAuthentication=no \
+-o PreferredAuthentications=password root@127.0.0.1 \
+'cat > /etc/sudoers.d/00-drill-bootstrap && chmod 440 /etc/sudoers.d/00-drill-bootstrap'"
+    (cd "$SB" && DRILL_ROOT_PASS="$DRILL_ROOT_PASS" SUDO_CMD="$SUDO_CMD" expect -c '
+        set timeout 60
+        spawn sh -c $env(SUDO_CMD)
+        expect {
+            -re {[Pp]assword} { send "$env(DRILL_ROOT_PASS)\r"; exp_continue }
+            eof
+        }
+        catch wait result
+        exit [lindex $result 3]
+    ') > "$RUN/s4a_sudo.log" 2>&1 \
+        || die "NOPASSWD sudoers 补装失败（见 $RUN/s4a_sudo.log）"
+    ok "drill NOPASSWD sudoers 已补装（模拟客户端建号惯例，s5 收紧）"
+    [ "$FAIL_N" -eq 0 ] || die "s4a_bootstrap assertions failed"
 }
 
 # ---------- s5_deploy_all 首次部署实弹 ----------
@@ -500,6 +600,24 @@ stage_s5_deploy_all() {
         "test \"\$(sudo runuser -u aiformly -- stat -c '%a %U' /opt/aiformly/certs/server.key)\" = \"600 aiformly\""
     assert_ssh "current 软链指向 v1" \
         "test \"\$(readlink /opt/aiformly/current)\" = \"/opt/aiformly/releases/$V1\""
+    # sshd 加固实弹：root 密码登录必须被拒（pristine 宽松 drop-in 被
+    # aiformly-hardening.conf 压制——sshd_config 首值生效语义的端到端验证）
+    ROOT_DENY_CMD="ssh -p $SSH_PORT -o ConnectTimeout=10 \
+-o StrictHostKeyChecking=accept-new -o PubkeyAuthentication=no \
+-o PreferredAuthentications=password,keyboard-interactive \
+root@127.0.0.1 'echo ok'"
+    rc=0; (cd "$SB" && DRILL_ROOT_PASS="$DRILL_ROOT_PASS" ROOT_DENY_CMD="$ROOT_DENY_CMD" expect -c '
+        set timeout 30
+        spawn sh -c $env(ROOT_DENY_CMD)
+        expect {
+            -re {[Pp]assword} { send "$env(DRILL_ROOT_PASS)\r"; exp_continue }
+            -re {[Pp]ermission denied} { exit 0 }
+            "ok" { exit 1 }
+            eof { exit 1 }
+        }
+    ') > "$RUN/s5_rootdeny.log" 2>&1 || rc=$?
+    assert_eq "sshd 加固实弹：root 密码登录被拒" "$rc" "0"
+    assert_ssh "sshd 加固后部署账号密钥路径仍可用" "echo ok"
     assert_eq "health 经站点 CA 实弹链" \
         "$(curl_c -o /dev/null -w '%{http_code}' "$BASE/api/health")" "200"
     login_admin || die "bootstrap admin login failed"
@@ -755,13 +873,14 @@ t0=$(date +%s)
 case "$STAGE" in
     all)
         stage_preflight; stage_build; stage_s0_init; stage_s1_license; stage_s2_certs
-        stage_s3_keybackup; stage_s4_server; stage_s5_deploy_all; stage_s6_verify_status
+        stage_s3_keybackup; stage_s4_server; stage_s4a_bootstrap; stage_s5_deploy_all
+        stage_s6_verify_status
         stage_s7_config; stage_s8_backup_pull; stage_s9_upgrade; stage_s10_rollback
         stage_s11_maintain; stage_s12_batch_guard; stage_s13_teardown
         ;;
-    preflight|build|s0_init|s1_license|s2_certs|s3_keybackup|s4_server|s5_deploy_all \
-|s6_verify_status|s7_config|s8_backup_pull|s9_upgrade|s10_rollback|s11_maintain \
-|s12_batch_guard|s13_teardown)
+    preflight|build|s0_init|s1_license|s2_certs|s3_keybackup|s4_server|s4a_bootstrap \
+|s5_deploy_all|s6_verify_status|s7_config|s8_backup_pull|s9_upgrade|s10_rollback \
+|s11_maintain|s12_batch_guard|s13_teardown)
         stage_preflight
         "stage_$STAGE"
         ;;

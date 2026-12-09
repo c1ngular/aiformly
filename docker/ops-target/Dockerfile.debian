@@ -6,8 +6,11 @@
 # （docs/deploy_design.md §1 Tier 2；rocky 剖面 = Tier 1）。
 #
 # 包清单与 rocky 剖面对齐（openssh-server/sudo/openssl/tar/gzip/util-linux/
-# sqlite3/procps/curl）+ ufw。curl 是 aiformly-sv 健康检查与 deploy:verify 的
-# 远端依赖（rocky 基础镜像自带、debian 需显式安装——本次演练暴露）。
+# sqlite3/procps/curl）+ ufw + libcap2-bin。curl 是 aiformly-sv 健康检查与
+# deploy:verify 的远端依赖（rocky 基础镜像自带、debian 需显式安装——本次演练暴露）。
+# libcap2-bin：aiformly-sv shim 用 setcap 让服务以 aiformly 用户绑定 443；
+# 缺包时 shim 静默降级为 root 运行，DB/备份目录被 root 创建，deploy:backup
+# （runuser -u aiformly）在 s8 必然 SQLITE_CANTOPEN——2026-12-09 演练实测咬出。
 # 容器内无内核 netfilter，ufw 与 systemctl/firewall-cmd
 # 一样走 shim（规则落盘比对，供给与 verify 两侧字符串一致）。
 FROM debian:12
@@ -22,6 +25,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         openssh-server sudo ufw bash util-linux openssl tar gzip sqlite3 procps curl \
+        libcap2-bin \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/sshd /run/systemd/system /var/lib/aiformly-ufw /var/log/aiformly
 

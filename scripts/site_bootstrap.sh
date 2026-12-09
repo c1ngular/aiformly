@@ -50,7 +50,7 @@ load_deploy_ctx() {
         ""|*[!a-z0-9-]*) die "站点名非法: '$SITE'（须与 SITE_GUARD 规则一致：小写字母/数字/短横线）" ;;
     esac
     INTAKE="$ROOT/ops/sites/$SITE/intake.yaml"
-    [ -f "$INTAKE" ] || die "intake 不存在: $INTAKE（先按模板创建并填写）"
+    [ -f "$INTAKE" ] || die "intake 不存在: ${INTAKE}（先按模板创建并填写）"
 
     D_HOST="$(intake_get "$INTAKE" host)"
     D_PORT="$(intake_get "$INTAKE" port)"
@@ -67,8 +67,22 @@ load_deploy_ctx() {
         ''|*[!a-z0-9_-]*) die "server.admin_user 非法: '$S_ADMIN'（须为小写账号名）" ;;
     esac
     D_PORT="${D_PORT:-22}"
+    case "$D_PORT" in
+        *[!0-9]*|'') die "deploy.port 非法: '$D_PORT'（须为数字端口）" ;;
+    esac
+    [ "$D_PORT" -ge 1 ] && [ "$D_PORT" -le 65535 ] \
+        || die "deploy.port 越界: ${D_PORT}（须为 1-65535）"
+    case "$D_HOST" in
+        *[!A-Za-z0-9._-]*) die "deploy.host 非法: '$D_HOST'（须为 IP 或主机名：字母/数字/点/短横线/下划线）" ;;
+    esac
+    case "$D_USER" in
+        *[!a-z0-9_-]*) die "deploy.user 非法: '$D_USER'（须为小写字母/数字/下划线/短横线）" ;;
+    esac
     D_KEY="$(expand_tilde "$D_KEY_RAW")"
     D_PUB="$D_KEY.pub"
+    case "$D_KEY" in
+        *[[:space:]]*) die "deploy.ssh_key 含空白: '$D_KEY'（路径不得含空格/制表符）" ;;
+    esac
 }
 
 # 幂等密钥对：私钥缺失才生成；私钥在而公钥缺 → 从私钥重导出
@@ -86,8 +100,21 @@ ensure_keypair() {
     fi
 }
 
-ssh_opts() {
-    printf '%s\n' "-p $D_PORT -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+# ssh 选项按会话语义分组（勿共用）：
+#   probe —— 非交互探测/回连验证：BatchMode 禁一切询问，密钥不可用立即失败（fail-closed）
+#   boot  —— root 密码 bootstrap 会话：绝不能带 BatchMode（否则 ssh 从不提示密码，
+#            expect 的 password 分支成死分支，init-server 必挂）；PubkeyAuthentication=no
+#            + PreferredAuthentications 钉死密码路径——本机 agent 恰有受信 key 时也必须
+#            走密码，保证 root 密码真实被使用（自毁设计前提）
+ssh_opts_probe() {
+    # -i + IdentitiesOnly：探测必须针对 intake 指定的部署私钥——否则只试
+    # 默认身份/agent，key 未装入时误报、装入后也可能漏判（自证状态失真）
+    printf '%s\n' "-i $D_KEY -p $D_PORT -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -o BatchMode=yes"
+}
+
+ssh_opts_boot() {
+    printf '%s\n' "-p $D_PORT -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive"
 }
 
 # ---------- preflight：只读，不改服务器 ----------
@@ -102,7 +129,7 @@ cmd_preflight() {
     [ "$D_USER" = "$S_ADMIN" ] || echo "  警告: deploy.user 与 server.admin_user 不一致，请确认是有意为之" >&2
     echo "  ssh_key     = $D_KEY"
 
-    if ssh $(ssh_opts) "$D_USER@$D_HOST" 'echo ok' >/dev/null 2>&1; then
+    if ssh $(ssh_opts_probe) "$D_USER@$D_HOST" 'echo ok' >/dev/null 2>&1; then
         echo "  连通性      = 部署账号免密 SSH 可用（服务器已就绪，可直接 license:init → deploy:all）"
     else
         echo "  连通性      = 部署账号尚不可用（正常：还没跑 init-server）"
@@ -166,17 +193,21 @@ echo "  [ok] $ADMIN 已加入 $GRP 组"
 EOS
 
     # expect 模式：ssh 的 stdin 重定向远端脚本；密码经 env 只进 expect（不进 argv）
-    REMOTE_CMD="ssh $(ssh_opts) root@$D_HOST 'sh -s' '$S_ADMIN' '$(cat "$D_PUB")' < $SERVER_SH"
+    # ssh 会把各 argv 用空格拼接后交远端 shell 二次分词——公钥含空格，必须
+    # 整体引号传参（本地双引号包住远端单引号），否则远端 $2 只剩首个 token，
+    # authorized_keys 被截断成 "ssh-ed25519"。公钥字符集（base64+受站点名
+    # 校验的注释）不含单引号，远端单引号包裹安全。
+    REMOTE_CMD="ssh $(ssh_opts_boot) root@$D_HOST \"sh -s '$S_ADMIN' '$(cat "$D_PUB")'\" < '$SERVER_SH'"
     BOOT_PW="$BOOT_PW" REMOTE_CMD="$REMOTE_CMD" expect <<'EEXP'
 set timeout 60
 log_user 1
 spawn sh -c $env(REMOTE_CMD)
 expect {
-    -re "(?i)permission denied" {
+    -re {[Pp]ermission denied} {
         puts stderr "\n错误: root 认证失败（密码错误或该服务器禁止 root 密码登录）"
         exit 1
     }
-    -re "(?i)password:" { send -- "$env(BOOT_PW)\r"; exp_continue }
+    -re {[Pp]assword:} { send -- "$env(BOOT_PW)\r"; exp_continue }
     eof
 }
 catch wait result
@@ -184,7 +215,7 @@ exit [lindex $result 3]
 EEXP
 
     # 回连验证：部署账号免密可用才算成功
-    if ssh $(ssh_opts) "$D_USER@$D_HOST" 'echo ok' >/dev/null 2>&1; then
+    if ssh $(ssh_opts_probe) "$D_USER@$D_HOST" 'echo ok' >/dev/null 2>&1; then
         echo "== 完成：$D_USER 免密 SSH 可用 =="
         echo "下一步:"
         echo "  1. 补齐 intake 的 cert.common_name / cert.ip_san（如未填）"
