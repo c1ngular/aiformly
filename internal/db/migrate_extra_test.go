@@ -31,8 +31,8 @@ func TestMigrateIdempotentAndSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v1 != "0026_custom_roles_and_archive" {
-		t.Fatalf("最新版本应为 0026_custom_roles_and_archive, got %q", v1)
+	if v1 != "0027_field_filterable_config" {
+		t.Fatalf("最新版本应为 0027_field_filterable_config, got %q", v1)
 	}
 	var applied1 int
 	if err := handle.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied1); err != nil {

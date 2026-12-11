@@ -587,3 +587,91 @@ func TestMigrateFieldSortableConfig(t *testing.T) {
 	assert("sortable", "rate", 1.0)        // 已设值保留（开启）
 	assert("sortable", "richtext", 0.0)    // 缺键落类型默认（关闭）
 }
+
+// TestMigrateFieldFilterableConfig 验证迁移 0027：存量单选/多选 fields.config
+// 一次性补全列表筛选键 filterable（缺键落默认 1，已设值保留）；其余类型
+// （能力未注册）不补键——前端以 config.filterable === 1 判定，未注册类型
+// 天然为假。
+func TestMigrateFieldFilterableConfig(t *testing.T) {
+	// 构造不含 0027 的迁移文件系统（模拟已升级到 0026 的存量库）
+	sqls, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, name := range sqls {
+		if name == "0027_field_filterable_config.sql" {
+			continue
+		}
+		data, err := fs.ReadFile(migrations.FS, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[name] = &fstest.MapFile{Data: data}
+	}
+
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if err := Migrate(handle, legacy); err != nil {
+		t.Fatalf("迁移至 0026: %v", err)
+	}
+
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('demo', '示例类型')`); err != nil {
+		t.Fatal(err)
+	}
+	// 存量字段：select 缺键（应落默认 1）、multiselect 已显式关闭（保留 0）、
+	// select 已显式开启（保留 1）、text 空 config（不补键）。key 需互异。
+	rows := []struct{ key, ftype, config string }{
+		{"ka", "select", ``},
+		{"kb", "multiselect", `{"filterable":0}`},
+		{"kc", "select", `{"filterable":1}`},
+		{"kd", "text", ``},
+	}
+	for _, r := range rows {
+		if _, err := handle.Exec(
+			`INSERT INTO fields (registry_type_id, key, name, field_type, config) VALUES (1, ?, '字段', ?, ?)`,
+			r.key, r.ftype, r.config); err != nil {
+			t.Fatalf("插入存量字段 %s: %v", r.ftype, err)
+		}
+	}
+
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("应用 0027: %v", err)
+	}
+
+	assert := func(key string, want any) {
+		t.Helper()
+		var got any
+		if err := handle.QueryRow(
+			`SELECT json_extract(config, '$.filterable') FROM fields WHERE key = ?`, key,
+		).Scan(&got); err != nil {
+			t.Fatalf("读取 %s.filterable: %v", key, err)
+		}
+		if want == nil {
+			if got != nil {
+				t.Fatalf("%s.filterable = %v, want nil（不可筛选类型不补键）", key, got)
+			}
+			return
+		}
+		gotNum := float64(0)
+		switch n := got.(type) {
+		case float64:
+			gotNum = n
+		case int64:
+			gotNum = float64(n)
+		default:
+			t.Fatalf("%s.filterable = %v（非数值）, want %v", key, got, want)
+		}
+		if gotNum != want {
+			t.Fatalf("%s.filterable = %v, want %v", key, got, want)
+		}
+	}
+
+	assert("ka", 1.0) // 缺键落默认（开启）
+	assert("kb", 0.0) // 已设值保留（关闭）
+	assert("kc", 1.0) // 已设值保留（开启）
+	assert("kd", nil) // 不可筛选类型不补键
+}

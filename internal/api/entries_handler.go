@@ -912,15 +912,17 @@ func (h *Entries) validateValues(enabled []Field, values map[string]string, old 
 }
 
 // addFieldFilters 解析 f_{field_id} 查询参数并追加 EXISTS 筛选。
-// 仅接受本类型启用字段的 ID；多选值按逗号 token 匹配。
+// 仅接受本类型启用且 config.filterable=1 的字段（与前端筛选栏渲染同口径，
+// 关闭筛选的字段拒绝而非忽略，防止失效深链静默扩大结果集）；
+// 多选值按逗号 token 匹配。
 func (h *Entries) addFieldFilters(r *http.Request, typeID int64, where *[]string, args *[]any) (bool, error) {
 	enabled, err := h.loadEnabledFields(typeID)
 	if err != nil {
 		return false, err
 	}
-	valid := make(map[int64]bool, len(enabled))
+	byID := make(map[int64]Field, len(enabled))
 	for _, f := range enabled {
-		valid[f.ID] = true
+		byID[f.ID] = f
 	}
 	found := false
 	for key, value := range r.URL.Query() {
@@ -928,8 +930,15 @@ func (h *Entries) addFieldFilters(r *http.Request, typeID int64, where *[]string
 			continue
 		}
 		fieldID, err := strconv.ParseInt(strings.TrimPrefix(key, "f_"), 10, 64)
-		if err != nil || !valid[fieldID] {
+		if err != nil {
 			return false, fmt.Errorf("无效的筛选字段: %s", key)
+		}
+		f, ok := byID[fieldID]
+		if !ok {
+			return false, fmt.Errorf("无效的筛选字段: %s", key)
+		}
+		if !fieldFilterable(&f) {
+			return false, fmt.Errorf("字段「%s」未开放列表筛选", f.Name)
 		}
 		// 多值按 token 匹配：LIKE 通配符转义，防筛选值中的 %/_ 改变匹配语义
 		*where = append(*where, `EXISTS (SELECT 1 FROM entry_values v
@@ -939,6 +948,23 @@ func (h *Entries) addFieldFilters(r *http.Request, typeID int64, where *[]string
 		found = true
 	}
 	return found, nil
+}
+
+// fieldFilterable 字段是否可进列表筛选：config.filterable=1（迁移 0027 与
+// NormalizeConfig 保证启用字段的 config 含该键；缺键/类型未注册按关闭处理）。
+func fieldFilterable(f *Field) bool {
+	def, ok := fields.Get(f.FieldType)
+	if !ok {
+		return false
+	}
+	cfg, err := fields.ParseConfig(def, string(f.Config))
+	if err != nil {
+		return false
+	}
+	if v, _ := cfg["filterable"].(float64); v == 1 {
+		return true
+	}
+	return false
 }
 
 // loadValues 批量取字段值，聚合为 entryID → {"字段ID": 值} 的 JSON。

@@ -177,6 +177,21 @@ var listSortableParam = ConfigParam{
 	Group:   "list",
 }
 
+// listFilterableParam 公共配置项（list 组）：数据填报列表筛选栏的字段级开关
+// （0 关 / 1 开）。仅注册给存在筛选控件能力的类型（filterableByDefault）；
+// 关闭后前端筛选栏不渲染该字段，服务端 f_{field_id} 筛选同样拒绝（同口径）。
+var listFilterableParam = ConfigParam{
+	Key:     "filterable",
+	Type:    "number",
+	Control: "switch",
+	Label:   "列表可筛选",
+	Min:     fl(0),
+	Max:     fl(1),
+	Default: float64(1),
+	Group:   "list",
+	Hint:    "关闭后数据列表筛选栏不显示该字段",
+}
+
 // searchVisibleParam 公共配置项（search 组）：全局搜索的字段级可检索开关
 // （0 关 / 1 开）。默认值按类型适配（searchableByDefault），关闭后该字段值
 // 不进入 FTS 索引（写入与全量重建同口径）。
@@ -215,6 +230,15 @@ var sortableByDefault = map[string]bool{
 	"idcard": true, "number": true, "rate": true, "date": true, "datetime": true,
 	"time": true, "daterange": true, "timerange": true, "switch": true,
 	"select": true, "color": true,
+}
+
+// filterableByDefault 可进列表筛选栏的类型：值域有限、筛选语义为选项值的
+// 精确/token 匹配（单选/多选）。该 map 同时是能力声明——filterable 配置项
+// 只注册给这些类型（其余类型没有筛选控件，不注册避免「开了没反应」的
+// 迷惑项）。将来补齐人员/数字区间等筛选控件后在此追加即可（additive 演进）。
+var filterableByDefault = map[string]bool{
+	"select":      true,
+	"multiselect": true,
 }
 
 // wideByDefault 默认独占整行的类型：内容宽（长文本/富文本）或媒体/文件展示
@@ -564,6 +588,11 @@ func buildCatalog() []*FieldTypeDef {
 			se.Default = float64(0)
 		}
 		def.ConfigSchema = append(def.ConfigSchema, p, exportVisibleParam, sp, se)
+		// filterable 仅注册给可筛选类型（能力声明见 filterableByDefault）；
+		// 这些类型默认开启，与既有列表行为一致（存量由迁移 0027 补键）
+		if filterableByDefault[def.Code] {
+			def.ConfigSchema = append(def.ConfigSchema, listFilterableParam)
+		}
 		if sp, ok := printStyleByType[def.Code]; ok {
 			def.ConfigSchema = append(def.ConfigSchema, sp)
 		}

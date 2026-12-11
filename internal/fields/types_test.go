@@ -299,6 +299,70 @@ func TestMaxSelectedEnumConfig(t *testing.T) {
 	}
 }
 
+// TestFilterableConfigByType 列表筛选开关：能力声明型配置项——仅
+// filterableByDefault 中的类型（单选/多选）注册，默认 1；其余类型 schema
+// 无此键，NormalizeConfig 按未知键拒绝，ParseConfig 缺键不兜底（后端
+// fieldFilterable 按关闭处理）。
+func TestFilterableConfigByType(t *testing.T) {
+	// 可筛选类型：注册 + 默认 1 + list 分组
+	for _, code := range []string{"select", "multiselect"} {
+		d := def(t, code)
+		var p *ConfigParam
+		for i := range d.ConfigSchema {
+			if d.ConfigSchema[i].Key == "filterable" {
+				p = &d.ConfigSchema[i]
+				break
+			}
+		}
+		if p == nil {
+			t.Fatalf("类型 %s 缺少 filterable 配置项", code)
+		}
+		if p.Default != float64(1) || p.Group != "list" {
+			t.Fatalf("类型 %s filterable = def:%v group:%q, want 1/list", code, p.Default, p.Group)
+		}
+	}
+	// 其余类型一律不注册；传入该键按未知键拒绝（与 schema 驱动校验一致）
+	for _, d := range catalog {
+		if filterableByDefault[d.Code] {
+			continue
+		}
+		for _, p := range d.ConfigSchema {
+			if p.Key == "filterable" {
+				t.Fatalf("类型 %s 不应注册 filterable", d.Code)
+			}
+		}
+		if _, err := d.NormalizeConfig(json.RawMessage(`{"filterable":0}`)); err == nil {
+			t.Fatalf("类型 %s 传 filterable 应被未知键拒绝", d.Code)
+		}
+	}
+	// 可筛选类型缺省补 1；显式 0 合法保留
+	var m map[string]any
+	out, err := def(t, "select").NormalizeConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal([]byte(out), &m)
+	if m["filterable"].(float64) != 1 {
+		t.Fatalf("select filterable 默认 = %v, want 1", m["filterable"])
+	}
+	out, err = def(t, "select").NormalizeConfig(json.RawMessage(`{"filterable":0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal([]byte(out), &m)
+	if m["filterable"].(float64) != 0 {
+		t.Fatalf("select filterable 显式 0 被改写: %v", m["filterable"])
+	}
+	// ParseConfig 对缺键不兜底（text schema 无此键）——后端缺键按关闭处理
+	cfg, err := ParseConfig(def(t, "text"), `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg["filterable"]; ok {
+		t.Fatal("text ParseConfig 不应出现 filterable 键")
+	}
+}
+
 func TestStyleParamsByType(t *testing.T) {
 	// 类型级呈现选项：仅存在呈现分歧的类型注册；枚举与默认值固定
 	want := map[string]map[string]struct {

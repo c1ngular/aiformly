@@ -584,8 +584,11 @@ async function loadWorkflow(typeId) {
   }
 }
 
+// 筛选栏字段：按 config.filterable 开关（迁移 0027 + NormalizeConfig 保证
+// 可筛选类型 config 含该键，能力注册在服务端字段类型目录 filterableByDefault）；
+// 控件形态仍按 field_type 分派（下拉/级联/树选择是实现细节）
 const filterableFields = computed(() =>
-  fields.value.filter((f) => ['select', 'multiselect'].includes(f.field_type)),
+  fields.value.filter((f) => configOf(f).filterable === 1),
 )
 
 // 筛选条件变更自动查询：下拉/日期点选即触发，关键字输入走同一防抖；

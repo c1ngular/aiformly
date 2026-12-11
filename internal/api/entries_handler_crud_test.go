@@ -358,6 +358,44 @@ func TestNewEEntriesListFilters(t *testing.T) {
 	}
 }
 
+// TestEEntriesListFieldFilterableSwitch 列表筛选开关：select/multiselect 默认
+// 可筛选（config {} 经 ParseConfig 兜底 filterable=1）；显式 filterable=0 的
+// 单选字段与未注册该配置的文本字段一律 400 拒绝（与前端筛选栏渲染同口径，
+// 拒绝而非忽略，防止失效深链静默扩大结果集）。
+func TestEEntriesListFieldFilterableSwitch(t *testing.T) {
+	handle := newEEntriesDB(t)
+	h := newEEntries(t, handle)
+	admin := &middleware.User{ID: 1, Role: middleware.RoleSystemAdmin}
+
+	// 默认 config（{}）的单选字段 f3：ParseConfig 兜底 filterable=1，筛选放行
+	if got := getEListIDs(getEList(t, h, admin, "1", "?f_3=pd")); !slices.Equal(got, []int64{2}) {
+		t.Errorf("默认 config 单选筛选 = %v, want [2]", got)
+	}
+
+	// f3 显式关闭 filterable：400 拒绝
+	if _, err := handle.Exec(`UPDATE fields SET config = '{"filterable":0}' WHERE id = 3`); err != nil {
+		t.Fatal(err)
+	}
+	req := newEReq(admin, http.MethodGet, "/api/registry-types/1/entries?f_3=pd", "")
+	req.SetPathValue("id", "1")
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+	getECheck(t, rec, http.StatusBadRequest, "关闭筛选字段")
+	if !strings.Contains(rec.Body.String(), "未开放列表筛选") {
+		t.Errorf("错误文案 = %s", rec.Body.String())
+	}
+
+	// 文本字段（schema 未注册 filterable，缺键按关闭处理）：同样 400
+	req = newEReq(admin, http.MethodGet, "/api/registry-types/1/entries?f_1=x", "")
+	req.SetPathValue("id", "1")
+	rec = httptest.NewRecorder()
+	h.List(rec, req)
+	getECheck(t, rec, http.StatusBadRequest, "文本字段筛选拒绝")
+	if !strings.Contains(rec.Body.String(), "未开放列表筛选") {
+		t.Errorf("错误文案 = %s", rec.Body.String())
+	}
+}
+
 // TestNewEEntriesListScope 查看作用域：deny 403、own 强制本人过滤
 // （忽略 created_by 参数）、all/systemadmin 放行。
 func TestNewEEntriesListScope(t *testing.T) {

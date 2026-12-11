@@ -969,10 +969,10 @@ onMounted(async () => {
         <div v-if="listConfigSchema.length" class="config-card">
           <div class="config-card-title">列表设置</div>
           <div class="config-card-hint">
-            「列表可排序」决定数据填报列表该列是否显示排序箭头；单值有序类型默认开启，长文/多选/人员/富文本/上传默认关闭
+            「列表可排序」决定数据填报列表该列是否显示排序箭头；单值有序类型默认开启，长文/多选/人员/富文本/上传默认关闭。「列表可筛选」决定数据列表筛选栏是否显示该字段，仅单选/多选类型支持，默认开启
           </div>
           <template v-for="p in listConfigSchema" :key="p.key">
-            <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config">
+            <t-form-item v-if="p.control === 'switch'" :label="p.label" name="config" :help="p.hint || undefined">
               <t-switch v-model="form.config[p.key]" :custom-value="[1, 0]" />
             </t-form-item>
           </template>
