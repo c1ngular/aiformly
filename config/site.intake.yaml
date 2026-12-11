@@ -22,6 +22,10 @@ brand:                               # → app.yaml（运行配置）
   app_name: ""                       # 必填，应用内显示名（登录页/侧栏/浏览器标题）
   company: ""                        # 页脚版权；留空显示通用文案
   # logo_file: "/etc/aiformly/branding/logo.svg"   # 可选，服务器上的 Logo 路径；填写后取消注释即启用
+  # favicon_file: "/etc/aiformly/branding/favicon.svg"   # 可选，服务器上的 favicon 路径（svg/png/ico）
+  # theme: "government-red"          # 可选，界面主题预设：themes/ 下 CSS 文件名（不含扩展名，
+                                     # 官方 15 个预设见 docs/theme_design.md）；留空用内置默认，
+                                     # 非法值/缺文件运行时自动回退（init 时会对拼写做本地校验告警）
 
 license:                             # → license.yaml（licensegen 签发源）
   id: ""                             # 必填，习惯 LIC-<年份>-<序号>；先 task license:due 查占用

@@ -172,7 +172,7 @@ if [ -n "$TEMPLATE" ]; then
     [ -f "$TEMPLATE" ] || { echo "错误: intake 文件不存在: $TEMPLATE" >&2; exit 2; }
 
     # 未知键告警（防拼错被静默忽略）
-    KNOWN_KEYS="site client stage contact_name contact_email app_name company logo_file id tier seats years expires host port user ssh_key organization common_name ip_san ca_validity_years https_validity_years admin_user management_cidrs application_cidrs"
+    KNOWN_KEYS="site client stage contact_name contact_email app_name company logo_file theme favicon_file id tier seats years expires host port user ssh_key organization common_name ip_san ca_validity_years https_validity_years admin_user management_cidrs application_cidrs"
     awk '
         /^[ \t]*#/ || /^[ \t]*$/ || /^[ \t]*-/ { next }
         /^[^ \t]/ { sec = $1; sub(/:.*/, "", sec); next }
@@ -195,6 +195,8 @@ if [ -n "$TEMPLATE" ]; then
     v_appname=$(scalar2 "$TEMPLATE" brand app_name)
     v_company=$(scalar2 "$TEMPLATE" brand company)
     v_logo=$(scalar2 "$TEMPLATE" brand logo_file)
+    v_theme=$(scalar2 "$TEMPLATE" brand theme)
+    v_favicon=$(scalar2 "$TEMPLATE" brand favicon_file)
     v_id=$(scalar2 "$TEMPLATE" license id)
     v_tier=$(scalar2 "$TEMPLATE" license tier)
     v_seats=$(scalar2 "$TEMPLATE" license seats)
@@ -226,6 +228,12 @@ if [ -n "$TEMPLATE" ]; then
     case "$v_stage" in ""|prod|staging) ;; *) echo "警告: meta.stage=$v_stage 不是 prod|staging，按 prod 处理" >&2; v_stage=prod ;; esac
     echo "$v_id" | grep -qE '^LIC-[0-9]{4}-' \
         || echo "警告: license.id=$v_id 不符合习惯格式 LIC-<年份>-<序号>（不阻断）" >&2
+    # 主题预设本地可校验（themes/ 随 repo）；填错在 init 时提示而非等运行时回退
+    case "$v_theme" in
+        "") ;;
+        *) [ -f "themes/$v_theme.css" ] \
+            || echo "警告: brand.theme=$v_theme 在 themes/ 无对应文件（运行时将回退内置默认主题）" >&2 ;;
+    esac
     [ "$MISSING" = 1 ] && { echo "错误: 请补全 intake 后重试" >&2; exit 2; }
 
     # expires：显式值优先，否则按 years（缺省 1）
@@ -365,10 +373,17 @@ if [ -f config/app.yaml ]; then
     if [ -n "$TEMPLATE" ]; then
         [ -n "$v_appname" ] && patch_scalar "$ROOT/app.yaml" app name "$v_appname"
         [ -n "$v_company" ] && patch_scalar "$ROOT/app.yaml" app company "$v_company"
+        [ -n "$v_theme" ] && patch_scalar "$ROOT/app.yaml" app theme "$v_theme"
         if [ -n "$v_logo" ]; then
             tmp=$(mktemp)
             awk -v val="$v_logo" '
                 /^[ \t]*#[ \t]*logo_file:/ { match($0, /^[ \t]*/); print substr($0, 1, RLENGTH) "logo_file: \"" val "\""; next }
+                { print }' "$ROOT/app.yaml" > "$tmp" && mv "$tmp" "$ROOT/app.yaml"
+        fi
+        if [ -n "$v_favicon" ]; then
+            tmp=$(mktemp)
+            awk -v val="$v_favicon" '
+                /^[ \t]*#[ \t]*favicon_file:/ { match($0, /^[ \t]*/); print substr($0, 1, RLENGTH) "favicon_file: \"" val "\""; next }
                 { print }' "$ROOT/app.yaml" > "$tmp" && mv "$tmp" "$ROOT/app.yaml"
         fi
     fi
