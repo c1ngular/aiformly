@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/migrations"
 )
 
 func testHandle(t *testing.T) *sql.DB {
@@ -19,6 +21,31 @@ func testHandle(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { handle.Close() })
+	return handle
+}
+
+// newRestorableDB 在 path 建一个能通过严格恢复校验的库：全量迁移 + 至少
+// 一个用户与一个信息类型（verifySQLiteFile 要求 schema_migrations 可读、
+// 且 users / registry_types 非空）。
+func newRestorableDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	handle, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { handle.Close() })
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("全量迁移: %v", err)
+	}
+	seed := []string{
+		`INSERT INTO users (id, username, password_hash, display_name) VALUES (1, 'alice', 'x', '阿花')`,
+		`INSERT INTO registry_types (id, code, name) VALUES (1, 'demo', '示例类型')`,
+	}
+	for _, s := range seed {
+		if _, err := handle.Exec(s); err != nil {
+			t.Fatalf("预置数据: %v: %s", err, s)
+		}
+	}
 	return handle
 }
 
@@ -73,21 +100,12 @@ func TestListBackupsMissingDir(t *testing.T) {
 	}
 }
 
-// TestRestoreBackup 验证：备份 → 修改数据 → 恢复 → 主库文件回到备份时点。
+// TestRestoreBackup 验证：备份 → 修改数据 → 恢复 → 主库文件回到备份时点，
+// 且恢复成功后原连接池已关闭（fail-closed，不允许继续往旧 inode 写入）。
 func TestRestoreBackup(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "main.db")
-	handle, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer handle.Close()
-	if _, err := handle.Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := handle.Exec(`INSERT INTO t (v) VALUES ('v1')`); err != nil {
-		t.Fatal(err)
-	}
+	handle := newRestorableDB(t, dbPath)
 
 	cfg := config.BackupConfig{
 		Enabled:   true,
@@ -103,7 +121,7 @@ func TestRestoreBackup(t *testing.T) {
 	backupName := entries[0].Name()
 
 	// 备份后修改数据
-	if _, err := handle.Exec(`INSERT INTO t (v) VALUES ('v2')`); err != nil {
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('after', '备份后新增')`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,6 +133,10 @@ func TestRestoreBackup(t *testing.T) {
 	if !strings.HasPrefix(safety, backupPrefix) || !strings.HasSuffix(safety, ".db") {
 		t.Fatalf("安全备份名不合法: %s", safety)
 	}
+	// 恢复已关闭连接池：此后任何写入都必须失败，而不是落到已被替换的旧文件
+	if err := handle.Ping(); err == nil {
+		t.Fatal("恢复成功后原连接池应已关闭（继续写入会静默丢失）")
+	}
 
 	// 重新打开主库验证内容回到备份时点
 	reopened, err := sql.Open("sqlite", dbPath)
@@ -123,7 +145,7 @@ func TestRestoreBackup(t *testing.T) {
 	}
 	defer reopened.Close()
 	var count int
-	if err := reopened.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&count); err != nil {
+	if err := reopened.QueryRow(`SELECT COUNT(*) FROM registry_types`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -185,14 +207,7 @@ func TestRestoreBackupRejectsCorruptBackup(t *testing.T) {
 func TestRestoreBackupLeavesNoTempFile(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "main.db")
-	handle, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer handle.Close()
-	if _, err := handle.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
-		t.Fatal(err)
-	}
+	handle := newRestorableDB(t, dbPath)
 	cfg := config.BackupConfig{Enabled: true, Directory: filepath.Join(dir, "bk")}
 	if err := RunBackup(handle, cfg); err != nil {
 		t.Fatal(err)
@@ -305,5 +320,96 @@ func TestRunBackupSameSecondNoOverwrite(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("新旧备份应共存 2 个产物: %v", err)
+	}
+}
+
+// TestVerifySQLiteFileAcceptsMigratedDB 全量迁移且关键表非空的快照应通过校验。
+func TestVerifySQLiteFileAcceptsMigratedDB(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snap.db")
+	handle := newRestorableDB(t, path)
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySQLiteFile(path); err != nil {
+		t.Fatalf("合规快照应通过校验: %v", err)
+	}
+}
+
+// TestVerifySQLiteFileRejectsUnknownMigration 备份含当前二进制未内嵌的迁移
+// （来自更新的版本）时必须拒绝：旧二进制无法安全承载更新的 schema。
+func TestVerifySQLiteFileRejectsUnknownMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snap.db")
+	handle, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')), checksum TEXT)`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)`,
+		`CREATE TABLE registry_types (id INTEGER PRIMARY KEY, code TEXT)`,
+		`INSERT INTO schema_migrations (version) VALUES ('9999_from_newer_binary')`,
+		`INSERT INTO users (id, username) VALUES (1, 'alice')`,
+		`INSERT INTO registry_types (id, code) VALUES (1, 'demo')`,
+	}
+	for _, s := range stmts {
+		if _, err := handle.Exec(s); err != nil {
+			t.Fatalf("构造快照: %v: %s", err, s)
+		}
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySQLiteFile(path); err == nil {
+		t.Fatal("含未知迁移版本的快照应被拒绝")
+	}
+}
+
+// TestVerifySQLiteFileRejectsEmptyKeyTables users 为空的快照（空实例/未初始化）
+// 必须拒绝：覆盖主库等于静默清空全部业务数据。
+func TestVerifySQLiteFileRejectsEmptyKeyTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snap.db")
+	handle, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("全量迁移: %v", err)
+	}
+	if _, err := handle.Exec(`INSERT INTO registry_types (id, code, name) VALUES (1, 'demo', '示例类型')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySQLiteFile(path); err == nil {
+		t.Fatal("users 为空的快照应被拒绝")
+	}
+}
+
+// TestVerifySQLiteFileRejectsForeignKeyViolation 外键不一致的快照必须拒绝
+// （foreign_key_check 有违规行）。
+func TestVerifySQLiteFileRejectsForeignKeyViolation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snap.db")
+	handle := newRestorableDB(t, path)
+	// 关闭外键约束写入悬空引用（同连接内执行，避免连接池换连接导致 pragma 失效）
+	conn, err := handle.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(),
+		`INSERT INTO entries (id, registry_type_id, created_by, updated_by) VALUES (1, 999, 1, 1)`); err != nil {
+		t.Fatalf("写入悬空外键行: %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySQLiteFile(path); err == nil {
+		t.Fatal("外键不一致的快照应被拒绝")
 	}
 }

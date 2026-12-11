@@ -201,7 +201,7 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
 - `fields.config.max_size_mb` 字段保存时强制 ≤ 对应 kind 全局上限（fields_handler 拒绝）；
   填报保存时对照 `uploads.size` 逐文件强制（ValidateValueFull，2026-11-29 补齐此前
   「仅 schema 声明、实际未强制」的缺口）。字段级 `max_count` 1-20。
-- 存量上传的清理不靠删除端点，而靠引用扫描：记录单删/批删与编辑移除附件后自动清扫不再被引用的上传（`purgeUploads`）；表单里已上传但未随记录保存的草稿孤儿由系统维护页的 `POST /api/maintenance/uploads/purge-orphans` 按年龄护栏清扫（见 docs/maintenance_design.md §5.2）。引用扫描失败整体跳过（宁留孤儿不误删在用文件）。
+- 存量上传的清理不靠删除端点，而靠引用扫描：记录单删/批删与编辑移除附件后自动清扫不再被引用的上传（`purgeUploads`）；表单里已上传但未随记录保存的草稿孤儿由系统维护页的 `POST /api/maintenance/uploads/purge-orphans` 按年龄护栏清扫（见 docs/maintenance_design.md §5.2）。引用扫描与删行同处一个写事务，扫描/删行失败整体跳过（宁留孤儿不误删在用文件）；记录写入侧在事务内复核新增引用的附件仍存在，避免清扫与写入交叉产生悬挂引用。
 
 ### 6.3 配置
 

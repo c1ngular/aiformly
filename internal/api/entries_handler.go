@@ -361,6 +361,15 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	entryID, _ := res.LastInsertId()
 	fieldNames := fieldNamesOf(enabled)
+	// 事务已持写锁：复核本次新增引用的附件仍存在（并发孤儿清扫已提交则拒绝
+	// 写入，避免留下指向已删附件的悬挂引用）
+	if ok, err := uploadsStillExist(tx, newUploadRefs(enabled, clean, nil)); err != nil {
+		Error(w, http.StatusInternalServerError, "校验附件失败")
+		return
+	} else if !ok {
+		Error(w, http.StatusConflict, "部分附件已被清理或不存在，请重新上传后再保存")
+		return
+	}
 	for fieldID, value := range clean {
 		if _, err := tx.Exec(
 			`INSERT INTO entry_values (entry_id, field_id, value) VALUES (?, ?, ?)`,
@@ -471,6 +480,15 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fieldNames := fieldNamesOf(enabled)
+	// 事务已持写锁：复核本次新增引用的附件仍存在（并发孤儿清扫已提交则拒绝
+	// 写入，避免留下指向已删附件的悬挂引用）
+	if ok, err := uploadsStillExist(tx, newUploadRefs(enabled, clean, old)); err != nil {
+		Error(w, http.StatusInternalServerError, "校验附件失败")
+		return
+	} else if !ok {
+		Error(w, http.StatusConflict, "部分附件已被清理或不存在，请重新上传后再保存")
+		return
+	}
 	for fieldID, value := range clean {
 		if _, err := tx.Exec(
 			`INSERT INTO entry_values (entry_id, field_id, value) VALUES (?, ?, ?)`,

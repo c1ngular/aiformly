@@ -65,32 +65,51 @@ func TestParseKey(t *testing.T) {
 	}
 }
 
-func TestLoadOrCreateKey(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "backup.key")
+// TestEncryptFileMissingKeyFailsClosed 密钥文件缺失时必须失败且绝不自动
+// 生成新密钥：自动生成会让此前全部历史加密备份永久不可解密。
+func TestEncryptFileMissingKeyFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "absent.key")
+	plainPath, _ := newDPlain(t, dir, "backup-20260101T000000.db")
 
-	// 首次调用自动生成并以 hex 落盘。
-	key1, err := loadOrCreateKey(path)
-	if err != nil {
-		t.Fatalf("loadOrCreateKey: %v", err)
+	if err := encryptFile(plainPath, keyFile); err == nil {
+		t.Fatal("密钥文件缺失时加密应失败")
 	}
-	if len(key1) != 32 {
-		t.Fatalf("密钥应为 32 字节, got %d", len(key1))
+	if _, err := os.Stat(keyFile); !os.IsNotExist(err) {
+		t.Fatalf("不得自动生成密钥文件: %v", err)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	if _, err := os.Stat(plainPath); err != nil {
+		t.Errorf("加密失败时明文应保留: %v", err)
+	}
+	if _, err := os.Stat(plainPath + ".enc"); !os.IsNotExist(err) {
+		t.Error("加密失败不应产生密文")
+	}
+}
+
+// TestRunBackupMissingKeyLeavesNothing 启用加密但密钥文件缺失时 RunBackup
+// 报错，且目录内不残留明文快照（不静默降级为明文备份）。
+func TestRunBackupMissingKeyLeavesNothing(t *testing.T) {
+	handle := testHandle(t)
+	if _, err := handle.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(string(data)) != hex.EncodeToString(key1) {
-		t.Errorf("密钥文件应为 hex(key1): %q", data)
+	dir := t.TempDir()
+	bkDir := filepath.Join(dir, "bk")
+	err := RunBackup(handle, config.BackupConfig{
+		Enabled:           true,
+		Directory:         bkDir,
+		Encrypt:           true,
+		EncryptionKeyFile: filepath.Join(dir, "absent.key"),
+	})
+	if err == nil {
+		t.Fatal("密钥文件缺失时 RunBackup 应报错")
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("密钥文件权限应为 0600, got %v (err=%v)", fi.Mode().Perm(), err)
+	entries, readErr := os.ReadDir(bkDir)
+	if readErr != nil {
+		t.Fatalf("备份目录应已创建: %v", readErr)
 	}
-
-	// 再次调用读取同一密钥，不重新生成。
-	key2, err := loadOrCreateKey(path)
-	if err != nil || !bytes.Equal(key1, key2) {
-		t.Errorf("重复读取应返回同一密钥: %v", err)
+	if len(entries) != 0 {
+		t.Fatalf("加密失败不应残留任何产物: %v", entries)
 	}
 }
 
@@ -265,17 +284,7 @@ func TestCleanExpiredDefaultRetention(t *testing.T) {
 func TestRestoreBackupEncrypted(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "main.db")
-	handle, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer handle.Close()
-	if _, err := handle.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := handle.Exec(`INSERT INTO t (v) VALUES ('v1')`); err != nil {
-		t.Fatal(err)
-	}
+	handle := newRestorableDB(t, dbPath)
 
 	keyFile, _ := newDKeyFile(t)
 	cfg := config.BackupConfig{
@@ -294,7 +303,7 @@ func TestRestoreBackupEncrypted(t *testing.T) {
 	name := entries[0].Name()
 
 	// 备份后追加数据，再从加密备份恢复回快照点。
-	if _, err := handle.Exec(`INSERT INTO t (v) VALUES ('v2')`); err != nil {
+	if _, err := handle.Exec(`INSERT INTO registry_types (code, name) VALUES ('after', '备份后新增')`); err != nil {
 		t.Fatal(err)
 	}
 	safety, err := RestoreBackup(handle, cfg, dbPath, name)
@@ -311,7 +320,7 @@ func TestRestoreBackupEncrypted(t *testing.T) {
 	}
 	defer reopened.Close()
 	var n int
-	if err := reopened.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&n); err != nil {
+	if err := reopened.QueryRow(`SELECT COUNT(*) FROM registry_types`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
@@ -353,7 +362,7 @@ func TestRestoreBackupEncrypted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer check.Close()
-	if err := check.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&n); err != nil || n != 1 {
+	if err := check.QueryRow(`SELECT COUNT(*) FROM registry_types`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("恢复失败后主库不应被破坏: %v (%d)", err, n)
 	}
 
@@ -369,13 +378,7 @@ func TestRestoreBackupEncrypted(t *testing.T) {
 func TestRestoreBackupSafetyFailureNoResidue(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "main.db")
-	handle, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := handle.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
-		t.Fatal(err)
-	}
+	handle := newRestorableDB(t, dbPath)
 	cfg := config.BackupConfig{Enabled: true, Directory: filepath.Join(dir, "bk")}
 	if err := TryRunBackup(handle, cfg); err != nil {
 		t.Fatal(err)

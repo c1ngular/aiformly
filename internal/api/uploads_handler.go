@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/c1ngular/aiformly/internal/config"
+	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
 	"github.com/c1ngular/aiformly/internal/policy"
 )
@@ -408,38 +412,70 @@ func entryUploadIDs(db *sql.DB, entryIDs []int64) (map[int64]bool, error) {
 }
 
 // purgeUploads 清理不再被任何记录引用的上传：候选集中仍被引用的 id 剔除，
-// 其余删行并尽力删除磁盘文件。引用扫描或删行失败时整体跳过。
-// 调用前应先完成 entries/entry_values 的删除或更新。
+// 其余删行并尽力删除磁盘文件。
+//
+// 并发安全：引用扫描与删行必须在同一个写事务（BEGIN IMMEDIATE）内完成。
+// 否则「扫描判定无引用」与「删除行/文件」之间，另一事务可以插入新的引用，
+// 使仍在用的附件被永久删除。写锁保证引用方要么先提交（扫描能看见），
+// 要么在清扫提交后写入（其事务内的存在性复核会失败，见 uploadsStillExist）。
+// 引用扫描或删行失败时整体跳过（宁留孤儿，不误删在用文件）。
+// 磁盘文件在事务提交后删除（事务内删文件无法回滚），删除失败只记日志。
 // 返回实际清理的行数与回收的磁盘字节（跳过时为 0）。
 func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) (purged int, reclaimed int64) {
 	if len(candidates) == 0 || dir == "" {
 		return 0, 0
 	}
+	ctx := context.Background()
+	// 专用连接上显式 BEGIN IMMEDIATE：deferred 事务要先读后写，读快照之后
+	// 若有并发写入提交，写锁升级会直接失败；提前拿写锁可保证「扫描 → 删行」
+	// 之间不可能插入新引用。
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		log.Printf("孤儿上传清扫跳过（获取连接失败）: %v", err)
+		return 0, 0
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		log.Printf("孤儿上传清扫跳过（获取写锁失败）: %v", err)
+		return 0, 0
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			if _, err := conn.ExecContext(ctx, `ROLLBACK`); err != nil {
+				log.Printf("孤儿上传清扫回滚失败: %v", err)
+			}
+		}
+	}()
+
 	// 扫描全库上传类字段值，仍被引用的 id 从候选集剔除
 	typeFilter, typeArgs := uploadTypeFilter()
-	rows, err := db.Query(`
+	rows, err := conn.QueryContext(ctx, `
 		SELECT v.value FROM entry_values v
 		JOIN fields f ON f.id = v.field_id
 		WHERE `+typeFilter, typeArgs...)
 	if err != nil {
+		log.Printf("孤儿上传清扫跳过（引用扫描失败）: %v", err)
 		return 0, 0
 	}
-	keep := true
 	for rows.Next() {
 		var v string
 		if err := rows.Scan(&v); err != nil {
-			keep = false
-			break
+			rows.Close()
+			log.Printf("孤儿上传清扫跳过（引用扫描读取失败）: %v", err)
+			return 0, 0
 		}
 		for id := range uploadIDsInValue(v) {
 			delete(candidates, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		keep = false
+		rows.Close()
+		log.Printf("孤儿上传清扫跳过（引用扫描读取失败）: %v", err)
+		return 0, 0
 	}
 	rows.Close()
-	if !keep || len(candidates) == 0 {
+	if len(candidates) == 0 {
 		return 0, 0
 	}
 
@@ -448,45 +484,104 @@ func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) (purged int
 		ids = append(ids, id)
 	}
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	metaRows, err := db.Query(
+	metaRows, err := conn.QueryContext(ctx,
 		`SELECT stored_name FROM uploads WHERE id IN (`+ph+`)`, ids...)
 	if err != nil {
+		log.Printf("孤儿上传清扫跳过（读取上传记录失败）: %v", err)
 		return 0, 0
 	}
 	var stored []string
 	for metaRows.Next() {
 		var name string
-		if metaRows.Scan(&name) != nil {
+		if err := metaRows.Scan(&name); err != nil {
 			metaRows.Close()
+			log.Printf("孤儿上传清扫跳过（读取上传记录失败）: %v", err)
 			return 0, 0
 		}
 		stored = append(stored, name)
 	}
 	if err := metaRows.Err(); err != nil {
 		metaRows.Close()
+		log.Printf("孤儿上传清扫跳过（读取上传记录失败）: %v", err)
 		return 0, 0
 	}
 	metaRows.Close()
 	if len(stored) == 0 {
 		return 0, 0
 	}
-	if _, err := db.Exec(`DELETE FROM uploads WHERE id IN (`+ph+`)`, ids...); err != nil {
+	if _, err := conn.ExecContext(ctx, `DELETE FROM uploads WHERE id IN (`+ph+`)`, ids...); err != nil {
+		log.Printf("孤儿上传清扫跳过（删除上传记录失败）: %v", err)
 		return 0, 0
 	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		log.Printf("孤儿上传清扫跳过（提交失败）: %v", err)
+		return 0, 0
+	}
+	committed = true
+
+	// 行已提交，磁盘文件随后删除；失败只记日志（行已删，残留文件需人工清理）
 	for _, name := range stored {
 		// stored_name 由服务端生成，仍防御性校验防路径穿越
 		if name == "" || filepath.Base(name) != name || strings.Contains(name, `\`) {
 			continue
 		}
 		p := filepath.Join(dir, name)
+		var size int64
 		if st, err := os.Stat(p); err == nil {
-			reclaimed += st.Size()
+			size = st.Size()
 		}
-		if os.Remove(p) == nil {
-			purged++
+		if err := os.Remove(p); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				log.Printf("删除孤儿上传文件 %s 失败（上传记录已删除，文件残留需人工清理）: %v", p, err)
+			}
+			continue
 		}
+		purged++
+		reclaimed += size
 	}
 	return purged, reclaimed
+}
+
+// newUploadRefs 返回本次提交新增引用的 upload id。old 中已引用的 id 不复核：
+// 历史遗留的悬挂引用（附件早已被清）不得阻塞保存，只有本次新增的引用
+// 才要求附件仍存在。
+func newUploadRefs(enabled []Field, clean, old map[int64]string) []int64 {
+	seen := map[int64]bool{}
+	ids := []int64{}
+	for _, f := range enabled {
+		def, ok := fields.Get(f.FieldType)
+		if !ok || def.UploadKind() == "" {
+			continue
+		}
+		oldIDs := uploadIDsInValue(old[f.ID])
+		for id := range uploadIDsInValue(clean[f.ID]) {
+			if oldIDs[id] || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// uploadsStillExist 在写事务内复核 upload id 仍存在。与 purgeUploads 的
+// BEGIN IMMEDIATE 写锁配合：清扫先提交时，本次写入必须失败，而不是留下
+// 指向已删附件（行与磁盘文件都已消失）的悬挂引用。
+func uploadsStillExist(tx *sql.Tx, ids []int64) (bool, error) {
+	if len(ids) == 0 {
+		return true, nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM uploads WHERE id IN (`+ph+`)`, args...).Scan(&n); err != nil {
+		return false, err
+	}
+	return n == len(ids), nil
 }
 
 // ---------- 内部辅助 ----------

@@ -61,7 +61,7 @@ function confirmRestore(row) {
   const dialog = DialogPlugin.confirm({
     header: '确认恢复数据库',
     theme: 'warning',
-    body: `将用备份「${row.name}」整库覆盖当前数据。系统会先自动做一次安全备份，恢复完成后需重启服务生效。此操作影响所有用户数据，确定继续吗？`,
+    body: `将用备份「${row.name}」整库覆盖当前数据。系统会先校验快照并自动做一次安全备份，随后关闭数据库连接——恢复完成后所有请求都会失败，必须立即重启服务。此操作影响所有用户数据，确定继续吗？`,
     confirmBtn: { content: '确认恢复', theme: 'danger' },
     cancelBtn: '取消',
     onConfirm: async () => {
@@ -126,7 +126,7 @@ onMounted(load)
     </t-table>
 
     <t-alert theme="warning" :close-btn="false">
-      恢复会用所选备份整库覆盖当前数据（恢复前自动做安全备份），完成后必须重启服务才生效。
+      恢复会用所选备份整库覆盖当前数据（恢复前自动做安全备份），并关闭数据库连接：恢复完成后所有请求都会失败，必须立即重启服务。
       下载加密备份（.enc）后需配合原密钥文件才能解密。
     </t-alert>
   </div>

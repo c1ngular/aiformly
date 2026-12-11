@@ -396,6 +396,10 @@ func TestSystemRestoreBackup(t *testing.T) {
 	handle := newSSystemDB(t)
 	cfg := newSSystemCfg(t)
 	cfg.Audit = config.AuditConfig{} // 关审计，聚焦恢复本身
+	// 恢复前校验要求 users / registry_types 非空（空实例快照会静默清空数据）
+	if _, err := handle.Exec(`INSERT INTO registry_types (id, code, name) VALUES (1, 'demo', '示例类型')`); err != nil {
+		t.Fatalf("预置信息类型: %v", err)
+	}
 	// 先产出一份真实备份
 	if err := db.TryRunBackup(handle, cfg.Backup); err != nil {
 		t.Fatalf("预置备份: %v", err)

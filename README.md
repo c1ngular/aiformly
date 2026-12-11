@@ -139,7 +139,7 @@ task cert:rotate && task deploy:certs   # 证书轮换并推送
 ## 注意事项
 
 1. **初始密码**：首次启动引导的管理员初始密码只打印一次，登录后立即改密；`docker:reset` 会清空数据卷并重新引导。引导密码彻底丢失时可用 `go run ./cmd/reset-admin -db <库文件路径>` 重置（随机新密码打印到 stdout，密码哈希与应用同算法）。
-2. **备份与恢复**：启动即自动备份 + 周期备份；生产备份加密密钥在 `/etc/aiformly/keys/backup.key`，丢失即无法解密历史备份；**恢复备份后需重启服务生效**，且恢复会将数据库回滚到快照时点（会话/密码一并回退）。
+2. **备份与恢复**：启动即自动备份 + 周期备份；生产备份加密密钥在 `/etc/aiformly/keys/backup.key`，丢失即无法解密历史备份——密钥缺失时加密备份**直接失败**，服务绝不自动生成新密钥（否则历史备份永久不可解密）。恢复前会严格校验快照（完整性/外键/迁移版本/关键表非空）并自动做安全备份；**恢复会关闭数据库连接（此后所有请求失败），必须立即重启服务**，且恢复会将数据库回滚到快照时点（会话/密码一并回退）。
 3. **CA 轮换联动**：`cert:ca:recreate` 后必须重建 Windows CA 客户端（`build:win-clients`）并重新分发，否则客户端无法建立信任。
 4. **sudoers 白名单**：部署账号的 sudo 白名单由 `deploy:system` 安装（含 systemctl/journalctl 等），脚本升级后重跑 `deploy:system` 即可幂等更新。
 5. **Docker 构建网络**：容器运行时不需要外网。构建期需要外网的只有 `docker/Dockerfile` 的 `apk add`——该路径由 `task docker:up -- --build`（或 `docker:frontend`）触发，**Taskfile 未给它注入代理**，需自行设置 `http_proxy`/`https_proxy`（apk 只认小写环境变量）。Taskfile 内置的 `host.docker.internal:10808` 代理注入只在 `docker:build:bundle`（走 `docker/Dockerfile.release`，CA 证书从本地 golang alpine 镜像拷贝，离线可用、不跑 apk）。

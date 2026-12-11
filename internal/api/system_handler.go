@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -170,7 +171,9 @@ func (h *System) DownloadBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 // RestoreBackup POST /api/backups/{name}/restore —— 从本地备份恢复主库。
-// 成功后需重启服务才生效（响应中带提示）。
+// 恢复会先校验快照、生成安全备份，再关闭数据库连接池并原子替换主库文件
+// （见 db.RestoreBackup）：此后所有请求都会因数据库不可用而失败，
+// 必须立即重启服务。
 func (h *System) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !db.ValidBackupName(name) {
@@ -182,15 +185,22 @@ func (h *System) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "恢复失败: "+err.Error())
 		return
 	}
-	u := currentUser(r)
+	// 旧连接池已关闭：审计写入恢复后的新库（临时连接，用完即关），
+	// 保留「谁在何时用哪个快照恢复了库」的可追溯记录。
 	if h.cfg.Audit.Enabled && h.cfg.Audit.RecordDataChanges {
-		WriteAudit(h.handle, u.ID, u.Username, "backup:restore", "system",
-			"", name+",safety="+safety, clientIP(r), r.UserAgent())
+		if fresh, err := db.Open(h.cfg.Database); err != nil {
+			log.Printf("恢复后写审计失败（打开恢复后的库）: %v", err)
+		} else {
+			u := currentUser(r)
+			WriteAudit(fresh, u.ID, u.Username, "backup:restore", "system",
+				"", name+",safety="+safety, clientIP(r), r.UserAgent())
+			fresh.Close()
+		}
 	}
 	JSON(w, http.StatusOK, map[string]any{
 		"status":        "ok",
 		"safety_backup": safety,
-		"message":       "恢复完成（恢复前已自动做安全备份），请立即重启服务使新数据生效",
+		"message":       "恢复完成（恢复前已自动做安全备份）；服务已停止数据库写入，必须立即重启服务",
 	})
 }
 

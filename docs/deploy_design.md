@@ -170,9 +170,12 @@ alpine 写入 keys 卷（属主 10001:10001），全新引导零竞态；文件�
 ### 9.1 备份加密密钥（backup.key）——单点风险治理
 
 `/etc/aiformly/keys/backup.key`（每站点一份，app.yaml `backup.encryption_key_file`）丢失 =
-该站点全部历史加密备份永久不可解密。服务在密钥缺失时会**自动生成新密钥**继续写加密备份，
-并以醒目多行日志告警（`internal/db/backup.go` loadOrCreateKey）——新密钥救不回历史备份，
-看到该日志必须立即排查是误删还是全新环境。
+该站点全部历史加密备份永久不可解密。服务**不会**自动生成新密钥：启用
+`backup.encrypt` 而密钥文件缺失时，备份直接失败并报错（fail-closed，
+`internal/db/backup.go` encryptFile），明文快照随即删除——宁可不备份，
+也不静默换一把救不回历史备份的新密钥。部署新站点必须先显式生成密钥：
+
+`umask 077 && openssl rand -hex 32 > /etc/aiformly/keys/backup.key`
 
 **托管（escrow）约定**——三处分开保管，任丢其一仍可恢复：
 

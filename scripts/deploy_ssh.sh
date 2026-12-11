@@ -1464,9 +1464,10 @@ echo "   注意：本次回滚前刚生成的快照是「新 schema 库」的副
 echo "   要用的是 deploy:app 升级前生成的那一份。"
 echo "5) 需要恢复数据库时的步骤（唯一安全路径，勿手工 cp 覆盖库文件）："
 echo "   a. 登录站点管理后台 → 系统管理 → 数据库备份 → 选中升级前快照 → 恢复"
-echo "      （等价 API: POST /api/backups/<快照名>/restore；应用内 RestoreBackup 会先校验快照可用、"
-echo "        自动生成恢复前安全备份、原子替换主库并清理 -wal/-shm）"
-echo "   b. 恢复后重启服务: sudo systemctl restart $SVC_NAME"
+echo "      （等价 API: POST /api/backups/<快照名>/restore；应用内 RestoreBackup 会先严格校验快照"
+echo "        （完整性/外键/迁移版本/关键表非空）、自动生成恢复前安全备份、关闭数据库连接后"
+echo "        原子替换主库并清理 -wal/-shm——恢复完成后所有请求都会失败，属预期行为）"
+echo "   b. 恢复后立即重启服务: sudo systemctl restart $SVC_NAME"
 echo "   c. 回到 ops 机执行: task deploy:verify SITE=<站点>"
 if [ "$BK_ENCRYPT" = "true" ]; then
     echo "   手工覆盖 $DATA_DIR/aiformly.db 不可行：本站点快照已加密（backup-*.db.enc），"
