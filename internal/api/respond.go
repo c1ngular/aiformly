@@ -3,6 +3,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -26,11 +27,22 @@ func Error(w http.ResponseWriter, status int, message string) {
 	JSON(w, status, map[string]string{"error": message})
 }
 
-// Decode 严格解析 JSON 请求体（拒绝未知字段）。
+// maxJSONBody JSON 请求体硬上限。全局 body 上限（limits.max_request_body_size）
+// 必须容纳最大上传（视频 200MB 级），而 JSON 控制面接口（登录、保存配置、批量 id）
+// 用不到 1MiB——不单独收紧，等于允许未认证请求把 256MB JSON 读进内存。
+const maxJSONBody = 1 << 20
+
+// Decode 严格解析 JSON 请求体（拒绝未知字段），并按 maxJSONBody 封顶。
 func Decode(r *http.Request, dst any) error {
-	dec := json.NewDecoder(r.Body)
+	// w 传 nil：MaxBytesReader 只在 w 实现 requestTooLarger 时通知服务端关闭连接，
+	// 这里只需要读超限时返回错误。
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return fmt.Errorf("请求体超过上限（%d 字节）", maxJSONBody)
+		}
 		return fmt.Errorf("请求体格式错误: %w", err)
 	}
 	return nil

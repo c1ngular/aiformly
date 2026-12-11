@@ -22,6 +22,21 @@ import (
 // 导出记录数上限：防止无限制的全量导出拖垮内存。
 const exportMaxRows = 10000
 
+// excelSafe 中和 Excel 公式注入：以 = + - @ 或制表/回车开头的文本在 Excel/WPS
+// 里会被当成公式求值——导出文件常被转发、打开，等于把填报内容变成可执行内容
+// （如 =HYPERLINK 钓鱼、=1+1 之外的 DDE/命令执行）。前置单引号使其按纯文本处理。
+// 数值走数值分支，不受影响。
+func excelSafe(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
+}
+
 // Export 信息记录 Excel 导出 + 批量删除。
 // 导出：POST /api/registry-types/{id}/entries/export（登录即可，与查看同权限）
 //
@@ -214,6 +229,10 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 	if body.IncludeUpdated {
 		headers = append(headers, "更新人", "更新时间")
 	}
+	// 表头（字段名由管理员录入）同样过公式注入防护
+	for i := range headers {
+		headers[i] = excelSafe(headers[i])
+	}
 	if err := f.SetSheetRow(sheet, "A1", &headers); err != nil {
 		Error(w, http.StatusInternalServerError, "生成表格失败")
 		return
@@ -255,13 +274,13 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 				if n, err := strconv.ParseFloat(display, 64); err == nil {
 					_ = f.SetCellValue(sheet, cell, n)
 				} else {
-					_ = f.SetCellValue(sheet, cell, display)
+					_ = f.SetCellValue(sheet, cell, excelSafe(display))
 				}
 			case fd.FieldType == "richtext":
 				text := plainText.ReplaceAllString(display, " ")
-				_ = f.SetCellValue(sheet, cell, strings.Join(strings.Fields(text), " "))
+				_ = f.SetCellValue(sheet, cell, excelSafe(strings.Join(strings.Fields(text), " ")))
 			default:
-				_ = f.SetCellValue(sheet, cell, display)
+				_ = f.SetCellValue(sheet, cell, excelSafe(display))
 			}
 			// 导出呈现选项（export_style）：超链接 / 色块填充
 			switch {
@@ -290,21 +309,21 @@ func (h *Export) Handler(w http.ResponseWriter, r *http.Request) {
 		col := sysCol + len(exportFields)
 		if wf != nil {
 			c1, _ := excelize.CoordinatesToCellName(col+1, row+2)
-			_ = f.SetCellValue(sheet, c1, wf.Label(states[id]))
+			_ = f.SetCellValue(sheet, c1, excelSafe(wf.Label(states[id])))
 			col++
 		}
 		if body.IncludeCreated {
 			c1, _ := excelize.CoordinatesToCellName(col+1, row+2)
 			c2, _ := excelize.CoordinatesToCellName(col+2, row+2)
-			_ = f.SetCellValue(sheet, c1, creatorNames[id])
-			_ = f.SetCellValue(sheet, c2, createdAts[id])
+			_ = f.SetCellValue(sheet, c1, excelSafe(creatorNames[id]))
+			_ = f.SetCellValue(sheet, c2, excelSafe(createdAts[id]))
 			col += 2
 		}
 		if body.IncludeUpdated {
 			c1, _ := excelize.CoordinatesToCellName(col+1, row+2)
 			c2, _ := excelize.CoordinatesToCellName(col+2, row+2)
-			_ = f.SetCellValue(sheet, c1, updaterNames[id])
-			_ = f.SetCellValue(sheet, c2, updatedAts[id])
+			_ = f.SetCellValue(sheet, c1, excelSafe(updaterNames[id]))
+			_ = f.SetCellValue(sheet, c2, excelSafe(updatedAts[id]))
 		}
 	}
 	// 列宽：字段名按 8 + 表头 rune 宽度估算，避免内容挤压

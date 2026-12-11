@@ -1,8 +1,10 @@
 package api
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +36,7 @@ func TestW2AuthLoginBadRequests(t *testing.T) {
 		{"缺用户名", `{"password":"Whatever123456"}`, "用户名和密码不能为空"},
 		{"缺密码", `{"username":"alice"}`, "用户名和密码不能为空"},
 		{"空用户名", `{"username":"","password":"Whatever123456"}`, "用户名和密码不能为空"},
+		{"超大 JSON", `{"username":"alice","password":"` + strings.Repeat("x", 2<<20) + `"}`, "请求体超过上限"},
 	} {
 		rec := w2LoginRaw(a, c.body)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.msg) {
@@ -45,8 +48,8 @@ func TestW2AuthLoginBadRequests(t *testing.T) {
 	}
 }
 
-// TestW2AuthLoginDisabledUser 停用账号登录：403「账号已停用」，
-// 正确密码也不放行，不进入密码校验/不累计失败计数/不建会话。
+// TestW2AuthLoginDisabledUser 停用账号登录：与密码错误同构的 401 通用文案
+// （不泄漏「账号存在但被停用」），正确密码也不放行，不累计失败计数、不建会话。
 func TestW2AuthLoginDisabledUser(t *testing.T) {
 	handle := newUAuthDB(t)
 	hash, err := auth.HashPassword("Disabled123456", newUConfig().Security.PasswordHash)
@@ -61,8 +64,8 @@ func TestW2AuthLoginDisabledUser(t *testing.T) {
 	a := newUAuth(t, handle)
 
 	rec := newUALLogin(t, a, "carol", "Disabled123456")
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "账号已停用") {
-		t.Fatalf("停用账号应 403，得到 %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "用户名或密码错误") {
+		t.Fatalf("停用账号应 401 通用文案，得到 %d: %s", rec.Code, rec.Body.String())
 	}
 	if n := getUCount(t, handle,
 		`SELECT failed_login_attempts FROM users WHERE username = 'carol'`); n != 0 {
@@ -101,7 +104,7 @@ func TestW2AuthLoginIPRateLimit(t *testing.T) {
 }
 
 // TestW2AuthLoginAccountLockout 账号锁定：达到 max_attempts 后写 locked_until，
-// 之后即便密码正确也 401「账号已锁定」。
+// 之后即便密码正确也 401（统一文案，不泄漏锁定状态）。
 func TestW2AuthLoginAccountLockout(t *testing.T) {
 	handle := newUAuthDB(t)
 	cfg := newUConfig()
@@ -118,10 +121,70 @@ func TestW2AuthLoginAccountLockout(t *testing.T) {
 		Scan(&locked); err != nil || locked == "" {
 		t.Fatalf("两次失败后应写 locked_until: %q/%v", locked, err)
 	}
-	// 锁定期间正确密码也被拒
+	// 锁定期间正确密码也被拒（文案与密码错误一致）
 	rec := newUALLogin(t, a, "alice", uAuthOldPassword)
-	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "账号已锁定") {
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "用户名或密码错误") {
 		t.Fatalf("锁定期间登录应 401，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestW2AuthLoginLockExpiryResetsAttempts 锁定到期后清零失败计数：否则到期后
+// 任意一次失败就立刻重新锁满一个周期，攻击者每个周期试一次即可永久锁死账号。
+func TestW2AuthLoginLockExpiryResetsAttempts(t *testing.T) {
+	handle := newUAuthDB(t)
+	cfg := newUConfig()
+	cfg.Security.Login.MaxAttempts = 2
+	a := NewAuth(cfg, handle, newMeManager(t, handle))
+
+	// 锁定已过期（过去时间），计数停在上限
+	if _, err := handle.Exec(
+		`UPDATE users SET failed_login_attempts = 2, locked_until = ? WHERE id = 1`,
+		time.Now().UTC().Add(-time.Minute).Format(timeFormat)); err != nil {
+		t.Fatal(err)
+	}
+	// 一次错误密码：计数应从 1 重新开始，且不再立即锁定
+	rec := newUALLogin(t, a, "alice", "WrongPass123456")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("到期后一次失败应 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var attempts int
+	var locked sql.NullString
+	if err := handle.QueryRow(
+		`SELECT failed_login_attempts, locked_until FROM users WHERE id = 1`).
+		Scan(&attempts, &locked); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Errorf("到期后计数应重置为 1, got %d", attempts)
+	}
+	if locked.Valid && locked.String != "" {
+		t.Errorf("未达上限不应再次锁定, got %q", locked.String)
+	}
+	// 正确密码可正常登录
+	if rec := newUALLogin(t, a, "alice", uAuthOldPassword); rec.Code != http.StatusOK {
+		t.Fatalf("到期后正确密码应 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestW2AuthLoginUnknownUserThrottled 未知用户同样计入 IP 限流：否则枚举
+// 不存在的用户名永不触发限流，可无限制探测。
+func TestW2AuthLoginUnknownUserThrottled(t *testing.T) {
+	handle := newUAuthDB(t)
+	cfg := newUConfig()
+	cfg.Security.Login.RateLimit = 2
+	cfg.Security.Login.RateLimitWindow = time.Minute
+	a := NewAuth(cfg, handle, newMeManager(t, handle))
+
+	for i := 0; i < 2; i++ {
+		rec := newUALLogin(t, a, "nobody-"+strconv.Itoa(i), "Whatever123456")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("未知用户应 401, got %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	// 第 3 次（哪怕换成正确账号）已被 IP 限流拦截
+	rec := newUALLogin(t, a, "alice", uAuthOldPassword)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("未知用户探测应触发 IP 限流，得到 %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -135,7 +198,7 @@ func TestW2AuthLoginCorruptLockedUntilFailClosed(t *testing.T) {
 	a := newUAuth(t, handle)
 
 	rec := newUALLogin(t, a, "alice", uAuthOldPassword)
-	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "账号已锁定") {
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "用户名或密码错误") {
 		t.Fatalf("脏锁定时间应按锁定拒绝，得到 %d: %s", rec.Code, rec.Body.String())
 	}
 }

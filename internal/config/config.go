@@ -182,6 +182,11 @@ type HeadersConfig struct {
 	ContentTypeOptions bool   `yaml:"content_type_options"`
 	FrameOptions       string `yaml:"frame_options"`
 	ReferrerPolicy     string `yaml:"referrer_policy"`
+	// CSPEnabled 是否下发 Content-Security-Policy；nil（未配置）= 开启，
+	// 只有显式 false 才关闭（策略可用 CSP 字段覆盖，见 middleware.DefaultCSP）。
+	CSPEnabled *bool `yaml:"csp_enabled"`
+	// CSP 自定义策略；留空使用内置默认策略。
+	CSP string `yaml:"csp"`
 }
 
 type UploadConfig struct {

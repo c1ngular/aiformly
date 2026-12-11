@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/c1ngular/aiformly/internal/auth"
@@ -17,6 +18,11 @@ import (
 
 const timeFormat = "2006-01-02T15:04:05Z07:00"
 
+// authFailedMsg 所有认证失败模式统一文案：未知用户 / 密码错误 / 账号停用 /
+// 账号锁定都返回同一句 401，不泄漏「账号是否存在、是否被停用或锁定」
+// （OWASP：认证失败必须给出通用错误信息，否则就是账号枚举探针）。
+const authFailedMsg = "用户名或密码错误"
+
 // Auth 认证相关接口。
 type Auth struct {
 	cfg    *config.Config
@@ -26,6 +32,10 @@ type Auth struct {
 	// loginLimiter 登录失败限流（按 IP，security.login.rate_limit 配置；
 	// 未配置或 <=0 时为关闭状态）。与账号锁定互补，见 auth.LoginRateLimiter。
 	loginLimiter *auth.LoginRateLimiter
+	// dummyHash 未知用户时用于等价成本校验的哈希（懒生成一次），抹平
+	// 「未知用户秒回、已知用户慢回」的时序差。
+	dummyOnce sync.Once
+	dummyHash string
 }
 
 func NewAuth(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Auth {
@@ -34,6 +44,19 @@ func NewAuth(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Auth 
 		handle:       handle,
 		pm:           pm,
 		loginLimiter: auth.NewLoginRateLimiter(cfg.Security.Login.RateLimit, cfg.Security.Login.RateLimitWindow),
+	}
+}
+
+// dummyVerify 对未知用户做一次与真实校验等价成本的密码哈希计算（结果丢弃），
+// 避免响应时序成为用户名枚举探针。
+func (a *Auth) dummyVerify(password string) {
+	a.dummyOnce.Do(func() {
+		if h, err := auth.HashPassword("timing-equalizer", a.cfg.Security.PasswordHash); err == nil {
+			a.dummyHash = h
+		}
+	})
+	if a.dummyHash != "" {
+		_, _ = auth.VerifyPassword(password, a.dummyHash)
 	}
 }
 
@@ -76,9 +99,21 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		SELECT id, display_name, password_hash, status, role, failed_login_attempts, locked_until
 		FROM users WHERE username = ?`, body.Username).
 		Scan(&id, &displayName, &hash, &status, &role, &attempts, &lockedUntil)
+
+	sec := a.cfg.Security
+	ip := clientIP(r)
+	// IP 限流前置检查：已达失败上限时不再校验密码（减少无效开销与探测面）。
+	// 按 IP 判定，不泄漏任何账号状态。
+	if a.loginLimiter.Blocked(ip) {
+		Error(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
+		// 未知用户：与密码错误完全同构——计入 IP 限流 + 等价成本校验 + 同一句 401
+		a.loginLimiter.Record(ip)
+		a.dummyVerify(body.Password)
 		a.auditLoginFailed(0, body.Username, r)
-		Error(w, http.StatusUnauthorized, "用户名或密码错误")
+		Error(w, http.StatusUnauthorized, authFailedMsg)
 		return
 	}
 	if err != nil {
@@ -86,35 +121,42 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sec := a.cfg.Security
-	ip := clientIP(r)
-	// IP 限流前置检查：已达失败上限时不再校验密码（减少无效开销与探测面）
-	if a.loginLimiter.Blocked(ip) {
-		Error(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
-		return
-	}
-	if status != "active" {
-		Error(w, http.StatusForbidden, "账号已停用")
-		return
-	}
+	// 锁定状态：锁定期内一律拒绝（统一文案）；锁定已到期则清零计数，给回完整的
+	// N 次机会——否则到期后任意一次失败就立刻重新锁满一个周期，攻击者每个周期
+	// 只需试一次就能把账号永久锁死（账号锁定 DoS）。
 	if lockedUntil.Valid && lockedUntil.String != "" {
-		// 锁定时间解析失败按锁定处理（fail-closed）：该列仅由登录流程以固定
-		// 格式写入，出现非法值即数据异常；管理员重置密码可解除锁定
 		t, perr := time.Parse(timeFormat, lockedUntil.String)
 		if perr != nil {
+			// 锁定时间解析失败按锁定处理（fail-closed）：该列仅由登录流程以固定
+			// 格式写入，出现非法值即数据异常；管理员重置密码可解除锁定
 			log.Printf("账号锁定时间解析失败，按锁定处理: username=%s value=%q err=%v",
 				body.Username, lockedUntil.String, perr)
 		}
 		if perr != nil || time.Now().UTC().Before(t) {
-			Error(w, http.StatusUnauthorized, "账号已锁定，请稍后再试")
+			a.loginLimiter.Record(ip)
+			a.auditLoginFailed(id, body.Username, r)
+			Error(w, http.StatusUnauthorized, authFailedMsg)
 			return
 		}
+		attempts = 0
+		_, _ = a.handle.Exec(
+			`UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?`, id)
+	}
+	// 停用账号同样走统一文案（不泄漏「账号存在但被停用」），且不累计账号失败计数
+	if status != "active" {
+		a.loginLimiter.Record(ip)
+		a.auditLoginFailed(id, body.Username, r)
+		Error(w, http.StatusUnauthorized, authFailedMsg)
+		return
 	}
 
 	ok, err := auth.VerifyPassword(body.Password, hash)
 	if err != nil || !ok {
 		a.loginLimiter.Record(ip)
 		newAttempts := attempts + 1
+		if newAttempts > sec.Login.MaxAttempts {
+			newAttempts = sec.Login.MaxAttempts // 计数封顶，避免无意义增长
+		}
 		var locked any
 		if newAttempts >= sec.Login.MaxAttempts {
 			locked = time.Now().UTC().Add(sec.Login.LockDuration).Format(timeFormat)
@@ -123,7 +165,7 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 			UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?`,
 			newAttempts, locked, id)
 		a.auditLoginFailed(id, body.Username, r)
-		Error(w, http.StatusUnauthorized, "用户名或密码错误")
+		Error(w, http.StatusUnauthorized, authFailedMsg)
 		return
 	}
 

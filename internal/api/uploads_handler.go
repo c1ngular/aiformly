@@ -69,7 +69,26 @@ var uploadMimePrefix = map[string][]string{
 	"audio": {"audio/", "application/ogg"},
 }
 
+// headSniffer 记录写入流的前 512 字节，供 http.DetectContentType 探测内容类型。
+type headSniffer struct {
+	head []byte
+}
+
+func (s *headSniffer) Write(p []byte) (int, error) {
+	if remain := 512 - len(s.head); remain > 0 {
+		if remain > len(p) {
+			remain = len(p)
+		}
+		s.head = append(s.head, p[:remain]...)
+	}
+	return len(p), nil
+}
+
 // Create POST /api/uploads（multipart: file + kind）
+//
+// 流式逐 part 处理：kind 先到时立即按类别上限截断，超限文件不会整份落到磁盘
+// （旧实现 ParseMultipartForm 会先把整个 body 落到临时文件，再按类别判大小——
+// 攻击者用 5MB 上限的 image 类别也能把 200MB 级 body 写满磁盘）。
 func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 	up := h.cfg.Security.Upload
 	if !up.Enabled {
@@ -80,32 +99,95 @@ func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 	if up.MaxFileSize > 0 {
 		r.Body = http.MaxBytesReader(w, r.Body, int64(up.MaxFileSize)+64<<10)
 	}
-	if err := r.ParseMultipartForm(8 << 20); err != nil {
+	mr, err := r.MultipartReader()
+	if err != nil {
 		Error(w, http.StatusBadRequest, "上传请求格式错误或超过大小上限")
 		return
 	}
+
+	dir := up.Dir
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		Error(w, http.StatusInternalServerError, "创建上传目录失败")
+		return
+	}
+
+	var (
+		kind         string
+		originalName string
+		sniffed      string
+		size         int64
+		tmpName      string
+		haveFile     bool
+	)
+	// 任何失败路径都不留临时文件（改名成功后清空 tmpName）
 	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
 		}
 	}()
 
-	kind := r.FormValue("kind")
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
+		}
+		if perr != nil {
+			Error(w, http.StatusBadRequest, "上传请求格式错误或超过大小上限")
+			return
+		}
+		switch part.FormName() {
+		case "kind":
+			b, _ := io.ReadAll(io.LimitReader(part, 1024))
+			kind = strings.TrimSpace(string(b))
+		case "file":
+			if haveFile {
+				break // 忽略重复的 file part
+			}
+			haveFile = true
+			// 原始文件名快照：取路径最后一段并去除控制字符
+			originalName = sanitizeFilename(part.FileName())
+			// 类别已知则按类别上限截断，否则先按全局上限接收，循环结束后再按类别复核
+			limit := int64(up.MaxFileSize)
+			if _, ok := uploadExtWhitelist[kind]; ok {
+				if mb := int64(up.MaxSizeMB[kind]); mb > 0 {
+					limit = mb << 20
+				}
+			}
+			tmp, terr := os.CreateTemp(dir, "upload-*")
+			if terr != nil {
+				part.Close()
+				Error(w, http.StatusInternalServerError, "写入临时文件失败")
+				return
+			}
+			tmpName = tmp.Name()
+			sniff := &headSniffer{}
+			n, cerr := func() (int64, error) {
+				defer tmp.Close()
+				// 多读 1 字节用于判定超限：读到 limit+1 即停止落盘
+				return io.Copy(io.MultiWriter(tmp, sniff), io.LimitReader(part, limit+1))
+			}()
+			sniffed = http.DetectContentType(sniff.head)
+			size = n
+			if cerr != nil {
+				Error(w, http.StatusInternalServerError, "保存文件失败")
+				return
+			}
+		}
+		part.Close()
+	}
+	if kind == "" {
+		kind = strings.TrimSpace(r.URL.Query().Get("kind")) // 兼容 kind 走查询串的客户端
+	}
+
 	exts, ok := uploadExtWhitelist[kind]
 	if !ok {
 		Error(w, http.StatusBadRequest, "无效的上传类别: "+kind)
 		return
 	}
-
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	if !haveFile {
 		Error(w, http.StatusBadRequest, "缺少上传文件")
 		return
 	}
-	defer file.Close()
-
-	// 原始文件名快照：取路径最后一段并去除控制字符
-	originalName := sanitizeFilename(header.Filename)
 	if originalName == "" {
 		Error(w, http.StatusBadRequest, "文件名为空")
 		return
@@ -125,62 +207,25 @@ func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 	if maxBytes <= 0 {
 		maxBytes = int64(up.MaxFileSize)
 	}
-	if header.Size > maxBytes {
-		Error(w, http.StatusBadRequest, "文件超过大小上限")
-		return
-	}
-
-	dir := up.Dir
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		Error(w, http.StatusInternalServerError, "创建上传目录失败")
-		return
-	}
-
-	// 先写临时文件，探测内容并确认实际大小后原子改名
-	tmp, err := os.CreateTemp(dir, "upload-*")
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "写入临时文件失败")
-		return
-	}
-	tmpName := tmp.Name()
-	size, sniffed, err := func() (int64, string, error) {
-		defer tmp.Close()
-		sniff := make([]byte, 512)
-		n, _ := io.ReadFull(file, sniff)
-		head := sniff[:n]
-		if _, err := tmp.Write(head); err != nil {
-			return 0, "", err
-		}
-		n64, err := io.Copy(tmp, file)
-		return n64 + int64(n), http.DetectContentType(head), err
-	}()
-	if err != nil {
-		_ = os.Remove(tmpName)
-		Error(w, http.StatusInternalServerError, "保存文件失败")
-		return
-	}
 	if size > maxBytes {
-		_ = os.Remove(tmpName)
 		Error(w, http.StatusBadRequest, "文件超过大小上限")
 		return
 	}
 	if !sniffAllowed(kind, sniffed) {
-		_ = os.Remove(tmpName)
 		Error(w, http.StatusBadRequest, "文件内容与所选类别不符")
 		return
 	}
 
 	storedName, err := randomStoredName(ext)
 	if err != nil {
-		_ = os.Remove(tmpName)
 		Error(w, http.StatusInternalServerError, "生成文件名失败")
 		return
 	}
 	if err := os.Rename(tmpName, filepath.Join(dir, storedName)); err != nil {
-		_ = os.Remove(tmpName)
 		Error(w, http.StatusInternalServerError, "保存文件失败")
 		return
 	}
+	tmpName = "" // 已原子改名，defer 不再清理
 
 	res, err := h.handle.Exec(`
 		INSERT INTO uploads (stored_name, original_name, mime, size, kind, uploaded_by)

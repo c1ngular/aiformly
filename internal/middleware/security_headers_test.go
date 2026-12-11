@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/c1ngular/aiformly/internal/config"
@@ -38,6 +39,41 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 	if rec.Header().Get("Referrer-Policy") != "strict-origin-when-cross-origin" {
 		t.Error("应设置 Referrer-Policy")
+	}
+}
+
+// TestSecurityHeadersCSP CSP 缺省开启（nil = 未配置）：下发内置默认策略；
+// 显式 csp_enabled: false 关闭；csp 字段可整体覆盖。
+func TestSecurityHeadersCSP(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	// 未配置：下发内置策略
+	rec := runHandler(SecurityHeaders(headersCfg())(next), httptest.NewRequest("GET", "/", nil))
+	csp := rec.Header().Get("Content-Security-Policy")
+	if csp == "" {
+		t.Fatal("未配置时应下发默认 CSP")
+	}
+	for _, must := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "object-src 'none'"} {
+		if !strings.Contains(csp, must) {
+			t.Errorf("默认 CSP 应含 %q: %s", must, csp)
+		}
+	}
+
+	// 显式关闭
+	off := headersCfg()
+	no := false
+	off.Security.Headers.CSPEnabled = &no
+	rec = runHandler(SecurityHeaders(off)(next), httptest.NewRequest("GET", "/", nil))
+	if rec.Header().Get("Content-Security-Policy") != "" {
+		t.Error("csp_enabled=false 不应下发 CSP")
+	}
+
+	// 自定义策略覆盖
+	custom := headersCfg()
+	custom.Security.Headers.CSP = "default-src 'none'"
+	rec = runHandler(SecurityHeaders(custom)(next), httptest.NewRequest("GET", "/", nil))
+	if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'none'" {
+		t.Errorf("自定义 CSP = %q", got)
 	}
 }
 

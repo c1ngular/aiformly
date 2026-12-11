@@ -50,6 +50,28 @@ func getEXlsxRows(t *testing.T, rec *httptest.ResponseRecorder) [][]string {
 	return rows
 }
 
+// TestExcelSafe 公式注入中和：以 = + - @ 或制表/回车开头的文本前置单引号，
+// 其余原样；空串不动。
+func TestExcelSafe(t *testing.T) {
+	for in, want := range map[string]string{
+		"=1+1":           "'=1+1",
+		"+cmd|'/c calc'": "'+cmd|'/c calc'",
+		"-2+3":           "'-2+3",
+		"@SUM(A1)":       "'@SUM(A1)",
+		"\t=1":           "'\t=1",
+		"\r=1":           "'\r=1",
+		"普通文本":           "普通文本",
+		"":               "",
+		"https://x/y":    "https://x/y",
+		"123":            "123",
+		"值=1（等号不在首位）":    "值=1（等号不在首位）",
+	} {
+		if got := excelSafe(in); got != want {
+			t.Errorf("excelSafe(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestNewEExportSelectedExcel 导出 Excel 基本形态：响应头、表头、
 // 行数据与选项 label 映射。
 func TestNewEExportSelectedExcel(t *testing.T) {

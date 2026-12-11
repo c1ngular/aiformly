@@ -427,3 +427,47 @@ func TestUploadsContent(t *testing.T) {
 		t.Errorf("磁盘缺失应 404, got %d", rec.Code)
 	}
 }
+
+// TestUploadsCreateFileBeforeKind file part 先于 kind 到达时：先按全局上限接收，
+// 循环结束后仍按类别上限复核并拒绝（不得因字段顺序绕过类别上限），且不留临时文件。
+func TestUploadsCreateFileBeforeKind(t *testing.T) {
+	handle := newSUploadsDB(t)
+	cfg := newSUploadsCfg(t) // MaxFileSize=2MB, image=1MB
+	h := NewUploads(cfg, handle, newSUploadsPM(t, handle))
+
+	body := &bytes.Buffer{}
+	w := multipart.NewWriter(body)
+	fw, err := w.CreateFormFile("file", "big.png")
+	if err != nil {
+		t.Fatalf("创建表单文件: %v", err)
+	}
+	// PNG 头 + 1MB 填充：超过 image 1MB 上限，但低于全局 2MB
+	content := append(newSPNG(), bytes.Repeat([]byte("x"), 1<<20)...)
+	if _, err := fw.Write(content); err != nil {
+		t.Fatalf("写文件内容: %v", err)
+	}
+	if err := w.WriteField("kind", "image"); err != nil {
+		t.Fatalf("写表单字段: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("关闭 multipart: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/uploads", body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req = req.WithContext(middleware.ContextWithUser(req.Context(),
+		&middleware.User{ID: 1, Role: middleware.RoleNormal, Username: "alice"}))
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "文件超过大小上限") {
+		t.Fatalf("file 先到时仍应按类别上限拒绝, got %d: %s", rec.Code, rec.Body.String())
+	}
+	entries, err := os.ReadDir(cfg.Security.Upload.Dir)
+	if err != nil {
+		t.Fatalf("读上传目录: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("失败路径不应残留临时文件: %v", entries)
+	}
+}

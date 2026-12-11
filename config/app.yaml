@@ -108,6 +108,11 @@ security:
     content_type_options: true
     frame_options: "DENY"
     referrer_policy: "strict-origin-when-cross-origin"
+    # Content-Security-Policy：缺省开启（未写本段或未写 csp_enabled 时为 true）。
+    # 策略留空使用内置默认（脚本仅同源、样式允许内联、禁止被嵌套与插件）；
+    # 需要放宽时整体覆盖 csp，确认 UI 正常后再上线。
+    csp_enabled: true
+    # csp: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
   upload:
     enabled: true
