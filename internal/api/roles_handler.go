@@ -60,9 +60,11 @@ func NewRoles(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Role
 	return &Roles{cfg: cfg, handle: handle, pm: pm}
 }
 
-// List GET /api/roles —— 全部角色（用户表单的角色下拉与矩阵页共用）。
+// List GET /api/roles —— 角色列表（用户表单的角色下拉与矩阵页共用）。
 // 需 users.admin 或 perm_admin.admin 之一（建号要选角色、改矩阵要选行）。
-// 角色名不敏感，但列出全部角色等于暴露权限模型结构，故不做成登录即可。
+// 读侧收口 = 写权限镜像：非 systemadmin 只下发可见角色（自己 + CanGrantRole
+// 通过者），每项附 grantable 标记（自己/同级 false）供下拉过滤；列出全部
+// 角色等于暴露权限模型结构，比自身更宽或同级的角色不再随响应泄露。
 func (h *Roles) List(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	if !u.IsSystemAdmin() &&
@@ -71,7 +73,7 @@ func (h *Roles) List(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusForbidden, "没有查看角色列表的权限")
 		return
 	}
-	JSON(w, http.StatusOK, h.pm.Roles())
+	JSON(w, http.StatusOK, h.pm.VisibleRoles(u.Role))
 }
 
 // Create POST /api/roles —— 新建自定义角色。
@@ -143,6 +145,14 @@ func (h *Roles) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "角色不存在")
 		return
 	}
+	u := currentUser(r)
+	// 管理门禁与读侧可见性同源：只能管理自己可授予的角色（CanGrantRole，
+	// systemadmin 地板直通）。缺这条时 admin 可以改名比自己更宽的自建角色，
+	// 而该角色在 List/矩阵读侧并不可见——写侧必须与收口后的读侧对齐。
+	if !h.pm.CanGrantRole(u.Role, key) {
+		Error(w, http.StatusForbidden, "无权管理该角色")
+		return
+	}
 	if permissions.IsBuiltinRole(key) {
 		Error(w, http.StatusForbidden, "内置角色不可修改")
 		return
@@ -178,7 +188,6 @@ func (h *Roles) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "重载角色失败")
 		return
 	}
-	u := currentUser(r)
 	if h.cfg.Audit.Enabled {
 		WriteAudit(h.handle, u.ID, u.Username, "role:update", "roles",
 			key, body.Name, clientIP(r), r.UserAgent())
@@ -197,6 +206,14 @@ func (h *Roles) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.pm.RoleExists(key) {
 		Error(w, http.StatusNotFound, "角色不存在")
+		return
+	}
+	u := currentUser(r)
+	// 管理门禁与读侧可见性同源：只能删除自己可授予的角色（CanGrantRole，
+	// systemadmin 地板直通）。删除越宽/同级角色会连带剥夺他人权限或
+	// 静默降权其用户，与「不能授予自己没有的权限」同一防线。
+	if !h.pm.CanGrantRole(u.Role, key) {
+		Error(w, http.StatusForbidden, "无权管理该角色")
 		return
 	}
 	if permissions.IsBuiltinRole(key) {
@@ -269,7 +286,6 @@ func (h *Roles) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "重载角色失败")
 		return
 	}
-	u := currentUser(r)
 	if h.cfg.Audit.Enabled {
 		WriteAudit(h.handle, u.ID, u.Username, "role:delete", "roles",
 			key, "", clientIP(r), r.UserAgent())

@@ -38,8 +38,10 @@ type permAction struct {
 
 // Get GET /api/permissions —— 矩阵 + 目录 + 角色表。
 // controlled = 当前调用者可管辖的模块（矩阵页据此过滤可编辑的格子）。
-// 读侧收口：非 systemadmin 的 matrix 仅下发其管辖模块的格子，与 PUT 的
-// 管辖范围对齐——未管辖模块的矩阵值不随响应泄露（systemadmin 全量）。
+// 读侧收口（与写权限镜像）：非 systemadmin 时 roles = 可见角色（自己 +
+// CanGrantRole 通过者，附 grantable 标记）；matrix 行键 = 可见角色、行内
+// 格子 = 管辖模块（未管辖模块的矩阵值不随响应泄露）；目录 = 管辖模块。
+// 不可见角色的存在性与未管辖模块的取值不再泄露（systemadmin 全量）。
 func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 	catalog := []permCatalogItem{}
 	for _, m := range permissions.Catalog {
@@ -53,25 +55,42 @@ func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	u := currentUser(r)
 	matrix := h.pm.Matrix()
+	visibleRoles := h.pm.VisibleRoles(u.Role)
+	controlled := h.pm.ControlledModules(u.Role)
 	if !u.IsSystemAdmin() {
-		// Matrix() 每次返回深拷贝，可安全原地剔除未管辖模块的格子
-		allowed := make(map[string]bool, len(permissions.Catalog))
-		for _, mod := range h.pm.ControlledModules(u.Role) {
+		// Matrix() 每次返回深拷贝，可安全原地剔除不可见行与未管辖格子
+		visible := make(map[string]bool, len(visibleRoles))
+		for _, vr := range visibleRoles {
+			visible[vr.Key] = true
+		}
+		allowed := make(map[string]bool, len(controlled))
+		for _, mod := range controlled {
 			allowed[mod] = true
 		}
-		for _, cells := range matrix {
+		for role, cells := range matrix {
+			if !visible[role] {
+				delete(matrix, role)
+				continue
+			}
 			for key := range cells {
 				if mod, _, ok := permissions.ModuleAction(key); ok && !allowed[mod] {
 					delete(cells, key)
 				}
 			}
 		}
+		filtered := make([]permCatalogItem, 0, len(catalog))
+		for _, item := range catalog {
+			if allowed[item.Module] {
+				filtered = append(filtered, item)
+			}
+		}
+		catalog = filtered
 	}
 	JSON(w, http.StatusOK, map[string]any{
 		"catalog":    catalog,
 		"matrix":     matrix,
-		"roles":      h.pm.Roles(),
-		"controlled": h.pm.ControlledModules(u.Role),
+		"roles":      visibleRoles,
+		"controlled": controlled,
 	})
 }
 

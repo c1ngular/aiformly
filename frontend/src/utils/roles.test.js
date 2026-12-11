@@ -10,10 +10,10 @@ import {
 } from './roles'
 
 const apiRoles = [
-  { key: 'systemadmin', name: '系统管理员', builtin: true, sort_order: 0 },
-  { key: 'admin', name: '运营管理员', builtin: true, sort_order: 1 },
-  { key: 'normal', name: '普通用户', builtin: true, sort_order: 2 },
-  { key: 'reviewer', name: '审核员', builtin: false, sort_order: 3 },
+  { key: 'systemadmin', name: '系统管理员', builtin: true, sort_order: 0, grantable: true },
+  { key: 'admin', name: '运营管理员', builtin: true, sort_order: 1, grantable: true },
+  { key: 'normal', name: '普通用户', builtin: true, sort_order: 2, grantable: true },
+  { key: 'reviewer', name: '审核员', builtin: false, sort_order: 3, grantable: false },
 ]
 
 beforeEach(() => setRoles([]))
@@ -22,8 +22,12 @@ describe('setRoles', () => {
   it('写入并规范化角色表，非法项被丢弃', () => {
     setRoles([...apiRoles, null, { name: '无 key' }, { key: 'x' }])
     expect(rolesState.list.map((r) => r.key)).toEqual(['systemadmin', 'admin', 'normal', 'reviewer', 'x'])
-    // 缺 name 回退 key，sort_order 数值化
-    expect(rolesState.list[4]).toEqual({ key: 'x', name: 'x', builtin: false, sort_order: 0 })
+    // 缺 name 回退 key，sort_order 数值化，grantable 布尔化（未下发按 false）
+    expect(rolesState.list[4]).toEqual({
+      key: 'x', name: 'x', builtin: false, sort_order: 0, grantable: false,
+    })
+    expect(rolesState.list[3]).toMatchObject({ key: 'reviewer', grantable: false })
+    expect(rolesState.list[0]).toMatchObject({ key: 'systemadmin', grantable: true })
   })
 
   it('非数组入参清空角色表', () => {

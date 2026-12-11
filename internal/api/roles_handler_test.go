@@ -83,19 +83,19 @@ func newRoMustCreate(t *testing.T, h *Roles, u *middleware.User, key, name strin
 	}
 }
 
-// getRoRoleNames 解析 List 响应为 key → name。
-func getRoRoleNames(t *testing.T, w *httptest.ResponseRecorder) map[string]string {
+// getRoRoleNames 解析 List 响应为 key → {name, grantable}（VisibleRole 形状）。
+func getRoRoleNames(t *testing.T, w *httptest.ResponseRecorder) map[string]permissions.VisibleRole {
 	t.Helper()
 	if w.Code != http.StatusOK {
 		t.Fatalf("List 应 200，得到 %d: %s", w.Code, w.Body.String())
 	}
-	var list []permissions.Role
+	var list []permissions.VisibleRole
 	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
 		t.Fatalf("解析角色列表: %v", err)
 	}
-	out := map[string]string{}
+	out := map[string]permissions.VisibleRole{}
 	for _, r := range list {
-		out[r.Key] = r.Name
+		out[r.Key] = r
 	}
 	return out
 }
@@ -454,13 +454,29 @@ func TestRoRolesListGating(t *testing.T) {
 		t.Errorf("匿名列表 = %d, want 403", w.Code)
 	}
 
-	// admin 种子 users.admin=allow → 200，且含 3 内置 + 1 自定义
+	// admin：可见 = 自己（grantable=false）+ 可授予的 normal/reviewer；
+	// systemadmin 越宽不可见（读侧收口 = 写权限镜像）
 	names := getRoRoleNames(t, getRoRolesCall(t, h, h.List, http.MethodGet, "/api/roles", "", newRoOps(), ""))
-	if len(names) != 4 || names["systemadmin"] == "" || names["admin"] == "" ||
-		names["normal"] == "" || names["reviewer"] != "审核员" {
-		t.Errorf("admin 列表 = %v, want 3 内置 + reviewer", names)
+	if len(names) != 3 || names["admin"].Name == "" || names["normal"].Name == "" ||
+		names["reviewer"].Name != "审核员" {
+		t.Errorf("admin 列表 = %v, want admin/normal/reviewer（不含 systemadmin）", names)
 	}
-	// systemadmin 直通
+	if _, ok := names["systemadmin"]; ok {
+		t.Errorf("admin 列表不应含 systemadmin（越宽角色不可见）: %v", names)
+	}
+	if names["admin"].Grantable || !names["normal"].Grantable || !names["reviewer"].Grantable {
+		t.Errorf("grantable 标记 = %v, want 自己 false、下级 true", names)
+	}
+	// systemadmin 直通：全部角色可见且全部 grantable（含自己，地板特权）
+	sysList := getRoRoleNames(t, getRoRolesCall(t, h, h.List, http.MethodGet, "/api/roles", "", newRoSys(), ""))
+	if len(sysList) != 4 {
+		t.Errorf("systemadmin 列表数 = %d, want 4", len(sysList))
+	}
+	for key, r := range sysList {
+		if !r.Grantable {
+			t.Errorf("systemadmin 列表 %s grantable 应为 true（地板全量）, got %v", key, sysList)
+		}
+	}
 	if w := getRoRolesCall(t, h, h.List, http.MethodGet, "/api/roles", "", newRoSys(), ""); w.Code != http.StatusOK {
 		t.Errorf("systemadmin 列表 = %d, want 200", w.Code)
 	}
@@ -516,5 +532,65 @@ func TestRoTypeConfigReferencesRole(t *testing.T) {
 			t.Errorf("%s: typeConfigReferencesRole(%q, %q) = %v, want %v",
 				c.name, c.cfg, c.role, got, c.want)
 		}
+	}
+}
+
+// TestRoRolesManageGate 非 systemadmin 只能管理自己可授予的角色
+// （CanGrantRole 门禁，与读侧可见性同源）：改名/删除越宽角色 403；
+// 自己所属的内置角色走门禁 403（先于「内置角色不可修改」）；
+// 可授予的下级角色改名/删除正常放行。
+func TestRoRolesManageGate(t *testing.T) {
+	handle := newRoRolesDB(t)
+	h := newRoRoles(t, handle)
+	newRoMustCreate(t, h, newRoOps(), "reviewer", "审核员")
+	// 越宽角色：持有 admin 没有的 system.admin
+	if _, err := handle.Exec(`INSERT INTO roles (key, name, builtin, sort_order)
+		VALUES ('supervisor', '超级审核', 0, 9)`); err != nil {
+		t.Fatalf("建越宽角色: %v", err)
+	}
+	if _, err := handle.Exec(`INSERT INTO role_module_permissions (role, module, action, value)
+		VALUES ('supervisor', 'system', 'admin', 'allow')`); err != nil {
+		t.Fatalf("写矩阵: %v", err)
+	}
+	if err := h.pm.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	ops := newRoOps()
+
+	// 改名越宽角色 → 403 无权管理
+	w := getRoRolesCall(t, h, h.Update, http.MethodPut, "/api/roles/supervisor", "supervisor",
+		ops, `{"name":"改名"}`)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "无权管理该角色") {
+		t.Errorf("改名越宽角色 = %d %s, want 403 含「无权管理该角色」", w.Code, w.Body.String())
+	}
+	// 删除越宽角色 → 403 无权管理
+	w = getRoRolesCall(t, h, h.Delete, http.MethodDelete, "/api/roles/supervisor", "supervisor",
+		ops, "")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "无权管理该角色") {
+		t.Errorf("删除越宽角色 = %d %s, want 403 含「无权管理该角色」", w.Code, w.Body.String())
+	}
+	// 改名自己所属的内置角色 → CanGrantRole(自己,自己)=false，门禁先于内置检查
+	w = getRoRolesCall(t, h, h.Update, http.MethodPut, "/api/roles/admin", "admin",
+		ops, `{"name":"改名"}`)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "无权管理该角色") {
+		t.Errorf("改名自己所属角色 = %d %s, want 403 含「无权管理该角色」", w.Code, w.Body.String())
+	}
+	// 失败分支不写审计（基线已有 1 条 role:create）
+	if n := getUCount(t, handle, `SELECT COUNT(*) FROM audit_logs WHERE action LIKE 'role:%'`); n != 1 {
+		t.Errorf("被拒请求不应写审计, got %d, want 1（仅 role:create）", n)
+	}
+	// 可授予的下级角色（reviewer 全 deny，admin 严格更宽）改名/删除放行
+	w = getRoRolesCall(t, h, h.Update, http.MethodPut, "/api/roles/reviewer", "reviewer",
+		ops, `{"name":"审核员甲"}`)
+	if w.Code != http.StatusOK {
+		t.Errorf("改名下级角色 = %d %s, want 200", w.Code, w.Body.String())
+	}
+	w = getRoRolesCall(t, h, h.Delete, http.MethodDelete, "/api/roles/reviewer", "reviewer",
+		ops, "")
+	if w.Code != http.StatusOK {
+		t.Errorf("删除下级角色 = %d %s, want 200", w.Code, w.Body.String())
+	}
+	if n := getUCount(t, handle, `SELECT COUNT(*) FROM audit_logs WHERE action LIKE 'role:%'`); n != 3 {
+		t.Errorf("role:* 审计条数 = %d, want 3（1 创建 + 1 改名 + 1 删除）", n)
 	}
 }

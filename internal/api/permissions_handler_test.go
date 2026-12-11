@@ -56,6 +56,11 @@ type getUPermGetResp struct {
 	} `json:"catalog"`
 	Matrix     map[string]map[string]string `json:"matrix"`
 	Controlled []string                     `json:"controlled"`
+	Roles      []struct {
+		Key       string `json:"key"`
+		Name      string `json:"name"`
+		Grantable bool   `json:"grantable"`
+	} `json:"roles"`
 }
 
 // getUPermGet 调用权限矩阵 Get 并解析响应。
@@ -95,6 +100,15 @@ func getUPermControlled(resp getUPermGetResp, module string) bool {
 	return false
 }
 
+// getUPermRoleKeys 响应 roles 字段的 key → grantable 集合。
+func getUPermRoleKeys(resp getUPermGetResp) map[string]bool {
+	out := make(map[string]bool, len(resp.Roles))
+	for _, r := range resp.Roles {
+		out[r.Key] = r.Grantable
+	}
+	return out
+}
+
 // TestUPermissionsGetSystemAdmin 系统管理员：全模块可管辖、矩阵含 admin/user 两行、目录完整。
 func TestUPermissionsGetSystemAdmin(t *testing.T) {
 	handle := newUPermDB(t)
@@ -128,6 +142,23 @@ func TestUPermissionsGetSystemAdmin(t *testing.T) {
 				t.Errorf("entries 动作数 = %d, want 5", len(item.Items))
 			}
 			break
+		}
+	}
+	// roles = 全部可见角色（systemadmin 地板全量可见），且全部 grantable
+	roleGrantable := getUPermRoleKeys(resp)
+	if len(roleGrantable) != 3 {
+		t.Errorf("roles 数 = %d, want 3", len(roleGrantable))
+	}
+	for _, key := range []string{"systemadmin", "admin", "normal"} {
+		g, ok := roleGrantable[key]
+		if !ok || !g {
+			t.Errorf("systemadmin 视角 roles 应含 %s 且 grantable=true, got %v", key, roleGrantable)
+		}
+	}
+	// matrix 行键 ⊆ 可见角色
+	for role := range resp.Matrix {
+		if _, ok := roleGrantable[role]; !ok {
+			t.Errorf("矩阵行 %s 不在 roles 可见集合中", role)
 		}
 	}
 }
@@ -167,6 +198,37 @@ func TestUPermissionsGetAdminView(t *testing.T) {
 				strings.HasPrefix(key, permissions.ModuleBackups+".") {
 				t.Errorf("admin 视角矩阵 %s 行含未管辖模块格子 %s", role, key)
 			}
+		}
+	}
+	// 读侧收口 = 写权限镜像：roles = 可见角色（自己 grantable=false + 可授予的
+	// normal grantable=true）；systemadmin 越宽不可见；matrix 行键 ⊆ 可见集合。
+	roleGrantable := getUPermRoleKeys(resp)
+	if len(roleGrantable) != 2 {
+		t.Errorf("admin 视角 roles 数 = %d, want 2（自己 + normal）: %v",
+			len(roleGrantable), roleGrantable)
+	}
+	if g, ok := roleGrantable["admin"]; !ok || g {
+		t.Errorf("admin 视角应含自己且 grantable=false, got %v", roleGrantable)
+	}
+	if g, ok := roleGrantable["normal"]; !ok || !g {
+		t.Errorf("admin 视角应含可授予的 normal 且 grantable=true, got %v", roleGrantable)
+	}
+	if _, ok := roleGrantable["systemadmin"]; ok {
+		t.Error("admin 视角 roles 不应含 systemadmin（越宽角色不可见）")
+	}
+	for role := range resp.Matrix {
+		if _, ok := roleGrantable[role]; !ok {
+			t.Errorf("admin 视角矩阵行 %s 不在 roles 可见集合中", role)
+		}
+	}
+	// 目录 = 管辖模块：type_admin/system/backups 不再下发定义
+	if len(resp.Catalog) != len(resp.Controlled) {
+		t.Errorf("目录模块数 = %d, want %d（与 controlled 对齐）",
+			len(resp.Catalog), len(resp.Controlled))
+	}
+	for _, item := range resp.Catalog {
+		if !getUPermControlled(resp, item.Module) {
+			t.Errorf("目录含未管辖模块 %s", item.Module)
 		}
 	}
 }

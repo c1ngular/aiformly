@@ -146,6 +146,39 @@ func (m *Manager) CanGrantRole(actorRole, targetRole string) bool {
 	return !identical
 }
 
+// VisibleRole 可见角色：内嵌 Role（JSON 序列化字段平铺，兼容原响应形状）+
+// grantable 标记。
+type VisibleRole struct {
+	Role
+	// Grantable 该角色是否可被 actor 授予/管理：非 systemadmin 时等于
+	// CanGrantRole(actor, key)（自己与同级恒 false）；systemadmin 地板恒 true。
+	Grantable bool `json:"grantable"`
+}
+
+// VisibleRoles actor 视角下的角色列表（读侧收口 = 写权限镜像）：
+// 可见 = 自己 ∪ CanGrantRole 通过的角色；grantable = CanGrantRole(actor, key)
+// （排除自己与同级——同级授予等于允许自我复制账号）。systemadmin 为地板：
+// 可见全部且全部可授予（含自己，把账号提升为 systemadmin 属地板特权）。
+// 比自身更宽或同级的角色不随响应泄露；顺序沿用 Roles() 的 sort_order 排序。
+// 角色下拉与矩阵页据此渲染，与写侧（users / roles / permissions 接口的
+// CanGrantRole 门禁）同源，不引入第二套层级规则。
+func (m *Manager) VisibleRoles(actor string) []VisibleRole {
+	roles := m.Roles()
+	out := make([]VisibleRole, 0, len(roles))
+	for _, r := range roles {
+		if actor == RoleSystemAdmin {
+			out = append(out, VisibleRole{Role: r, Grantable: true})
+			continue
+		}
+		grantable := m.CanGrantRole(actor, r.Key)
+		if r.Key != actor && !grantable {
+			continue // 不可见：既非自己，也非自己可授予的下级
+		}
+		out = append(out, VisibleRole{Role: r, Grantable: grantable})
+	}
+	return out
+}
+
 // Access 生效值：systemadmin（与授权校验关闭态）为代码地板全量；
 // 其余角色按矩阵取值，未配置的格子回退种子缺省值（deny-by-default）。
 // 地板取值：作用域型动作（含 own/all 取值域）返回 all，开关型返回 allow。

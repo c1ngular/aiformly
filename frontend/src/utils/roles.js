@@ -23,7 +23,9 @@ export const BUILTIN_ROLE_THEMES = {
 // 角色表缓存（按 sort_order 升序，服务端已排序；setRoles 保持原顺序）
 export const rolesState = reactive({ list: [] })
 
-// setRoles 写入角色表（GET /api/roles 或 GET /api/permissions 的 roles 字段）
+// setRoles 写入角色表（GET /api/roles 或 GET /api/permissions 的 roles 字段）。
+// grantable = 服务端「可授予」标记（CanGrantRole 镜像）：用户管理下拉据此过滤；
+// 未下发该字段的旧响应按 false 处理（标签渲染不受影响）。
 export function setRoles(list) {
   rolesState.list = Array.isArray(list)
     ? list
@@ -33,6 +35,7 @@ export function setRoles(list) {
           name: r.name || r.key,
           builtin: !!r.builtin,
           sort_order: Number(r.sort_order) || 0,
+          grantable: !!r.grantable,
         }))
     : []
   return rolesState.list

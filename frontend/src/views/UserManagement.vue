@@ -52,10 +52,13 @@ const { can } = usePermissions()
 const canManage = computed(() => can('users', 'admin'))
 
 // 角色下拉来自 GET /api/roles（服务端要求 users.admin 或 perm_admin.admin 之一）：
-// 角色可由部署自建，不再是写死的三选一。能否分配某角色由服务端按
-// 「不能授予自己没有的权限」判定（400 角色不存在 / 403 无权分配该角色）。
+// 角色可由部署自建，不再是写死的三选一。列表本身已按读侧收口下发（可见 =
+// 自己 ∪ 可授予者），下拉再按 grantable 过滤——自己所属/同级/越宽的角色
+// 不可分配（与服务端 CanGrantRole 门禁同源，403 兜底）。
 const { roles, loadRoles } = useRoles()
-const roleOptions = computed(() => roles.value.map((r) => ({ value: r.key, label: r.name })))
+const roleOptions = computed(() =>
+  roles.value.filter((r) => r.grantable).map((r) => ({ value: r.key, label: r.name })),
+)
 const roleTip = computed(() =>
   roleOptions.value.length ? '' : '无法获取角色列表（需要用户管理或权限管理权限）',
 )

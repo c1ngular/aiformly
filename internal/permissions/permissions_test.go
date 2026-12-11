@@ -465,6 +465,91 @@ func TestCanGrantRoleSameLevelBlock(t *testing.T) {
 	}
 }
 
+// TestVisibleRoles 可见角色列表：可见 = 自己 ∪ 可授予者，grantable 与
+// CanGrantRole 同源；systemadmin 地板全量可见且全部可授予。
+func TestVisibleRoles(t *testing.T) {
+	handle := newTestDB(t)
+	// reviewer：admin 的严格子集；admin_clone：与 admin 权限集合完全相同
+	newCustomRole(t, handle, "reviewer", map[string]string{
+		ModuleEntries + ".view":        ValueAll,
+		ModuleEntries + ".create":      ValueDeny,
+		ModuleEntries + ".update":      ValueDeny,
+		ModuleEntries + ".delete":      ValueDeny,
+		ModuleEntries + ".export":      ValueAllow,
+		ModuleWorkflow + ".transition": ValueAllow,
+	})
+	clone := map[string]string{}
+	for _, mod := range Catalog {
+		for _, a := range mod.Actions {
+			clone[mod.Name+"."+a.Name] = DefaultValue(RoleAdmin, mod.Name, a.Name)
+		}
+	}
+	newCustomRole(t, handle, "admin_clone", clone)
+
+	pm, err := NewManager(handle)
+	if err != nil {
+		t.Fatalf("加载: %v", err)
+	}
+
+	// admin 视角：自己（grantable=false）+ normal/reviewer（grantable=true）；
+	// systemadmin（越宽）与 admin_clone（同级同权限）不可见。
+	visible := map[string]bool{}
+	grantable := map[string]bool{}
+	for _, vr := range pm.VisibleRoles(RoleAdmin) {
+		visible[vr.Key] = true
+		grantable[vr.Key] = vr.Grantable
+	}
+	for _, key := range []string{RoleAdmin, RoleNormal, "reviewer"} {
+		if !visible[key] {
+			t.Errorf("admin 视角应含 %s, got %v", key, visible)
+		}
+	}
+	for _, key := range []string{RoleSystemAdmin, "admin_clone"} {
+		if visible[key] {
+			t.Errorf("admin 视角不应含 %s（越宽/同级同权限的角色不可见）", key)
+		}
+	}
+	if grantable[RoleAdmin] {
+		t.Error("自己所属角色 grantable 应为 false（同级授予 = 自我复制）")
+	}
+	if !grantable[RoleNormal] || !grantable["reviewer"] {
+		t.Errorf("下级角色 grantable 应为 true: normal=%v reviewer=%v",
+			grantable[RoleNormal], grantable["reviewer"])
+	}
+
+	// normal 视角：自己（不可授予）+ reviewer（种子覆盖其全部非 deny 格子，
+	// 可授予）；admin/admin_clone（越宽或同级同权限）与 systemadmin 不可见。
+	normalRoles := pm.VisibleRoles(RoleNormal)
+	nVisible := map[string]bool{}
+	nGrantable := map[string]bool{}
+	for _, vr := range normalRoles {
+		nVisible[vr.Key] = true
+		nGrantable[vr.Key] = vr.Grantable
+	}
+	if !nVisible[RoleNormal] || nGrantable[RoleNormal] {
+		t.Errorf("normal 视角应含自己且 grantable=false, got %v", nGrantable)
+	}
+	if !nVisible["reviewer"] || !nGrantable["reviewer"] {
+		t.Errorf("normal 视角应含可授予的 reviewer, got %v", nGrantable)
+	}
+	for _, key := range []string{RoleAdmin, "admin_clone", RoleSystemAdmin} {
+		if nVisible[key] {
+			t.Errorf("normal 视角不应含 %s（越宽/同级/systemadmin 地板）", key)
+		}
+	}
+
+	// systemadmin 视角：全部可见且全部可授予（含自己，地板特权）
+	sysRoles := pm.VisibleRoles(RoleSystemAdmin)
+	if len(sysRoles) != 5 {
+		t.Fatalf("systemadmin 视角色数 = %d, want 5（3 内置 + 2 自建）", len(sysRoles))
+	}
+	for _, vr := range sysRoles {
+		if !vr.Grantable {
+			t.Errorf("systemadmin 视角 %s grantable 应为 true（地板全量）", vr.Key)
+		}
+	}
+}
+
 // TestSnapshotIncludesDisabledAndArchivedTypes 快照不过滤 enabled/archived：
 // 停用与归档类型的类型级覆盖仍须下发，否则前端回落模块级（偏宽），
 // 与服务端按覆盖拦截不一致。
