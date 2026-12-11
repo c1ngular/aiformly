@@ -128,6 +128,11 @@ func TestPurgeUploadsSkipsWhileReferenceInFlight(t *testing.T) {
 	if _, err := tx.Exec(`INSERT INTO entry_values (entry_id, field_id, value) VALUES (2, 10, '1')`); err != nil {
 		t.Fatal(err)
 	}
+	// 引用表与字段值同事务写入（生产由 entries 创建/更新维护）
+	if _, err := tx.Exec(
+		`INSERT INTO entry_upload_refs (upload_id, entry_id, field_id) VALUES (1, 2, 10)`); err != nil {
+		t.Fatal(err)
+	}
 
 	purged, reclaimed := purgeUploads(handle, dir, map[int64]bool{1: true})
 	if purged != 0 || reclaimed != 0 {

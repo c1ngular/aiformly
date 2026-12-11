@@ -1,7 +1,6 @@
 package api
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/c1ngular/aiformly/internal/fields"
@@ -49,24 +48,29 @@ func TestUploadIDsInValue(t *testing.T) {
 	}
 }
 
-// TestUploadTypeFilter 上传类字段过滤子句与字段注册表一致。
-func TestUploadTypeFilter(t *testing.T) {
-	filter, args := uploadTypeFilter()
-	want := []string{"image", "video", "audio", "document", "archive"}
-	if len(args) != len(want) {
-		t.Fatalf("参数个数 %d, want %d", len(args), len(want))
-	}
-	for i, c := range want {
-		if args[i] != c {
-			t.Errorf("args[%d] = %v, want %s", i, args[i], c)
+// TestUploadFieldTypesMatchMigration 上传类字段类型集合必须与迁移 0029
+// 硬编码的回填清单一致（entry_upload_refs 的回填与维护都依赖它）：
+// 注册表新增上传类类型时须同步迁移，否则存量引用会漏建。
+func TestUploadFieldTypesMatchMigration(t *testing.T) {
+	want := map[string]bool{"image": true, "video": true, "audio": true, "document": true, "archive": true}
+	got := map[string]bool{}
+	for _, def := range fields.Catalog() {
+		if def.UploadKind() != "" {
+			got[def.Code] = true
 		}
-		// 与字段注册表交叉验证：这些 code 必须真实存在且为上传类
-		def, ok := fields.Get(c)
+	}
+	for code := range want {
+		if !got[code] {
+			t.Errorf("注册表缺少迁移 0029 清单里的上传类类型 %s", code)
+		}
+	}
+	for code := range got {
+		if !want[code] {
+			t.Errorf("注册表新增了上传类类型 %s：须同步迁移 0029 的回填清单", code)
+		}
+		def, ok := fields.Get(code)
 		if !ok || def.UploadKind() == "" {
-			t.Errorf("code %s 不在注册表或非上传类", c)
+			t.Errorf("code %s 不在注册表或非上传类", code)
 		}
-	}
-	if !strings.Contains(filter, "field_type IN") {
-		t.Errorf("过滤子句异常: %q", filter)
 	}
 }

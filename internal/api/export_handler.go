@@ -446,6 +446,18 @@ func (h *Export) BatchDelete(w http.ResponseWriter, r *http.Request) {
 			_ = tx.Rollback()
 		}
 	}()
+	// 附件引用行与记录同事务清理（迁移 0029；生产另有外键级联兜底，
+	// 显式删除让行为不依赖 foreign_keys 开关）
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(valid)), ",")
+	args := make([]any, len(valid))
+	for i, id := range valid {
+		args[i] = id
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM entry_upload_refs WHERE entry_id IN (`+ph+`)`, args...); err != nil {
+		Error(w, http.StatusInternalServerError, "删除失败")
+		return
+	}
 	for _, id := range valid {
 		if _, err := tx.Exec(`DELETE FROM entries WHERE id = ?`, id); err != nil {
 			Error(w, http.StatusInternalServerError, "删除失败")

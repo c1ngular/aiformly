@@ -52,6 +52,9 @@ func newPolicyFixture(t *testing.T) (*Policy, *sql.DB) {
 			(40, 4, 1, 1, datetime('now'), datetime('now'))`,
 		`INSERT INTO entry_values (entry_id, field_id, value) VALUES
 			(10, 1, '100'), (20, 2, '101'), (30, 3, '102'), (40, 4, '104')`,
+		// 附件引用表与 entry_values 同步（生产由 entries 创建/更新同事务维护）
+		`INSERT INTO entry_upload_refs (upload_id, entry_id, field_id) VALUES
+			(100, 10, 1), (101, 20, 2), (102, 30, 3), (104, 40, 4)`,
 		`INSERT INTO uploads (id, stored_name, original_name, mime, size, kind, uploaded_by) VALUES
 			(100, 'a.png', 'a.png', 'image/png', 1, 'image', 1),
 			(101, 'b.png', 'b.png', 'image/png', 1, 'image', 1),

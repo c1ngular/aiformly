@@ -394,22 +394,12 @@ func (h *Uploads) Content(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
 
-// ---------- 孤儿上传清理 ----------
+// ---------- 附件引用表（迁移 0029）与孤儿上传清理 ----------
 
 // 填报值里只存 upload id（逗号分隔，无外键），删除记录或更新附件不会
 // 级联到 uploads；此处提供引用判定 + 清理。策略：宁留孤儿，不误删在用文件。
-
-// uploadTypeFilter 上传类字段类型的 SQL 条件与参数（与字段注册表一致，
-// 避免把 user 等同为逗号分隔数字的字段值误认成 upload id）。
-// 类型集合的唯一实现在 internal/policy.UploadFieldTypes（附件访问校验与
-// 孤儿清扫共用），此处只做 SQL 片段包装。
-func uploadTypeFilter() (string, []any) {
-	in, args := policy.UploadFieldTypes()
-	if in == "" {
-		return "1=0", nil // 注册表无上传类字段：条件恒假，宁留孤儿不误删
-	}
-	return "f.field_type IN (" + in + ")", args
-}
+// 引用关系已归一化到 entry_upload_refs（记录创建/更新同事务维护，记录/字段
+// 删除靠外键级联），判定与清扫都走索引，不再扫描 entry_values。
 
 // uploadIDsInValue 解析上传类字段值（逗号分隔 upload id 串）。
 func uploadIDsInValue(v string) map[int64]bool {
@@ -422,36 +412,56 @@ func uploadIDsInValue(v string) map[int64]bool {
 	return ids
 }
 
-// entryUploadIDs 取若干信息记录在上传类字段值中引用的 upload id 集合
-// （删除记录前调用，用于删除后判定孤儿上传）。
+// replaceUploadRefs 在写事务内按本次提交重写该记录的附件引用：先删该记录
+// 「启用字段」上的旧引用（与 entry_values 的删除范围一致），再写入新引用。
+// 记录/字段删除靠外键级联；停用字段的存量值与引用保持不动。
+func replaceUploadRefs(tx *sql.Tx, entryID, typeID int64, enabled []Field, clean map[int64]string) error {
+	if _, err := tx.Exec(`
+		DELETE FROM entry_upload_refs WHERE entry_id = ?
+		  AND field_id IN (SELECT id FROM fields WHERE registry_type_id = ? AND enabled = 1)`,
+		entryID, typeID); err != nil {
+		return err
+	}
+	for _, f := range enabled {
+		def, ok := fields.Get(f.FieldType)
+		if !ok || def.UploadKind() == "" {
+			continue
+		}
+		for id := range uploadIDsInValue(clean[f.ID]) {
+			if _, err := tx.Exec(
+				`INSERT OR IGNORE INTO entry_upload_refs (upload_id, entry_id, field_id) VALUES (?, ?, ?)`,
+				id, entryID, f.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// entryUploadIDs 取若干信息记录引用的 upload id 集合（删除记录前调用，
+// 用于删除后判定孤儿上传）。
 func entryUploadIDs(db *sql.DB, entryIDs []int64) (map[int64]bool, error) {
 	out := map[int64]bool{}
 	if len(entryIDs) == 0 {
 		return out, nil
 	}
-	typeFilter, typeArgs := uploadTypeFilter()
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(entryIDs)), ",")
-	args := make([]any, 0, len(entryIDs)+len(typeArgs))
+	args := make([]any, 0, len(entryIDs))
 	for _, id := range entryIDs {
 		args = append(args, id)
 	}
-	args = append(args, typeArgs...)
-	rows, err := db.Query(`
-		SELECT v.value FROM entry_values v
-		JOIN fields f ON f.id = v.field_id
-		WHERE v.entry_id IN (`+ph+`) AND `+typeFilter, args...)
+	rows, err := db.Query(
+		`SELECT DISTINCT upload_id FROM entry_upload_refs WHERE entry_id IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		for id := range uploadIDsInValue(v) {
-			out[id] = true
-		}
+		out[id] = true
 	}
 	return out, rows.Err()
 }
@@ -493,26 +503,20 @@ func purgeUploads(db *sql.DB, dir string, candidates map[int64]bool) (purged int
 		}
 	}()
 
-	// 扫描全库上传类字段值，仍被引用的 id 从候选集剔除
-	typeFilter, typeArgs := uploadTypeFilter()
-	rows, err := conn.QueryContext(ctx, `
-		SELECT v.value FROM entry_values v
-		JOIN fields f ON f.id = v.field_id
-		WHERE `+typeFilter, typeArgs...)
+	// 仍被引用的 id 从候选集剔除（引用关系走 entry_upload_refs，不再全表扫 entry_values）
+	rows, err := conn.QueryContext(ctx, `SELECT DISTINCT upload_id FROM entry_upload_refs`)
 	if err != nil {
 		log.Printf("孤儿上传清扫跳过（引用扫描失败）: %v", err)
 		return 0, 0
 	}
 	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			log.Printf("孤儿上传清扫跳过（引用扫描读取失败）: %v", err)
 			return 0, 0
 		}
-		for id := range uploadIDsInValue(v) {
-			delete(candidates, id)
-		}
+		delete(candidates, id)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()

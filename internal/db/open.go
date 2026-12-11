@@ -7,10 +7,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/c1ngular/aiformly/internal/config"
+)
+
+// 连接池上限：SQLite 是单写多读（WAL），写冲突由 busy_timeout 排队、读并发靠 WAL，
+// 连接数无界增长只会耗尽内存与文件句柄。MaxOpenConns 取 32 作为硬顶（内部系统
+// 并发远低于此，正常不会被卡住）；空闲连接与生命周期另行收敛，避免长跑后堆积。
+const (
+	maxOpenConns    = 32
+	maxIdleConns    = 8
+	connMaxLifetime = 30 * time.Minute
 )
 
 // Open 按配置打开 SQLite 连接。
@@ -37,6 +47,9 @@ func Open(cfg config.DatabaseConfig) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库: %w", err)
 	}
+	handle.SetMaxOpenConns(maxOpenConns)
+	handle.SetMaxIdleConns(maxIdleConns)
+	handle.SetConnMaxLifetime(connMaxLifetime)
 	if err := handle.Ping(); err != nil {
 		handle.Close()
 		return nil, fmt.Errorf("连接数据库: %w", err)

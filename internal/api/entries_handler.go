@@ -382,6 +382,11 @@ func (h *Entries) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 附件引用表与字段值同事务维护（迁移 0029：附件访问判定与孤儿清扫走索引）
+	if err := replaceUploadRefs(tx, entryID, typeID, enabled, clean); err != nil {
+		Error(w, http.StatusInternalServerError, "写入附件引用失败")
+		return
+	}
 	// 全局搜索索引：与记录写入同一事务同步（docs/search_design.md §4）
 	if err := search.IndexEntry(tx, entryID); err != nil {
 		Error(w, http.StatusInternalServerError, "创建信息记录失败")
@@ -501,6 +506,11 @@ func (h *Entries) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 附件引用表与字段值同事务维护（迁移 0029：附件访问判定与孤儿清扫走索引）
+	if err := replaceUploadRefs(tx, e.ID, e.RegistryTypeID, enabled, clean); err != nil {
+		Error(w, http.StatusInternalServerError, "写入附件引用失败")
+		return
+	}
 	// 全局搜索索引：与记录写入同一事务同步（docs/search_design.md §4）
 	if err := search.IndexEntry(tx, e.ID); err != nil {
 		Error(w, http.StatusInternalServerError, "更新信息记录失败")
@@ -535,6 +545,13 @@ func (h *Entries) Delete(w http.ResponseWriter, r *http.Request) {
 	// 删除与索引行删除同事务：FTS 虚拟表不参与外键级联（docs/search_design.md §4）
 	tx, err := h.handle.Begin()
 	if err != nil {
+		Error(w, http.StatusInternalServerError, "删除信息记录失败")
+		return
+	}
+	// 附件引用行与记录同事务清理（迁移 0029；生产另有外键级联兜底，
+	// 显式删除让行为不依赖 foreign_keys 开关）
+	if _, err := tx.Exec(`DELETE FROM entry_upload_refs WHERE entry_id = ?`, e.ID); err != nil {
+		tx.Rollback()
 		Error(w, http.StatusInternalServerError, "删除信息记录失败")
 		return
 	}

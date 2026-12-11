@@ -152,6 +152,8 @@ func TestCanAccessUploadNullUploader(t *testing.T) {
 			(105, 'f.png', 'f.png', 'image/png', 1, 'image', NULL),
 			(106, 'g.png', 'g.png', 'image/png', 1, 'image', NULL)`,
 		`UPDATE entry_values SET value = '100,105' WHERE entry_id = 10 AND field_id = 1`,
+		// 附件引用表与 entry_values 同步（生产由 entries 创建/更新同事务维护）
+		`INSERT OR IGNORE INTO entry_upload_refs (upload_id, entry_id, field_id) VALUES (105, 10, 1)`,
 	}
 	for _, s := range seed {
 		if _, err := handle.Exec(s); err != nil {

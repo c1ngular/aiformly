@@ -72,13 +72,16 @@ func IndexEntry(db DBTX, entryID int64) error {
 	if err != nil {
 		return err
 	}
-	if _, err := db.Exec(`DELETE FROM entries_fts WHERE entry_id = ?`, entryID); err != nil {
+	// rowid 已对齐 entry_id（迁移 0028）：按 rowid 定位/删除走主键索引，
+	// 取代 entry_id（UNINDEXED）导致的每次写入全表扫描
+	if _, err := db.Exec(`DELETE FROM entries_fts WHERE rowid = ?`, entryID); err != nil {
 		return fmt.Errorf("清理旧索引行: %w", err)
 	}
 	// 空内容也保留行（无 token 不会被命中）：维持「一条记录一行」不变量，
 	// 启动回填的行数一致性检查才可靠
-	if _, err := db.Exec(`INSERT INTO entries_fts (content, title, entry_id) VALUES (?, ?, ?)`,
-		content, title, entryID); err != nil {
+	if _, err := db.Exec(
+		`INSERT INTO entries_fts (rowid, content, title, entry_id) VALUES (?, ?, ?, ?)`,
+		entryID, content, title, entryID); err != nil {
 		return fmt.Errorf("写入索引行: %w", err)
 	}
 	return nil
@@ -86,7 +89,7 @@ func IndexEntry(db DBTX, entryID int64) error {
 
 // RemoveEntry 删除记录的 FTS 行（FTS 虚拟表不参与外键级联，删除路径显式调用）。
 func RemoveEntry(db DBTX, entryID int64) error {
-	if _, err := db.Exec(`DELETE FROM entries_fts WHERE entry_id = ?`, entryID); err != nil {
+	if _, err := db.Exec(`DELETE FROM entries_fts WHERE rowid = ?`, entryID); err != nil {
 		return fmt.Errorf("删除索引行: %w", err)
 	}
 	return nil
@@ -103,7 +106,7 @@ func RemoveEntries(db DBTX, entryIDs []int64) error {
 		args[i] = id
 	}
 	if _, err := db.Exec(
-		`DELETE FROM entries_fts WHERE entry_id IN (`+ph[:len(ph)-1]+`)`, args...); err != nil {
+		`DELETE FROM entries_fts WHERE rowid IN (`+ph[:len(ph)-1]+`)`, args...); err != nil {
 		return fmt.Errorf("删除索引行: %w", err)
 	}
 	return nil
@@ -593,11 +596,11 @@ func Query(handle *sql.DB, q string, s Scope) ([]Result, int, error) {
 
 	args := append(append([]any{}, matchArgs...), scopeArgs...)
 
-	// 总数
+	// 总数（rowid 对齐 entry_id，连接走 FTS 主键索引）
 	var total int
 	if err := handle.QueryRow(`
 		SELECT COUNT(*) FROM entries_fts
-		JOIN entries e ON e.id = entries_fts.entry_id
+		JOIN entries e ON e.id = entries_fts.rowid
 		WHERE `+match+` AND `+visible, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("统计搜索结果: %w", err)
 	}
@@ -612,13 +615,13 @@ func Query(handle *sql.DB, q string, s Scope) ([]Result, int, error) {
 	}
 	pageArgs := append(append([]any{}, args...), limit, s.Offset)
 	rows, err := handle.Query(`
-		SELECT entries_fts.entry_id, e.registry_type_id, e.state,
+		SELECT entries_fts.rowid, e.registry_type_id, e.state,
 		       entries_fts.title, snippet(entries_fts, 0, '`+snippetOpen+`', '`+snippetClose+`', '…', 12),
 		       e.updated_at
 		FROM entries_fts
-		JOIN entries e ON e.id = entries_fts.entry_id
+		JOIN entries e ON e.id = entries_fts.rowid
 		WHERE `+match+` AND `+visible+`
-		ORDER BY bm25(entries_fts, 1.0, 4.0), e.updated_at DESC, entries_fts.entry_id DESC
+		ORDER BY bm25(entries_fts, 1.0, 4.0), e.updated_at DESC, entries_fts.rowid DESC
 		LIMIT ? OFFSET ?`, pageArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("执行搜索: %w", err)

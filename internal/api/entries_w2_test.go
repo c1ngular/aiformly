@@ -142,6 +142,55 @@ func TestW2EntriesUpdateRemovesUploadPurge(t *testing.T) {
 	}
 }
 
+// TestW2EntryUploadRefsMaintained 附件引用表（迁移 0029）随记录写入同事务维护：
+// 创建写入引用行、删除记录清理本记录的行、更新移除引用即删除——附件访问判定与
+// 孤儿清扫都依赖它（不再扫描 entry_values）。
+func TestW2EntryUploadRefsMaintained(t *testing.T) {
+	handle, h, _ := newW2PurgeEntries(t)
+	u1 := &middleware.User{ID: 1, Role: middleware.RoleNormal}
+	refsOf := func(uploadID int64) int {
+		t.Helper()
+		return getUCount(t, handle,
+			`SELECT COUNT(*) FROM entry_upload_refs WHERE upload_id = ?`, uploadID)
+	}
+	create := func() int64 {
+		t.Helper()
+		rec := getECreate(t, h, u1, "1", `{"values":{"4":"1","5":"备注"}}`)
+		getECheck(t, rec, http.StatusOK, "创建引用附件的记录")
+		var resp newECreateResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.ID
+	}
+
+	// 两条记录共享附件 1 → 两条引用行
+	idA := create()
+	if n := refsOf(1); n != 1 {
+		t.Fatalf("创建后引用行数 = %d, want 1", n)
+	}
+	idB := create()
+	if n := refsOf(1); n != 2 {
+		t.Fatalf("两条记录共享附件应 2 条引用行, got %d", n)
+	}
+
+	// 删除其一：只清本记录的引用行，附件仍在
+	getECheck(t, getEDelete(t, h, u1, strconvFormatInt(idA)), http.StatusOK, "删除记录 A")
+	if n := refsOf(1); n != 1 {
+		t.Errorf("删除 A 后引用行数 = %d, want 1", n)
+	}
+	if !w2UploadExists(t, handle, 1) {
+		t.Error("仍被 B 引用，附件不应被清理")
+	}
+
+	// 更新 B 移除引用：引用行删除，附件随之清理
+	getECheck(t, getEUpdate(t, h, u1, strconvFormatInt(idB), `{"values":{"5":"备注"}}`),
+		http.StatusOK, "移除附件更新")
+	if n := refsOf(1); n != 0 {
+		t.Errorf("移除引用后引用行数 = %d, want 0", n)
+	}
+}
+
 // TestW2EntriesUpdateBadJSON 编辑请求体非 JSON → 400。
 func TestW2EntriesUpdateBadJSON(t *testing.T) {
 	_, h, _ := newW2PurgeEntries(t)

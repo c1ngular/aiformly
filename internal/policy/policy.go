@@ -14,9 +14,7 @@ package policy
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 
-	"github.com/c1ngular/aiformly/internal/fields"
 	"github.com/c1ngular/aiformly/internal/permissions"
 )
 
@@ -161,20 +159,13 @@ func (p *Policy) CanAccessUpload(userID int64, role string, uploadID int64) (boo
 		return true, nil
 	}
 
-	inClause, typeArgs := UploadFieldTypes()
-	if inClause == "" {
-		return false, nil
-	}
-	// 填报值里只存 upload id（多文件为逗号分隔），用 instr 做整值匹配，
-	// 避免 "12" 误命中 "123"。
-	args := append(append([]any{}, typeArgs...), uploadID)
+	// 引用关系走 entry_upload_refs（迁移 0029）：主键 (upload_id, entry_id, field_id)
+	// 命中即 O(log N)，取代对 entry_values 的 instr 整值匹配全表扫描。
 	rows, err := p.handle.Query(`
 		SELECT DISTINCT e.registry_type_id, e.created_by
-		FROM entry_values ev
-		JOIN entries e ON e.id = ev.entry_id
-		JOIN fields f ON f.id = ev.field_id
-		WHERE f.field_type IN (`+inClause+`)
-		  AND instr(',' || ev.value || ',', ',' || ? || ',') > 0`, args...)
+		FROM entry_upload_refs r
+		JOIN entries e ON e.id = r.entry_id
+		WHERE r.upload_id = ?`, uploadID)
 	if err != nil {
 		return false, fmt.Errorf("查询附件引用: %w", err)
 	}
@@ -212,25 +203,4 @@ func (p *Policy) CanAccessUpload(userID int64, role string, uploadID int64) (boo
 		}
 	}
 	return false, nil
-}
-
-// UploadFieldTypes 上传类字段类型码的 SQL IN 片段与参数。
-// 与字段注册表同源（UploadKind 非空即上传类），避免把 user 等
-// 同样以逗号分隔数字的字段值误认成 upload id。
-// 返回空片段表示注册表里没有上传类字段（调用方须按不可达处理）。
-func UploadFieldTypes() (string, []any) {
-	var codes []string
-	for _, def := range fields.Catalog() {
-		if def.UploadKind() != "" {
-			codes = append(codes, def.Code)
-		}
-	}
-	if len(codes) == 0 {
-		return "", nil
-	}
-	args := make([]any, len(codes))
-	for i, c := range codes {
-		args[i] = c
-	}
-	return strings.TrimSuffix(strings.Repeat("?,", len(codes)), ","), args
 }

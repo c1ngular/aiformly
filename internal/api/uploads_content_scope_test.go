@@ -52,6 +52,9 @@ func newUpCDB(t *testing.T) *sql.DB {
 			(1, 1, 1, 1), (2, 2, 1, 1)`,
 		`INSERT INTO entry_values (entry_id, field_id, value) VALUES
 			(1, 10, '1'), (2, 10, '4')`,
+		// 附件引用表与 entry_values 同步（生产由 entries 创建/更新同事务维护）
+		`INSERT INTO entry_upload_refs (upload_id, entry_id, field_id) VALUES
+			(1, 1, 10), (4, 2, 10)`,
 	}
 	for _, s := range seed {
 		if _, err := handle.Exec(s); err != nil {

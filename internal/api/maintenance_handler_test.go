@@ -40,6 +40,8 @@ func newSMaintDB(t *testing.T) *sql.DB {
 			(10, 1, 'photo', '照片', 'image')`,
 		`INSERT INTO entries (id, registry_type_id, created_by, updated_by) VALUES (1, 1, 1, 1)`,
 		`INSERT INTO entry_values (entry_id, field_id, value) VALUES (1, 10, '3')`,
+		// 附件引用表与 entry_values 同步（生产由 entries 创建/更新同事务维护）
+		`INSERT INTO entry_upload_refs (upload_id, entry_id, field_id) VALUES (3, 1, 10)`,
 		`INSERT INTO uploads (id, stored_name, original_name, mime, size, kind, uploaded_by, created_at) VALUES
 			(1, 'orphan.png', '孤儿.png', 'image/png', 100, 'image', 1, datetime('now', '-48 hours')),
 			(2, 'fresh.png', '新文件.png', 'image/png', 50, 'image', 1, datetime('now')),
