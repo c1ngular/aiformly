@@ -43,6 +43,27 @@ func TestPasswordMinLengthDefault(t *testing.T) {
 	}
 }
 
+// TestAuthorizationDefaultEnabled 授权开关缺省开启（fail-closed）：未写
+// authorization 段、段为空或未写 enabled 时均为 true，只有显式 false 才关闭——
+// 漏配不应让部署无声地失去全部权限校验。
+func TestAuthorizationDefaultEnabled(t *testing.T) {
+	if cfg := loadYAML(t, ""); !cfg.Authorization.Enabled {
+		t.Error("未配置 authorization 段时应默认开启")
+	}
+	if cfg := loadYAML(t, "authorization:\n"); !cfg.Authorization.Enabled {
+		t.Error("authorization 段为空时应默认开启")
+	}
+	if cfg := loadYAML(t, "authorization: {}\n"); !cfg.Authorization.Enabled {
+		t.Error("authorization 为空映射时应默认开启")
+	}
+	if cfg := loadYAML(t, "authorization:\n  enabled: true\n"); !cfg.Authorization.Enabled {
+		t.Error("显式 true 应开启")
+	}
+	if cfg := loadYAML(t, "authorization:\n  enabled: false\n"); cfg.Authorization.Enabled {
+		t.Error("显式 false 应关闭")
+	}
+}
+
 // TestLoginRateLimitWindowDefault 开启限流但未配窗口时补缺省 1m；
 // 关闭限流（rate_limit=0）时不强制窗口。
 func TestLoginRateLimitWindowDefault(t *testing.T) {

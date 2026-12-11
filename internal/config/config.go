@@ -196,8 +196,37 @@ var UploadKindDefaults = map[string]int{
 	"image": 5, "video": 200, "audio": 20, "document": 50, "archive": 200,
 }
 
+// AuthorizationConfig 授权开关。**未配置即开启**（fail-closed）：只有显式写
+// `authorization.enabled: false` 才关闭（仅供本地开发/演练）。历史上的零值
+// 默认关闭会让漏配 authorization 段的部署无声地失去全部权限校验。
 type AuthorizationConfig struct {
 	Enabled bool `yaml:"enabled"`
+	// configured 记录 yaml 里是否显式写了 enabled（缺省值由 applyDefaults 决定）。
+	configured bool
+}
+
+// UnmarshalYAML 只在显式写了 enabled 时采纳其值；段内未写则留给 applyDefaults。
+// （authorization 段整体缺失或为 null 时 yaml 不会调用本方法，同样走缺省。）
+func (c *AuthorizationConfig) UnmarshalYAML(value *yaml.Node) error {
+	var raw struct {
+		Enabled *bool `yaml:"enabled"`
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	if raw.Enabled == nil {
+		return nil
+	}
+	c.Enabled = *raw.Enabled
+	c.configured = true
+	return nil
+}
+
+// applyDefaults 未显式配置时开启授权。
+func (c *AuthorizationConfig) applyDefaults() {
+	if !c.configured {
+		c.Enabled = true
+	}
 }
 
 type AuditConfig struct {
@@ -275,6 +304,8 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) validate() error {
+	// 授权开关缺省开启（fail-closed），必须先于任何校验/使用
+	c.Authorization.applyDefaults()
 	if c.Database.Driver != "sqlite" {
 		return fmt.Errorf("database.driver 仅支持 sqlite，当前为 %q", c.Database.Driver)
 	}

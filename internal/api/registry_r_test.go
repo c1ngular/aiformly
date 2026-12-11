@@ -313,8 +313,8 @@ func TestRRegistryUpdate(t *testing.T) {
 	}
 }
 
-// TestRRegistryUpdatePermissions permissions 语义：未提供保持存量；空对象清除；
-// 提供新值整体替换（非合并）；非法值 400 且不落库。
+// TestRRegistryUpdatePermissions permissions 语义：未提供保持存量；空对象拒绝、
+// 显式 clear_permissions 才清除；提供新值整体替换（非合并）；非法值 400 且不落库。
 func TestRRegistryUpdatePermissions(t *testing.T) {
 	handle := newRRegistryDB(t)
 	h := newRRegistry(t, handle, newRRegistryManager(t, handle))
@@ -329,15 +329,31 @@ func TestRRegistryUpdatePermissions(t *testing.T) {
 		t.Errorf("未提供 permissions 应保持存量覆盖: %s", cfg)
 	}
 
-	// 提供空对象：清除类型覆盖，normal 恢复矩阵 all → List 可见 beta
-	// （Update permissions 为整体替换语义）
+	// 空对象：拒绝（会静默清空该类型全部权限覆盖），且存量不变
 	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "2", sys,
 		`{"name":"beta2","enabled":true,"permissions":{}}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("空 permissions 应 400（清空须显式确认）, got %d: %s", w.Code, w.Body.String())
+	}
+	if cfg := getRText(t, handle, `SELECT config FROM registry_types WHERE id = 2`); !strings.Contains(cfg, `"deny"`) {
+		t.Errorf("被拒绝的清空不应改写 config: %s", cfg)
+	}
+
+	// clear_permissions 与非空 permissions 同时提交：意图矛盾，400
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "2", sys,
+		`{"name":"beta2","enabled":true,"clear_permissions":true,"permissions":{"admin":{"view":"own"}}}`)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("clear_permissions + 非空 permissions = %d, want 400", w.Code)
+	}
+
+	// 显式 clear_permissions：清除类型覆盖，normal 恢复矩阵 all → List 可见 beta
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "2", sys,
+		`{"name":"beta2","enabled":true,"clear_permissions":true}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("Update = %d: %s", w.Code, w.Body.String())
 	}
 	if cfg := getRText(t, handle, `SELECT config FROM registry_types WHERE id = 2`); cfg != "{}" {
-		t.Errorf("空 permissions 应清空覆盖: %s", cfg)
+		t.Errorf("clear_permissions 应清空覆盖: %s", cfg)
 	}
 	list := getRRegistryList(t, h, &middleware.User{ID: 1, Role: middleware.RoleNormal})
 	if got := getRTypeIDs(list); len(got) != 3 || got[1] != 2 {
@@ -627,5 +643,61 @@ func TestRRegistryTypeOverrideEscalation(t *testing.T) {
 		&middleware.User{ID: 1, Role: middleware.RoleSystemAdmin},
 		`{"name":"类型一","permissions":{"admin":{"view":"all"}}}`); w.Code != http.StatusOK {
 		t.Errorf("systemadmin 覆盖 = %d %s, want 200", w.Code, w.Body.String())
+	}
+}
+
+// TestRRegistryTypeOverrideEffectiveValue 类型覆盖的授权基准必须是调用者的
+// **生效值**（类型覆盖 > 模块矩阵），且提交结果不得让调用者自身变宽：
+// 模块级 all、类型级 own 的调用者，既不能显式把自己放宽回 all，也不能靠
+// 「省略自己的角色 / 清空整键」让类型级收窄消失（整体替换语义）。
+func TestRRegistryTypeOverrideEffectiveValue(t *testing.T) {
+	handle := newRRegistryDB(t)
+	// admin：type_admin.admin=allow、模块级 entries.view=all；类型 1 上已有
+	// admin 的类型级收窄 view=own（生效值 = own）
+	if _, err := handle.Exec(`INSERT OR REPLACE INTO role_module_permissions (role, module, action, value)
+		VALUES ('admin', 'type_admin', 'admin', 'allow'),
+		       ('admin', 'entries', 'view', 'all')`); err != nil {
+		t.Fatalf("改矩阵: %v", err)
+	}
+	if _, err := handle.Exec(
+		`UPDATE registry_types SET config = '{"permissions":{"admin":{"view":"own"}}}' WHERE id = 1`); err != nil {
+		t.Fatalf("预置类型级收窄: %v", err)
+	}
+	h := newRRegistry(t, handle, newRRegistryManager(t, handle))
+	caller := &middleware.User{ID: 1, Role: middleware.RoleAdmin}
+
+	// 1. 显式把自己从 own 放宽到 all：按模块矩阵（all）会放行，按生效值（own）必须拒绝
+	w := getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", caller,
+		`{"name":"类型一","permissions":{"admin":{"view":"all"}}}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "不能授予自己没有的权限") {
+		t.Errorf("按生效值校验 = %d %s, want 400", w.Code, w.Body.String())
+	}
+	if cfg := getRText(t, handle, `SELECT config FROM registry_types WHERE id = 1`); !strings.Contains(cfg, `"own"`) {
+		t.Errorf("被拒提交不应改写 config: %s", cfg)
+	}
+
+	// 2. 省略自己的角色：整体替换会删掉 admin 的收窄 → 自身变宽，403
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", caller,
+		`{"name":"类型一","permissions":{"normal":{"view":"own"}}}`)
+	if w.Code != http.StatusForbidden ||
+		!strings.Contains(w.Body.String(), "会使你自己的 view 从 own 变为 all") {
+		t.Errorf("省略自身角色 = %d %s, want 403", w.Code, w.Body.String())
+	}
+
+	// 3. 显式清空同样让自己变宽 → 403
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", caller,
+		`{"name":"类型一","clear_permissions":true}`)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("清空致自身变宽 = %d %s, want 403", w.Code, w.Body.String())
+	}
+	if cfg := getRText(t, handle, `SELECT config FROM registry_types WHERE id = 1`); !strings.Contains(cfg, `"own"`) {
+		t.Errorf("被拒提交不应改写 config: %s", cfg)
+	}
+
+	// 4. 维持 own（不变宽）→ 允许
+	w = getRCall(t, h.Update, http.MethodPut, "/api/registry-types/{id}", "1", caller,
+		`{"name":"类型一","permissions":{"admin":{"view":"own"}}}`)
+	if w.Code != http.StatusOK {
+		t.Errorf("维持自身收窄 = %d %s, want 200", w.Code, w.Body.String())
 	}
 }

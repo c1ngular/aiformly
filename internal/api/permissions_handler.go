@@ -97,10 +97,12 @@ func (h *Permissions) Get(w http.ResponseWriter, r *http.Request) {
 // Update PUT /api/permissions，body: {"role": "<角色 key>", "cells": {"entries.view": "all", ...}}
 // 只替换本次提交的模块（见 Manager.SaveRole）。
 //
-// 授权规则只有一条：不能授予自己没有的权限。逐格校验提交值是否被调用者
-// 自身的生效值覆盖（作用域型：own 需自身 ∈ {own, all}，all 需自身 = all）。
-// 这条规则取代了角色固定时期的「admin 只能编辑 normal 行」特例——角色可扩展
-// 后不再需要按角色名硬编码层级。
+// 授权规则：不能授予自己没有的权限。逐格校验提交值是否被调用者自身的生效值
+// 覆盖（作用域型：own 需自身 ∈ {own, all}，all 需自身 = all）。这条规则取代了
+// 角色固定时期的「admin 只能编辑 normal 行」特例——角色可扩展后不再需要按角色名
+// 硬编码层级。
+// 另加两条护栏：目标角色必须是调用者可授予的（CanGrantRole，与读侧 VisibleRoles
+// 同口径，否则可以改写读侧看不到的角色行）；不得修改自己所属角色行。
 func (h *Permissions) Update(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Role  string            `json:"role"`
@@ -127,6 +129,14 @@ func (h *Permissions) Update(w http.ResponseWriter, r *http.Request) {
 	// 收窄到锁定自己，属于无收益的误操作面。
 	if body.Role == u.Role {
 		Error(w, http.StatusForbidden, "不能修改自己所属角色的权限行")
+		return
+	}
+	// 读侧只暴露「自己 + 可授予的下级」（VisibleRoles），写侧必须同口径：
+	// 缺这条时，持有 perm_admin 的角色可以改写读侧根本看不到的角色行
+	// （逐格 Covers 只看提交值，覆盖不了「目标行本身是否可授予」）。
+	if !u.IsSystemAdmin() && !h.pm.CanGrantRole(u.Role, body.Role) {
+		Error(w, http.StatusForbidden,
+			"无权配置角色 "+body.Role+" 的权限行：不能授予自己没有或与自己同级的权限")
 		return
 	}
 	if body.Cells == nil {

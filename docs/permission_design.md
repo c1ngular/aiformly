@@ -117,10 +117,15 @@ view/update/delete。目录定义见 `internal/permissions/permissions.go:98-134
   `typeperms.go:13-19`）；角色是否已定义由 `Manager.RoleExists` 在类型编辑入口校验
   （未定义角色 → 400「类型权限引用了未定义的角色」）。
 - **类型级覆盖的写入同样做授权校验**：`ValidateTypePerms(perms, roleExists, covers)` 的
-  `covers` 闭包由类型编辑入口注入（`internal/api/registry_handler.go:53-65`），要求提交值被
-  调用者自身的**模块级**生效值覆盖。类型覆盖优先于模块矩阵，不校验即等于允许任何持有
-  `type_admin.admin` 的角色把自己的作用域从 own 放宽到 all——`type_admin` 是配置能力，
+  `covers` 闭包由类型编辑入口注入（`internal/api/registry_handler.go`），要求提交值被
+  调用者自身的**生效值**覆盖（类型覆盖 > 模块矩阵，见 `EntryScope`）。只按模块矩阵判会让
+  「模块级 all、类型级 own」的调用者把自己从 own 放宽回 all——`type_admin` 是配置能力，
   不应隐含数据面提权。systemadmin 为地板全量，恒通过。
+- **提交结果不得让调用者自身变宽**（`noSelfEscalation`）：`permissions` 是整体替换语义
+  （`MergeTypeConfig` 整键覆盖），省略自己的角色或清空整键都会让自己的类型级收窄消失、
+  回落到更宽的模块矩阵——逐格 `covers` 只校验「写了什么」，覆盖不了「没写什么」。
+- **清空必须显式**：`permissions: {}`（或省略）等于清空该类型全部覆盖，须带
+  `clear_permissions: true`；与 `clear_permissions` 同传非空 `permissions` 报 400。
 - 同列还存 `workflow` 键（状态/流转定义，含每条流转的 roles 白名单——它是比矩阵更细的第三层），
   由类型管理入口编辑，见 docs/workflow_design.md。
 - 类型覆盖**双向生效**（可更宽或更窄）：例如某类型 `normal.view=own` 收窄、`admin.view=deny` 拒绝管理员。
@@ -170,6 +175,7 @@ view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
 | 角色未定义（`Manager.RoleExists`） | 400「角色不存在」 |
 | `role = systemadmin`（`IsConfigurableRole`） | 403「系统管理员为代码地板，不可配置」 |
 | `role` = 调用者自己的角色 | 403「不能修改自己所属角色的权限行」（无收益的误操作面） |
+| 目标角色对调用者不可授予（`CanGrantRole`，systemadmin 豁免） | 403「无权配置角色 …：不能授予自己没有或与自己同级的权限」——与读侧 `VisibleRoles` 同口径，否则可以改写读侧看不到的角色行 |
 | `cells` 为空 | 400 |
 | 格子所属模块不在 `ControlledModules(u.Role)`（systemadmin 豁免） | 403「无权配置模块 …：不能配置自己没有的模块」 |
 | 任一格子不被调用者自身生效值覆盖（systemadmin 豁免） | 403「无权授予 …：不能授予自己没有的权限」 |
@@ -286,7 +292,8 @@ view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
    （而非 200 带 0，避免成为存在性探针）。
 8. **授权降级优先级高于矩阵**：license 只读模式下写操作灰化/403，即使矩阵允许。
 9. **Authorization.Enabled=false（关闭鉴权）**：中间件层放行（历史语义）；handler 内的
-   作用域/属主校验仍按登录用户角色生效。
+   作用域/属主校验仍按登录用户角色生效。**缺省为开启**（未写 `authorization` 段或未写
+   `enabled` 时为 true，fail-closed），只有显式 `enabled: false` 才关闭，启动时打印醒目告警。
 10. 角色增删改、用户增删、密码重置、矩阵保存、类型权限保存全部写审计日志。
 
 ## 7. API 与快照
@@ -296,12 +303,12 @@ view 生效作用域 = 类型级 view 覆盖（deny/own/all，优先）
 | `GET /api/me/permissions` | 登录 | 当前用户有效权限快照（登录响应与 `/api/auth/me` 已内联同构数据） |
 | `GET /api/registry-types` | 登录 | 类型列表**按视角下发**：类型管理视角返回全部（含停用/归档）；其余角色仅返回启用且可见范围非 deny 的类型 |
 | `GET /api/permissions` | `perm_admin.admin` | `{catalog, matrix, roles, controlled}`：矩阵全量（含种子缺省补全）+ 动作目录 + **角色表** + 调用者可管辖模块 |
-| `PUT /api/permissions` | `perm_admin.admin` | `{"role","cells"}`；只替换提交的格子（module+action）+ 管辖范围与逐格授权校验 + 审计 + Reload |
+| `PUT /api/permissions` | `perm_admin.admin` | `{"role","cells"}`；只替换提交的格子（module+action）+ 目标角色须可授予（`CanGrantRole`）+ 管辖范围与逐格授权校验 + 审计 + Reload |
+| 类型级 | 随类型 Create/Update（`permissions` 字段；Update 未提供 = 保持存量） | 角色必须已定义，否则 400；提交值必须被调用者自身**生效值**覆盖（`covers`），否则 400；提交结果不得让调用者自身变宽（403）；清空须显式 `clear_permissions: true` |
 | `GET /api/roles` | 登录 + handler 内校验 `users.admin` 或 `perm_admin.admin` 之一（systemadmin 恒可） | 全部角色（含 systemadmin），按 `sort_order`；仅暴露 key/name/builtin/sort_order |
 | `POST /api/roles` | `perm_admin.admin` | `{key,name,sort_order?}`；key 规则见 §2，重复 409；新角色 deny-by-default |
 | `PUT /api/roles/{key}` | `perm_admin.admin` | 改 `name`/`sort_order`；内置角色 403；不存在 404 |
 | `DELETE /api/roles/{key}` | `perm_admin.admin` | 内置角色 403；仍有用户属于该角色 409；类型的 `config.permissions` / `workflow.transitions[].roles` 仍引用该角色 409；同事务清矩阵行 |
-| 类型级 | 随类型 Create/Update（`permissions` 字段；Update 未提供 = 保持存量） | 角色必须已定义，否则 400；提交值必须被调用者自身模块级生效值覆盖（`covers`），否则 400 |
 
 快照形态（后端已合并两层，前端只查不做优先级运算）：
 

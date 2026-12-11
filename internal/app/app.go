@@ -30,6 +30,9 @@ import (
 
 // Run 启动服务并阻塞，收到 SIGINT/SIGTERM 后优雅退出。
 func Run(cfg *config.Config) error {
+	if !cfg.Authorization.Enabled {
+		log.Printf("!! 授权校验已关闭（authorization.enabled=false）：权限矩阵校验全部跳过，仅可用于本地开发/演练")
+	}
 	handle, err := db.Open(cfg.Database)
 	if err != nil {
 		return err

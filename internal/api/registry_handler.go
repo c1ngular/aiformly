@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -50,18 +51,42 @@ func (h *Registry) typeConfigOrDefault(typeID int64) string {
 	return config
 }
 
-// coversFor 类型级权限覆盖的授权校验闭包：提交值必须被调用者自身的模块级
-// 生效值覆盖。类型覆盖优先于模块矩阵，不校验即允许 type_admin 持有者
-// 把自己的作用域从 own 放宽到 all（配置能力隐含数据面提权）。
+// coversFor 类型级权限覆盖的授权校验闭包：提交值必须被调用者自身的**生效值**
+// 覆盖（类型覆盖 > 模块矩阵，见 permissions.EntryScope）。只按模块矩阵判会让
+// 「模块级 all、类型级 own」的调用者把自己从 own 放宽回 all——配置能力隐含
+// 数据面提权。tp 为该类型的存量覆盖（新建类型传 nil）。
 // systemadmin 为地板全量，恒通过。
-func (h *Registry) coversFor(r *http.Request) func(action, value string) bool {
+func (h *Registry) coversFor(r *http.Request, tp permissions.TypePerms) func(action, value string) bool {
 	u := currentUser(r)
 	if u.IsSystemAdmin() {
 		return nil // nil = 不校验（地板全量）
 	}
 	return func(action, value string) bool {
-		return permissions.Covers(h.pm.Access(u.Role, permissions.ModuleEntries, action), value)
+		return permissions.Covers(h.pm.EntryScope(u.Role, tp, action), value)
 	}
+}
+
+// noSelfEscalation 提交后的类型覆盖不得让调用者自身变宽。逐格 covers 只校验
+// 「写了什么」，而 permissions 是整体替换（MergeTypeConfig 整键覆盖）：省略
+// 自己的角色、或清空整键，都会让自己的类型级收窄消失、回落到更宽的模块矩阵。
+func (h *Registry) noSelfEscalation(r *http.Request, before, after permissions.TypePerms) error {
+	u := currentUser(r)
+	if u.IsSystemAdmin() {
+		return nil
+	}
+	actions := make([]string, 0, len(permissions.ConfigurableActions))
+	for action := range permissions.ConfigurableActions {
+		actions = append(actions, action)
+	}
+	sort.Strings(actions) // 报错文案稳定，便于定位与测试
+	for _, action := range actions {
+		oldV := h.pm.EntryScope(u.Role, before, action)
+		newV := h.pm.EntryScope(u.Role, after, action)
+		if !permissions.Covers(oldV, newV) {
+			return fmt.Errorf("无权提交该权限配置：会使你自己的 %s 从 %s 变为 %s", action, oldV, newV)
+		}
+	}
+	return nil
 }
 
 // typeWorkflow 读类型工作流配置（类型不存在/未配置 → nil 未启用）。
@@ -162,7 +187,7 @@ func (h *Registry) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "启用与归档不能同时开启：归档前请先停用")
 		return
 	}
-	if err := permissions.ValidateTypePerms(body.Permissions, h.pm.RoleExists, h.coversFor(r)); err != nil {
+	if err := permissions.ValidateTypePerms(body.Permissions, h.pm.RoleExists, h.coversFor(r, nil)); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -222,13 +247,14 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name        string                        `json:"name"`
-		Description string                        `json:"description"`
-		SortOrder   int                           `json:"sort_order"`
-		Enabled     *bool                         `json:"enabled"`
-		Archived    *bool                         `json:"archived"`
-		Permissions *map[string]map[string]string `json:"permissions"`
-		Workflow    json.RawMessage               `json:"workflow"`
+		Name             string                        `json:"name"`
+		Description      string                        `json:"description"`
+		SortOrder        int                           `json:"sort_order"`
+		Enabled          *bool                         `json:"enabled"`
+		Archived         *bool                         `json:"archived"`
+		Permissions      *map[string]map[string]string `json:"permissions"`
+		ClearPermissions bool                          `json:"clear_permissions"`
+		Workflow         json.RawMessage               `json:"workflow"`
 	}
 	if err := Decode(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
@@ -251,8 +277,33 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "查询信息类型失败")
 		return
 	}
-	if body.Permissions != nil {
-		if err := permissions.ValidateTypePerms(*body.Permissions, h.pm.RoleExists, h.coversFor(r)); err != nil {
+	// 类型级权限覆盖是整体替换语义（MergeTypeConfig 整键覆盖）：
+	//  - 空对象 / 省略 = 清空，必须显式 clear_permissions 确认（过期表单、前端
+	//    bug 不应能一键抹掉授权配置）；
+	//  - 无论提交什么，提交后调用者自身的生效值都不得变宽（省略自己的角色或
+	//    清空整键都会让自己的类型级收窄消失，回落到更宽的模块矩阵）。
+	before := permissions.ParseTypeConfig(config)
+	permsChanged := false
+	switch {
+	case body.ClearPermissions:
+		if body.Permissions != nil && len(*body.Permissions) > 0 {
+			Error(w, http.StatusBadRequest, "clear_permissions 与非空 permissions 不能同时提交")
+			return
+		}
+		merged, err := permissions.MergeTypeConfig(config, nil)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "序列化类型配置失败")
+			return
+		}
+		config = merged
+		permsChanged = true
+	case body.Permissions != nil:
+		if len(*body.Permissions) == 0 {
+			Error(w, http.StatusBadRequest,
+				"permissions 为空对象会清空该类型的全部权限覆盖；确认清空请显式传 clear_permissions: true")
+			return
+		}
+		if err := permissions.ValidateTypePerms(*body.Permissions, h.pm.RoleExists, h.coversFor(r, before)); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -262,6 +313,13 @@ func (h *Registry) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		config = merged
+		permsChanged = true
+	}
+	if permsChanged {
+		if err := h.noSelfEscalation(r, before, permissions.ParseTypeConfig(config)); err != nil {
+			Error(w, http.StatusForbidden, err.Error())
+			return
+		}
 	}
 	// workflow 编辑护栏：删除仍有记录停留的状态 → 409（先迁移记录再删）
 	if body.Workflow != nil {

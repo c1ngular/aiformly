@@ -372,3 +372,41 @@ func TestUPermissionsUpdateValidation(t *testing.T) {
 		t.Errorf("失败保存后矩阵行数 = %d, want %d（保持种子不变）", n, before)
 	}
 }
+
+// TestUPermUpdateRejectsNonGrantableRole 写侧必须与读侧同口径：读侧只暴露
+// 「自己 + 可授予的下级」（VisibleRoles），写侧缺 CanGrantRole 时可以改写读侧
+// 根本看不到的角色行。ops 完整管辖 entries 模块（模块管辖 + 逐格 Covers 都满足），
+// 但 admin 持有 ops 没有的权限 → 对 ops 不可授予，写侧必须同样 403。
+func TestUPermUpdateRejectsNonGrantableRole(t *testing.T) {
+	handle := newUPermDB(t)
+	if _, err := handle.Exec(`INSERT INTO roles (key, name, builtin, sort_order) VALUES ('ops', '运营', 0, 9)`); err != nil {
+		t.Fatalf("预置角色: %v", err)
+	}
+	if _, err := handle.Exec(`INSERT INTO role_module_permissions (role, module, action, value) VALUES
+		('ops', 'perm_admin', 'admin', 'allow'),
+		('ops', 'entries', 'view', 'all'),
+		('ops', 'entries', 'create', 'allow'),
+		('ops', 'entries', 'update', 'all'),
+		('ops', 'entries', 'delete', 'all'),
+		('ops', 'entries', 'export', 'allow')`); err != nil {
+		t.Fatalf("预置矩阵: %v", err)
+	}
+	h := newUPermissions(t, handle)
+	if h.pm.CanGrantRole("ops", middleware.RoleAdmin) {
+		t.Fatal("前提不成立：admin 持有 ops 没有的权限，应不可授予")
+	}
+	caller := &middleware.User{ID: 2, Username: "ops", Role: "ops"}
+
+	// 读侧：admin 不可见
+	roles := getUPermRoleKeys(getUPermGet(t, h, caller))
+	if _, ok := roles[middleware.RoleAdmin]; ok {
+		t.Fatalf("读侧不应暴露不可授予的角色: %v", roles)
+	}
+
+	// 写侧：必须同样 403（此前会通过并落库）
+	w := getUPermUpdate(t, h, caller, `{"role":"admin","cells":{"entries.view":"all"}}`)
+	if w.Code != http.StatusForbidden ||
+		!strings.Contains(w.Body.String(), "不能授予自己没有或与自己同级的权限") {
+		t.Errorf("改写不可授予角色 = %d %s, want 403", w.Code, w.Body.String())
+	}
+}
