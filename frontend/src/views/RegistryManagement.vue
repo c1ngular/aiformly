@@ -476,7 +476,6 @@ import { useCloseGuard } from '../composables/useUnsavedGuard'
 import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../api/license'
 import { esc, safeUrl } from '../utils/html'
 import { storedUserId } from '../utils/user'
-import { PHONE_RE } from '../utils/validators'
 import { canCreateOnType, isArchived, lifecycleLabel, lifecycleTheme } from '../utils/typeLifecycle'
 import { themeMode } from '../theme'
 
@@ -876,14 +875,36 @@ function hasValue(v) {
   return v !== null && v !== undefined && String(v).trim() !== ''
 }
 
-const EMAIL_RE = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
-const LANDLINE_RE = /^0\d{2,3}-\d{7,8}(-\d{1,6})?$/
-const IDCARD_RE = /^\d{17}[0-9Xx]$/
-const COLOR_RE = /^#[0-9a-fA-F]{6}$/
+// 即时格式校验正则由服务端类型目录下发（/api/field-types 的 instant_re，
+// RE2 子集 JS 可用）：新增格式类类型只改服务端，前端正则零硬编码。
+// 目录未加载完成前不生成格式规则（必填规则不受影响，格式由服务端兜底）。
+const fieldTypeCatalog = ref([])
+
+async function loadFieldTypeCatalog() {
+  fieldTypeCatalog.value = await api.get('/api/field-types')
+}
+
+const instantREs = computed(() => {
+  const map = {}
+  for (const t of fieldTypeCatalog.value) {
+    if (t.instant_re) map[t.code] = new RegExp(t.instant_re)
+  }
+  return map
+})
+
+// 格式报错文案：UI 措辞不属于漂移面，留在本文件；目录新出现的类型回退通用文案
+const formatMsg = {
+  url: '链接须以 http:// 或 https:// 开头',
+  email: '邮箱格式不正确',
+  phone: '手机号格式不正确',
+  landline: '固定电话格式不正确',
+  idcard: '身份证号应为 18 位',
+  color: '颜色格式应为 #RRGGBB',
+}
 
 // 动态校验规则：必填字段按字段定义生成；格式类字段（email/phone/landline/
-// idcard/color）允许为空但填了必须合法——与服务端校验对齐，即时反馈；
-// pattern/区间先后等复杂校验交给服务端（单一事实来源）。
+// idcard/color/url）允许为空但填了必须合法——正则来自服务端 instant_re，
+// 与服务端校验同源；pattern/区间先后等复杂校验交给服务端（单一事实来源）。
 // 隐藏的条件字段不生成规则（required 仅在可见时生效，与服务端口径一致）
 const formRules = computed(() => {
   const rules = {}
@@ -899,18 +920,11 @@ const formRules = computed(() => {
           : 'change',
       })
     }
-    const formatRules = {
-      email: [EMAIL_RE, '邮箱格式不正确'],
-      phone: [PHONE_RE, '手机号格式不正确'],
-      landline: [LANDLINE_RE, '固定电话格式不正确'],
-      idcard: [IDCARD_RE, '身份证号应为 18 位'],
-      color: [COLOR_RE, '颜色格式应为 #RRGGBB'],
-    }
-    if (formatRules[f.field_type]) {
-      const [re, msg] = formatRules[f.field_type]
+    const re = instantREs.value[f.field_type]
+    if (re) {
       list.push({
         validator: (v) => !hasValue(v) || re.test(v),
-        message: msg,
+        message: formatMsg[f.field_type] || `${f.name}格式不正确`,
         trigger: 'blur',
       })
     }
@@ -1346,6 +1360,8 @@ async function doBatchDelete() {
 }
 
 onMounted(async () => {
+  // 即时校验正则目录：加载失败不阻塞页面（失去即时反馈，服务端兜底仍在）
+  loadFieldTypeCatalog().catch(() => {})
   try {
     await Promise.all([loadRegistryTypes(), loadUsers()])
     applyMineFilter()

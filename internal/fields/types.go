@@ -47,7 +47,12 @@ type FieldTypeDef struct {
 	NeedsOptionSet bool          `json:"needs_option_set"`
 	SupportsUnique bool          `json:"supports_unique"` // 单值类型才支持唯一开关（user 另需 multiple=0）
 	ConfigSchema   []ConfigParam `json:"config_schema"`
-	validate       func(value string, cfg map[string]any) error
+	// InstantRE 前端即时校验正则（RE2 子集，JS RegExp 可用）：纯格式类类型声明，
+	// 随 /api/field-types 下发，填报表单据此做失焦即时反馈——新增格式类类型只改
+	// 服务端，前端正则零硬编码。服务端 validate 是唯一权威，本正则只是其格式
+	// 层的 UX 镜像（email/url 服务端用标准库解析器，正则为保守近似）。空 = 无格式语义。
+	InstantRE string `json:"instant_re,omitempty"`
+	validate  func(value string, cfg map[string]any) error
 }
 
 // UploadKind 上传类字段对应的 uploads.kind；非上传类型返回空串。
@@ -298,6 +303,12 @@ var exportLinkStyleByType = func() ConfigParam {
 // exportLinkTypes 注册「文件名 + 超链接」导出选项的上传类类型。
 var exportLinkTypes = []string{"image", "video", "audio", "document", "archive"}
 
+// url/email 的即时校验正则：服务端权威校验用标准库解析器（url.Parse /
+// mail.ParseAddress），正则只是前端即时反馈的近似镜像——镜像测试只取两端
+// 判定一致的保守样本（见 instant_re_test.go）。
+const urlInstantRE = `^https?://\S+$`
+const emailInstantRE = `^[\w.+-]+@[\w-]+(\.[\w-]+)+$`
+
 // buildCatalog 声明全部内置字段类型。
 // 值校验只做纯格式检查；选项集/用户/上传 id 的引用有效性由 ValidateValueFull 查库校验。
 func buildCatalog() []*FieldTypeDef {
@@ -429,26 +440,31 @@ func buildCatalog() []*FieldTypeDef {
 		{
 			Code: "url", Name: "链接", Storage: "text",
 			SupportsUnique: true,
+			InstantRE:      urlInstantRE,
 			validate:       validateURL,
 		},
 		{
 			Code: "email", Name: "邮箱", Storage: "text",
 			SupportsUnique: true,
+			InstantRE:      emailInstantRE,
 			validate:       validateEmail,
 		},
 		{
 			Code: "phone", Name: "手机号", Storage: "text",
 			SupportsUnique: true,
+			InstantRE:      phoneRe.String(),
 			validate:       validatePhone,
 		},
 		{
 			Code: "landline", Name: "固定电话", Storage: "text",
 			SupportsUnique: true,
+			InstantRE:      landlineRe.String(),
 			validate:       validateLandline,
 		},
 		{
 			Code: "idcard", Name: "身份证号", Storage: "text",
 			SupportsUnique: true,
+			InstantRE:      idcardRe.String(),
 			validate:       validateIDCard,
 		},
 		{
@@ -476,6 +492,7 @@ func buildCatalog() []*FieldTypeDef {
 		{
 			Code: "color", Name: "颜色", Storage: "text",
 			SupportsUnique: true,
+			InstantRE:      colorRe.String(),
 			validate:       validateColor,
 		},
 		{

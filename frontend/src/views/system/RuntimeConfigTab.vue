@@ -10,6 +10,26 @@ import { LICENSE_READONLY_TIP, blockIfReadonly, licenseReadonly } from '../../ap
 const loading = ref(false)
 const saving = ref(false)
 const defaults = ref({})
+const formRef = ref(null)
+
+// 校验规则：备份两项可为空（null = 恢复默认），填了必须是范围内的整数；
+// 周起始日是固定二选一 radio，无需规则
+const rules = {
+  backup_retention_days: [
+    {
+      validator: (v) => v == null || (Number.isInteger(v) && v >= 1 && v <= 3650),
+      message: '保留天数须为 1-3650 的整数，或清空恢复默认',
+      trigger: 'change',
+    },
+  ],
+  backup_interval_hours: [
+    {
+      validator: (v) => v == null || (Number.isInteger(v) && v >= 1 && v <= 8760),
+      message: '备份间隔须为 1-8760 的整数，或清空恢复默认',
+      trigger: 'change',
+    },
+  ],
+}
 
 // 表单状态：firstDayOfWeek 固定 0|1；备份两项为 null 时表示恢复默认
 const firstDayOfWeek = ref(1)
@@ -33,6 +53,9 @@ async function load() {
 
 async function save() {
   if (blockIfReadonly()) return
+  // 提交前统一走表单校验（与全站表单风格一致；数字越界即时拦截，
+  // t-input-number 的 min/max 只在步进/失焦时钳制）
+  if ((await formRef.value.validate()) !== true) return
   saving.value = true
   try {
     const body = { first_day_of_week: firstDayOfWeek.value }
@@ -71,8 +94,9 @@ onMounted(load)
       需要重启生效的静态配置（安全基线、备份开关等）见「系统状态」页签。
     </t-alert>
 
-    <t-card title="界面" :bordered="true">
-      <t-form label-width="140">
+    <!-- 两个卡片共用一个表单实例：保存前统一校验 -->
+    <t-form ref="formRef" :rules="rules" label-width="140">
+      <t-card title="界面" :bordered="true">
         <t-form-item label="周起始日" name="first_day_of_week">
           <t-radio-group v-model="firstDayOfWeek">
             <t-radio-button :value="1">周一</t-radio-button>
@@ -80,11 +104,9 @@ onMounted(load)
           </t-radio-group>
           <span class="hint">日期选择器与日历的每周起始日</span>
         </t-form-item>
-      </t-form>
-    </t-card>
+      </t-card>
 
-    <t-card title="数据库备份" :bordered="true">
-      <t-form label-width="140">
+      <t-card title="数据库备份" :bordered="true">
         <t-form-item label="保留天数" name="backup_retention_days">
           <t-input-number
             v-model="backupRetentionDays"
@@ -112,8 +134,8 @@ onMounted(load)
             备份功能开关、目录、加密等仍在 config/app.yaml 中配置（修改需重启）。
           </span>
         </t-form-item>
-      </t-form>
-    </t-card>
+      </t-card>
+    </t-form>
 
     <div class="actions">
       <t-tooltip :content="LICENSE_READONLY_TIP" :disabled="!licenseReadonly">
