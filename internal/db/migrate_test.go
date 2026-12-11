@@ -675,3 +675,134 @@ func TestMigrateFieldFilterableConfig(t *testing.T) {
 	assert("kc", 1.0) // 已设值保留（开启）
 	assert("kd", nil) // 不可筛选类型不补键
 }
+
+// TestMigrateFTSRowidAndUploadRefs 验证迁移 0028/0029 在存量数据上正确（既有测试
+// 多在空库上跑全量迁移，覆盖不到「带着历史数据升级」这条路径）：
+//   - 0028：FTS 行按 rowid=entry_id 重建，历史重复 entry_id 去重（保留最早一行），
+//     重建后仍可 trigram 检索；
+//   - 0029：附件引用按填报值回填，多值/空格/脏 token 处理正确，非上传类字段不产生引用。
+func TestMigrateFTSRowidAndUploadRefs(t *testing.T) {
+	all, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, name := range all {
+		if name == "0028_fts_rowid_entry_id.sql" || name == "0029_entry_upload_refs.sql" {
+			continue
+		}
+		data, err := fs.ReadFile(migrations.FS, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[name] = &fstest.MapFile{Data: data}
+	}
+	handle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	if _, err := handle.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(handle, legacy); err != nil {
+		t.Fatalf("迁移到 0027: %v", err)
+	}
+	seed := []string{
+		`INSERT INTO users (id, username, password_hash, display_name) VALUES (1, 'alice', 'x', '阿花')`,
+		`INSERT INTO registry_types (id, code, name, enabled) VALUES (1, 'demo', '示例', 1)`,
+		`INSERT INTO fields (id, registry_type_id, key, name, field_type) VALUES
+			(1, 1, 'photo', '照片', 'image'), (2, 1, 'note', '备注', 'text')`,
+		`INSERT INTO entries (id, registry_type_id, created_by, updated_by) VALUES
+			(10, 1, 1, 1), (11, 1, 1, 1)`,
+		`INSERT INTO uploads (id, stored_name, original_name, mime, size, kind, uploaded_by) VALUES
+			(100, 'a.png', 'a.png', 'image/png', 1, 'image', 1),
+			(101, 'b.png', 'b.png', 'image/png', 1, 'image', 1),
+			(102, 'c.png', 'c.png', 'image/png', 1, 'image', 1)`,
+		// 记录 10：多值 + 空格 + 脏 token；记录 11：只有非上传类字段值（不应产生引用）
+		`INSERT INTO entry_values (entry_id, field_id, value) VALUES
+			(10, 1, '100, 101 ,abc'), (11, 2, '值班登记备注')`,
+		// FTS：entry_id=10 有两行（历史漂移重复），11 一行
+		`INSERT INTO entries_fts (content, title, entry_id) VALUES
+			('舆情值班登记手册', '舆情值班登记手册', 10),
+			('重复残留行', '重复残留行', 10),
+			('值班登记备注', '值班登记备注', 11)`,
+	}
+	for _, s := range seed {
+		if _, err := handle.Exec(s); err != nil {
+			t.Fatalf("预置存量: %v: %s", err, s)
+		}
+	}
+
+	if err := Migrate(handle, migrations.FS); err != nil {
+		t.Fatalf("补跑 0028/0029: %v", err)
+	}
+
+	// 0028：重复去重 + rowid 对齐 entry_id
+	var ftsCount int
+	if err := handle.QueryRow(`SELECT COUNT(*) FROM entries_fts`).Scan(&ftsCount); err != nil {
+		t.Fatal(err)
+	}
+	if ftsCount != 2 {
+		t.Errorf("FTS 行数 = %d, want 2（重复 entry_id 去重）", ftsCount)
+	}
+	rows, err := handle.Query(`SELECT rowid, entry_id, content FROM entries_fts ORDER BY rowid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type ftsRow struct {
+		rowid, entryID int64
+		content        string
+	}
+	var ftsRows []ftsRow
+	for rows.Next() {
+		var r ftsRow
+		if err := rows.Scan(&r.rowid, &r.entryID, &r.content); err != nil {
+			t.Fatal(err)
+		}
+		ftsRows = append(ftsRows, r)
+	}
+	rows.Close()
+	for _, r := range ftsRows {
+		if r.rowid != r.entryID {
+			t.Errorf("rowid(%d) 应等于 entry_id(%d)", r.rowid, r.entryID)
+		}
+	}
+	if len(ftsRows) == 2 && ftsRows[0].content != "舆情值班登记手册" {
+		t.Errorf("去重应保留最早一行, got %q", ftsRows[0].content)
+	}
+	var hits int
+	if err := handle.QueryRow(
+		`SELECT COUNT(*) FROM entries_fts WHERE entries_fts MATCH '"值班登记"'`).Scan(&hits); err != nil {
+		t.Fatalf("重建后 trigram MATCH: %v", err)
+	}
+	if hits != 2 {
+		t.Errorf("重建后中文子串应命中 2 行, got %d", hits)
+	}
+
+	// 0029：引用回填（多值/空格/脏 token；非上传类字段不产生引用）
+	refRows, err := handle.Query(
+		`SELECT upload_id, entry_id, field_id FROM entry_upload_refs ORDER BY upload_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type refRow struct{ uploadID, entryID, fieldID int64 }
+	var refs []refRow
+	for refRows.Next() {
+		var r refRow
+		if err := refRows.Scan(&r.uploadID, &r.entryID, &r.fieldID); err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, r)
+	}
+	refRows.Close()
+	want := []refRow{{100, 10, 1}, {101, 10, 1}}
+	if len(refs) != len(want) {
+		t.Fatalf("引用行 = %+v, want %+v（脏 token 与非上传类字段不应入表）", refs, want)
+	}
+	for i, w := range want {
+		if refs[i] != w {
+			t.Errorf("引用行[%d] = %+v, want %+v", i, refs[i], w)
+		}
+	}
+}

@@ -50,8 +50,14 @@ func NewAuth(cfg *config.Config, handle *sql.DB, pm *permissions.Manager) *Auth 
 // dummyVerify 对未知用户做一次与真实校验等价成本的密码哈希计算（结果丢弃），
 // 避免响应时序成为用户名枚举探针。
 func (a *Auth) dummyVerify(password string) {
+	p := a.cfg.Security.PasswordHash
+	// 参数为零值时 argon2 会 panic（配置缺失属异常部署）：跳过等价校验，
+	// 退化为旧时序，而不是在登录路径上抛 panic。
+	if p.Iterations == 0 || p.MemoryKiB == 0 || p.Parallelism == 0 || p.KeyLength == 0 || p.SaltLength == 0 {
+		return
+	}
 	a.dummyOnce.Do(func() {
-		if h, err := auth.HashPassword("timing-equalizer", a.cfg.Security.PasswordHash); err == nil {
+		if h, err := auth.HashPassword("timing-equalizer", p); err == nil {
 			a.dummyHash = h
 		}
 	})

@@ -169,7 +169,20 @@ func (h *Uploads) Create(w http.ResponseWriter, r *http.Request) {
 			sniffed = http.DetectContentType(sniff.head)
 			size = n
 			if cerr != nil {
+				// 读 body 途中撞到全局请求体硬上限：按请求超限处理（非服务端故障）
+				var maxErr *http.MaxBytesError
+				if errors.As(cerr, &maxErr) {
+					Error(w, http.StatusBadRequest, "上传请求格式错误或超过大小上限")
+					return
+				}
 				Error(w, http.StatusInternalServerError, "保存文件失败")
+				return
+			}
+			if size > limit {
+				// 已超上限（多读了 1 字节）：立即拒绝，不再把剩余 body 读完。
+				// 类别未知时用的是全局上限，超它必然超出任何类别上限。
+				part.Close()
+				Error(w, http.StatusBadRequest, "文件超过大小上限")
 				return
 			}
 		}

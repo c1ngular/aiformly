@@ -198,7 +198,7 @@ func TestUploadsCreateOversize(t *testing.T) {
 	cfg := newSUploadsCfg(t) // MaxFileSize=2MB, image=1MB
 	h := NewUploads(cfg, handle, newSUploadsPM(t, handle))
 
-	// 字段级：1.5MB > image 1MB，但 < 请求硬上限 2MB+64KiB → 解析成功后拒绝
+	// 字段级：1.5MB > image 1MB，但 < 请求硬上限 2MB+64KiB → 流式读到超限即拒绝
 	big := append(newSPNG(), bytes.Repeat([]byte{0}, 1<<20+512<<10)...)
 	rec := newSUploadsCreate(t, h, "big.png", big, map[string]string{"kind": "image"})
 	if rec.Code != http.StatusBadRequest {
@@ -208,11 +208,11 @@ func TestUploadsCreateOversize(t *testing.T) {
 		t.Errorf("错误文案异常: %s", rec.Body.String())
 	}
 
-	// 请求体硬上限：3MB > 2MB+64KiB → ParseMultipartForm 失败
-	huge := append(newSPNG(), bytes.Repeat([]byte{0}, 3<<20)...)
-	rec = newSUploadsCreate(t, h, "huge.png", huge, map[string]string{"kind": "image"})
+	// 请求体硬上限：小文件 + 3MB 附加字段 > 2MB+64KiB → multipart 读取失败
+	rec = newSUploadsCreate(t, h, "ok.png", newSPNG(),
+		map[string]string{"kind": "image", "pad": strings.Repeat("x", 3<<20)})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("超请求上限应 400, got %d", rec.Code)
+		t.Fatalf("超请求上限应 400, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "上传请求格式错误或超过大小上限") {
 		t.Errorf("错误文案异常: %s", rec.Body.String())

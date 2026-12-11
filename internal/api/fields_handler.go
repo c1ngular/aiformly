@@ -541,6 +541,12 @@ func (h *Fields) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 附件引用行随字段删除同事务清理（迁移 0029；生产另有外键级联兜底，
+	// 显式删除让行为不依赖 foreign_keys 开关）
+	if _, err := tx.Exec(`DELETE FROM entry_upload_refs WHERE field_id = ?`, id); err != nil {
+		Error(w, http.StatusInternalServerError, "删除字段失败")
+		return
+	}
 	res, err := tx.Exec(`DELETE FROM fields WHERE id = ?`, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "删除字段失败")

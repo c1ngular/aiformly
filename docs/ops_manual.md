@@ -228,7 +228,10 @@ SSH 通吗（`ssh -p <port> <user>@<host>`）→ 不通查网络/防火墙/主�
 ### 5.4 需要回滚但版本含破坏性迁移
 
 不能直接 `deploy:rollback`（旧二进制跑不了新 schema 的破坏性变更）。
-改用升级前 DB 快照：停服 → 恢复快照 → 切换旧版本 → 起服 → `deploy:verify`。
+改用升级前 DB 快照（唯一安全路径，勿手工 cp 覆盖库文件）：服务运行中经管理后台
+「系统管理 → 数据库备份 → 恢复」或 `POST /api/backups/<快照名>/restore` 恢复
+（会校验快照完整性/外键/迁移版本/关键表非空并自动做安全备份；**恢复会关闭数据库连接**，
+此后所有请求失败，属预期）→ 切换旧版本 → 起服 → `deploy:verify`。
 快照位置见站点 app.yaml 的 backup.directory（缺省 /var/backups/aiformly/app）。
 
 判断「是否含破坏性迁移」有 **CI 门禁**：`scripts/check_migrations.sh`（本地可跑

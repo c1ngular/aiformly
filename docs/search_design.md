@@ -34,12 +34,16 @@ tokenize = 'trigram case_sensitive 0'
 CREATE VIRTUAL TABLE entries_fts USING fts5(
     content,              -- 全部可检索字段值的聚合文本
     title,                -- 首个可检索 text 字段值（列表摘要同口径），bm25 加权用
-    type_id UNINDEXED,
-    entry_id UNINDEXED,
+    entry_id UNINDEXED,   -- 冗余列：rowid 已对齐 entry_id（迁移 0028），保留兼容
     tokenize = 'trigram case_sensitive 0'
 );
-CREATE INDEX idx_entries_fts_type ON entries_fts (type_id);   -- UNINDEXED 列仍可建普通索引
 ```
+
+**rowid 对齐 entry_id（迁移 0028）**：`entry_id` 是 UNINDEXED 列，`DELETE ... WHERE
+entry_id = ?` 无法走索引——每条记录的新增/编辑/删除都要把整张 FTS 表扫一遍。
+FTS5 的隐式 `rowid` 是主键索引，写入时显式指定 `rowid = entry_id`，删除/定位与
+查询连接（`JOIN entries e ON e.id = entries_fts.rowid`）全部走 rowid（O(log N)）。
+类型维度不进 FTS 表（权限与类型过滤永远后置，见 §5）。
 
 ## 3. 可检索文本渲染（`searchableText`）
 
@@ -65,7 +69,7 @@ CREATE INDEX idx_entries_fts_type ON entries_fts (type_id);   -- UNINDEXED 列�
 
 不用触发器——选项标签 / 用户名 / 文件名的解析需要 Go 侧查表，
 且保存路径本就持有这些数据。**在记录创建/更新/删除的同一事务内**
-重建该记录的单条 FTS 行（`DELETE` + `INSERT`）：
+重建该记录的单条 FTS 行（按 `rowid` 删除 + 带 `rowid` 插入）：
 
 - 记录删除：FTS 虚拟表不参与外键级联，删除路径显式同步。
 - 漂移修正：维护页新增「重建搜索索引」动作（全量重建，事务内分块提交）；
@@ -77,12 +81,12 @@ CREATE INDEX idx_entries_fts_type ON entries_fts (type_id);   -- UNINDEXED 列�
 q → 拆分 token → 每个用双引号包裹（防 FTS5 语法注入）
   → 有 <3 字符 token → 整体回退 LIKE '%q%'（对 content/title）
   → 否则 MATCH entries_fts
-  → JOIN entries 取元数据（type_id / created_by / updated_at / state）
+  → JOIN entries e ON e.id = entries_fts.rowid 取元数据（registry_type_id / state / updated_at）
   → 服务端权限过滤（永远后置于 MATCH，权限不入索引）：
       类型 view=deny → 排除；类型不存在 → 排除
       作用域 own → created_by = 当前用户
   → 可选 ?type_id= / ?state= 过滤
-  → ORDER BY bm25(entries_fts, 4.0, 1.0)   -- title 权重 > 正文
+  → ORDER BY bm25(entries_fts, 1.0, 4.0)   -- 列序 content=1.0、title=4.0（title 权重 > 正文）
   → LIMIT / OFFSET + snippet(entries_fts, 0, '<mark>', '</mark>', '…', 12)
 ```
 
@@ -106,15 +110,17 @@ q → 拆分 token → 每个用双引号包裹（防 FTS5 语法注入）
   更新时间，点击进入记录详情页 `/registry/:typeId/entry/:id`。
 - 字段编辑抽屉自动按 schema 渲染 `searchable` 开关（Group search 卡）。
 
-## 8. 迁移（0024）
+## 8. 迁移（0024 / 0028）
 
 ```sql
+-- 0024：建表 + 存量字段 config 回填 searchable 缺省值（同 0016 模式）
 CREATE VIRTUAL TABLE entries_fts USING fts5(...);
--- 存量字段 config 回填 searchable 缺省值（同 0016 模式）
+-- 0028：重建表并把 rowid 对齐 entry_id（消除每次写入的全表扫描，见 §2）
 ```
 
 存量记录的 FTS 回填在 Go 侧 post-migrate 执行（需解析选项标签/用户名/文件名）；
-回填幂等（FTS 行数与 entries 行数一致则跳过）。
+回填幂等（FTS 行数与 entries 行数一致则跳过）。0028 是一次性重建（复制全部索引行），
+大库首次升级会多花一点启动时间。
 
 ## 10. 已知边界
 

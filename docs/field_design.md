@@ -202,6 +202,7 @@ CREATE INDEX idx_uploads_uploaded_by ON uploads (uploaded_by);
   填报保存时对照 `uploads.size` 逐文件强制（ValidateValueFull，2026-11-29 补齐此前
   「仅 schema 声明、实际未强制」的缺口）。字段级 `max_count` 1-20。
 - 存量上传的清理不靠删除端点，而靠引用扫描：记录单删/批删与编辑移除附件后自动清扫不再被引用的上传（`purgeUploads`）；表单里已上传但未随记录保存的草稿孤儿由系统维护页的 `POST /api/maintenance/uploads/purge-orphans` 按年龄护栏清扫（见 docs/maintenance_design.md §5.2）。引用扫描与删行同处一个写事务，扫描/删行失败整体跳过（宁留孤儿不误删在用文件）；记录写入侧在事务内复核新增引用的附件仍存在，避免清扫与写入交叉产生悬挂引用。
+- **引用关系已归一化**（迁移 0029 `entry_upload_refs(upload_id, entry_id, field_id)`）：填报值里只存逗号分隔的 upload id，附件访问判定（`policy.CanAccessUpload`）、批量元数据与孤儿清扫原先都要对 `entry_values` 做 `instr` 整值匹配（无法走索引，每次下载一次全表扫描），现全部走该表索引。记录创建/更新在同事务内重写引用行，删除记录/字段时清理（另有外键级联兜底）；`upload_id` 不建外键（悬挂引用不得让保存历史记录失败，访问判定先查 `uploads` 行、不存在即拒绝）。
 
 ### 6.3 配置
 
