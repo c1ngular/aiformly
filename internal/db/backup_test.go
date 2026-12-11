@@ -323,6 +323,32 @@ func TestRunBackupSameSecondNoOverwrite(t *testing.T) {
 	}
 }
 
+// TestRunSnapshotIgnoresEnabled 升级前快照必须忽略 backup.enabled：
+// 站点关闭日常备份时，部署脚本仍要拿到真实的回退点。
+func TestRunSnapshotIgnoresEnabled(t *testing.T) {
+	handle := testHandle(t)
+	if _, err := handle.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "bk")
+	cfg := config.BackupConfig{Enabled: false, Directory: dir}
+
+	if err := RunBackup(handle, cfg); err != nil {
+		t.Fatalf("RunBackup: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) != 0 {
+		t.Fatalf("Enabled=false 时 RunBackup 不应产生产物: %v", entries)
+	}
+
+	if err := RunSnapshot(handle, cfg); err != nil {
+		t.Fatalf("RunSnapshot: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("RunSnapshot 应产生 1 个产物: %v", err)
+	}
+}
+
 // TestVerifySQLiteFileAcceptsMigratedDB 全量迁移且关键表非空的快照应通过校验。
 func TestVerifySQLiteFileAcceptsMigratedDB(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snap.db")

@@ -120,6 +120,24 @@ backend:  go build (CGO=0) ◄────┘─ go:embed ──► aiformly-lin
 
 systemd 单元（server.yaml `service.security.*` 沙箱项）`ExecStart=/opt/aiformly/current/aiformly -config /etc/aiformly/app.yaml`，`NoNewPrivileges` 等按既有配置生成。
 
+### 5.4 部署安全不变量（2026-12-11 收口）
+
+- **升级前快照强制**：`deploy:app` / `deploy:rollback` / `deploy:backup` 一律用 `aiformly -snapshot`，
+  忽略 `backup.enabled`——旧实现用 `-backup`，站点关闭日常备份时命令返回成功却没有任何产物。
+- **回滚目标 = current 的上一个版本**：按 `sort -V` 取紧邻的上一版（字典序会把 v1.10.0 排在 v1.9.0
+  之前，"排除 current 后取最后一个"会选到更旧的版本）；current 已是最旧版本时报错要求 `--version` 显式指定。
+- **健康检查按服务器侧配置推导**：端口与协议取 `app.yaml` 的 `server.port` / `tls.enabled`，并带重试；
+  硬编码 443 会让非默认端口的站点每次部署都误判失败并触发自动回滚（certs/app/config/rollback/status/verify 全部同口径）。
+- **自动回滚不谎报成功**：切回旧版本后同样做 is-active + health 校验，并显式打印「数据库仍是新版本
+  schema（迁移 forward-only）」；回滚后服务未恢复健康时仍打印完整说明并以非零码收尾。
+- **证书私钥按需上传**：服务器已有证书时 `deploy:app` 不再上传 `server.crt/key`（证书变更走 `deploy:certs`）。
+- **sudoers 收口**：`visudo` 只放行 `-cf`、`sshd` 只放行 `-t -f`、`runuser` 固定 `-u <服务用户> --`，
+  去掉 `sudo sh` / `runuser -u root` 这两条等价于 root shell 的入口（前者还曾让白名单装好后的
+  `deploy:system` 重跑必失败）。**残留风险**：`install/chown/chmod/mv/systemctl` 参数不受限，
+  部署账号仍等价于 root，只能视为受信任运维账号；彻底收口需改为固定路径的 root 助手脚本。
+- **防火墙语义如实告知**：ufw 走 default deny，规则即白名单；firewalld/nftables 只追加 ACCEPT、
+  不接管宿主默认策略，system 阶段会显式警告「management_cidrs 未收口」，避免误以为已按网段隔离。
+
 ## 6. Docker 测试环境复用（已有 docker/ 目录）
 
 | deploy_ssh.sh 阶段 | Docker 对应 |

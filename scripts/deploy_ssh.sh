@@ -430,9 +430,14 @@ build_system_script() {
     esac
     sudoers_content=$(printf '%s\n' \
         "# 由 AIFormly deploy_ssh.sh 安装（scripts/deploy_ssh.sh）。" \
-        "# 限定 $ADMIN_USER 可免密执行部署所需命令（不含 shell/编辑器/任意删除）。" \
+        "# 限定 $ADMIN_USER 可免密执行部署所需命令。" \
         "# 防火墙命令仅放行所选后端 （network.firewall.backend=$RESOLVED_FW ）。" \
-        "Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, /usr/bin/mv, /usr/bin/ln, /usr/bin/systemctl, /usr/sbin/visudo, /usr/sbin/sshd, /usr/sbin/runuser, /usr/bin/journalctl${fw_cmd:+, $fw_cmd}" \
+        "# visudo/sshd 只放行只读校验模式（-cf / -t -f），runuser 固定以服务用户身份运行：" \
+        "# 去掉「sudo visudo（交互编辑）/ sudo sshd（起守护进程）/ runuser -u root（root shell）」" \
+        "# 这三条等价于直接提权的入口。" \
+        "# 残留风险：install/chown/chmod/mv/systemctl 的参数不受限，部署账号仍等价于 root，" \
+        "# 只能当作受信任的运维账号而非最小权限账号；彻底收口需改为固定路径的 root 助手脚本。" \
+        "Cmnd_Alias AIFORMLY_DEPLOY_CMNDS = /usr/sbin/useradd, /usr/sbin/groupadd, /usr/sbin/usermod, /usr/bin/install, /usr/bin/chown, /usr/bin/chmod, /usr/bin/mkdir, /usr/bin/mv, /usr/bin/ln, /usr/bin/systemctl, /usr/sbin/visudo -cf *, /usr/sbin/sshd -t -f *, /usr/sbin/runuser -u $SVC_USER -- *, /usr/bin/journalctl${fw_cmd:+, $fw_cmd}" \
         "$ADMIN_USER ALL=(root) NOPASSWD: AIFORMLY_DEPLOY_CMNDS")
     {
         # 值与文件内容经 base64/单行变量传入，远端脚本本体不做本地展开
@@ -512,10 +517,13 @@ ensure_dir() { # $1=目录 $2=属主 $3=组 $4=权限
     fi
 }
 
-ensure_file() { # $1=b64内容 $2=目标 $3=属主 $4=组 $5=权限 $6=前置校验命令(可空，作用于临时文件 "$1")
+ensure_file() { # $1=b64内容 $2=目标 $3=属主 $4=组 $5=权限 $6=前置校验命令(可空，临时文件路径作为最后一个参数)
     tmp=$(mktemp)
     printf '%s' "$1" | base64 -d > "$tmp"
-    if [ -n "$6" ] && ! sudo sh -c "$6 \"\$1\"" _ "$tmp"; then
+    # 前置校验直接以白名单命令执行（$6 形如 "sudo visudo -cf"）：
+    # 不能包一层 sudo sh -c——sh 不在白名单里（白名单装好后的重跑会直接失败），
+    # 且 sudo sh 本身就等于把任意 root shell 交给部署账号。
+    if [ -n "$6" ] && ! $6 "$tmp"; then
         echo "错误: $2 前置校验失败" >&2; rm -f "$tmp"; exit 1
     fi
     # 变更检测用 sha256sum（coreutils 随处可见）；cmp 在最小化安装的 RHEL 上
@@ -557,6 +565,13 @@ if [ "$BK_ENABLED" = "true" ]; then
 fi
 if [ "$changed" = 1 ]; then
     sudo systemctl daemon-reload; echo "  [set] daemon-reload"
+fi
+# 开机自启：只 enable 不 --now（应用可能尚未部署）。漏了这一步，服务器重启后
+# 服务不会自动拉起，表现为「部署成功但重启后站点不可用」。
+if sudo systemctl enable "$SVC_NAME" >/dev/null 2>&1; then
+    echo "  [ok] $SVC_NAME 已设为开机自启"
+else
+    echo "  [warn] $SVC_NAME 开机自启设置失败（首次部署前属预期，app 阶段后可重跑 system）"
 fi
 if [ "$BK_ENABLED" = "true" ]; then
     sudo systemctl enable --now "$SVC_NAME-backup.timer" >/dev/null 2>&1 \
@@ -634,9 +649,22 @@ case "$FW_BACKEND" in
         persist_conf=""
         [ -f /etc/sysconfig/nftables.conf ] && persist_conf=/etc/sysconfig/nftables.conf
         [ -z "$persist_conf" ] && [ -f /etc/nftables.conf ] && persist_conf=/etc/nftables.conf
-        if [ -n "$persist_conf" ] && ! sudo grep -qF "nftables.d/aiformly.conf" "$persist_conf"; then
-            sudo runuser -u root -- sh -c "printf 'include \"/etc/nftables.d/aiformly.conf\"\n' >> '$persist_conf'"
-            echo "  [set] 持久化 include 写入 $persist_conf"
+        # 幂等判断与写回都不用 sudo：配置文件 0644 部署账号可读，写回走白名单内的 install。
+        # （sudo grep 不在白名单里，重跑会恒判「未写入」；sudo runuser -u root -- sh 则等价于
+        #   交出 root shell，两者都必须去掉。）
+        if [ -n "$persist_conf" ] && [ -r "$persist_conf" ]; then
+            if ! grep -qF "nftables.d/aiformly.conf" "$persist_conf"; then
+                new_conf=$(mktemp)
+                cat "$persist_conf" > "$new_conf"
+                printf 'include "/etc/nftables.d/aiformly.conf"\n' >> "$new_conf"
+                sudo install -m 0600 -o root -g root "$new_conf" "$persist_conf"
+                rm -f "$new_conf"
+                echo "  [set] 持久化 include 写入 $persist_conf"
+            else
+                echo "  [ok] 持久化 include 已存在（$persist_conf）"
+            fi
+        elif [ -n "$persist_conf" ]; then
+            echo "  [warn] $persist_conf 部署账号不可读，持久化 include 请人工确认"
         fi
         if ! sudo systemctl enable nftables >/dev/null 2>&1; then
             echo "  [warn] nftables.service 启用失败（重启后规则不自动恢复，请人工确认）"
@@ -676,6 +704,19 @@ case "$FW_BACKEND" in
         ;;
 esac
 
+# 管理网段是否真正收口：ufw 走 default deny incoming，规则即白名单；
+# firewalld/nftables 只追加 ACCEPT、不接管宿主默认策略——若 zone/宿主默认仍放行
+# ssh/http/https，management_cidrs 只是「多一条允许」而非隔离。必须显式告知，
+# 不能让运维误以为已经按网段收口（真正收紧需人工确认 SSH 来源后再改默认策略）。
+case "$FW_BACKEND" in
+    firewalld|nftables)
+        echo "  [warn] $FW_BACKEND 仅追加 ACCEPT 规则，未接管宿主默认策略："
+        echo "         若 zone/宿主默认仍放行 $PORT_SSH/$PORT_HTTP/$PORT_HTTPS，"
+        echo "         management_cidrs / app_cidrs 只是多一条允许，并未收口。"
+        echo "         需要按网段隔离时请人工收紧默认策略（先确认当前 SSH 来源在 management_cidrs 内，避免自锁）。"
+        ;;
+esac
+
 echo "-- SELinux --"
 if command -v getenforce >/dev/null; then
     mode=$(getenforce)
@@ -701,6 +742,7 @@ build_certs_script() {
     script=$(mktemp)
     {
         printf 'CERTS_DIR=%q\n' "$CERTS_DIR"
+        printf 'CONF_DIR=%q\n' "$CONF_DIR"
         printf 'SVC_NAME=%q\n' "$SVC_NAME"
         printf 'SVC_USER=%q\n' "$SVC_USER"
         printf 'SVC_GROUP=%q\n' "$SVC_GROUP"
@@ -766,16 +808,54 @@ echo "  [set] $CERTS_DIR/server.crt / server.key (aiformly 0600)"
 echo "-- 服务生效检查 --"
 if [ -x "$APP_DIR/current/aiformly" ]; then
     sudo systemctl restart "$SVC_NAME"
-    sleep 2
+    # 读取服务器侧 app.yaml 的顶层块键值（服务用户视角）
+    yaml_get() { # $1=顶层块 $2=键
+        sudo runuser -u "$SVC_USER" -- awk -v block="$1" -v key="$2" '
+            /^[^[:space:]#]/ { cur = $0; sub(/:.*/, "", cur); next }
+            {
+                line = $0
+                sub(/#.*/, "", line)
+                if (cur != block) next
+                n = index(line, ":")
+                if (n == 0) next
+                k = substr(line, 1, n - 1); v = substr(line, n + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                gsub(/"/, "", v)
+                if (k == key) { print v; exit }
+            }' "$CONF_DIR/app.yaml" 2>/dev/null || true
+    }
+    # 端口/协议取服务器侧配置：硬编码 443 会让非默认端口的站点证书推送恒失败
+    APP_PORT=$(yaml_get server port)
+    TLS_ENABLED=$(yaml_get tls enabled)
+    [ -n "$APP_PORT" ] || APP_PORT=443
+    case "$TLS_ENABLED" in
+        true|True|TRUE|yes|1) SCHEME=https ;;
+        *) SCHEME=http ;;
+    esac
+    HEALTH_URL="$SCHEME://127.0.0.1:$APP_PORT/api/health"
+    health() {
+        curl -sk "$HEALTH_URL" 2>/dev/null \
+            || wget --no-check-certificate -qO- "$HEALTH_URL" 2>/dev/null
+    }
+    i=0
+    while [ "$i" -lt 15 ]; do
+        if sudo systemctl is-active --quiet "$SVC_NAME"; then break; fi
+        i=$((i + 1)); sleep 1
+    done
     sudo systemctl is-active --quiet "$SVC_NAME" \
         && echo "  [ok] $SVC_NAME 已重启并运行" \
         || { echo "错误: $SVC_NAME 重启后未运行" >&2; exit 1; }
-    # 服务健康才算成功：仅 is-active 不足以证明新证书可用
-    health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null \
-        || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || true)
-    case "$health" in
-        *'"status":"ok"'*) echo "  [ok] health: $health" ;;
-        *) echo "错误: health 校验失败: ${health:-无响应}" >&2; exit 1 ;;
+    # 服务健康才算成功：仅 is-active 不足以证明新证书可用（带重试）
+    i=0
+    while [ "$i" -lt 15 ]; do
+        if health | grep -q '"status":"ok"'; then break; fi
+        i=$((i + 1)); sleep 2
+    done
+    h=$(health)
+    case "$h" in
+        *'"status":"ok"'*) echo "  [ok] health: $h" ;;
+        *) echo "错误: health 校验失败（$HEALTH_URL）: ${h:-无响应}" >&2; exit 1 ;;
     esac
 else
     echo "  [skip] 应用尚未部署（$APP_DIR/current 不存在），证书将在 app 部署后生效"
@@ -788,7 +868,7 @@ if [ "$VERIFY_FLAG" != "true" ]; then
 fi
 
 echo "-- 在线校验 --"
-served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null \
+served_fp=$(echo | openssl s_client -connect "127.0.0.1:$APP_PORT" 2>/dev/null \
     | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
 if [ -z "$served_fp" ]; then
     echo "错误: 无法读取服务器在线证书" >&2; exit 1
@@ -839,6 +919,7 @@ build_app_script() {
         printf 'KEY_SHA=%q\n' "$KEY_SHA"
         printf 'VERIFY_FLAG=%q\n' "$VERIFY_FLAG"
         printf 'ROLLBACK_FLAG=%q\n' "$ROLLBACK_FLAG"
+        printf 'UPLOAD_CERTS=%q\n' "${UPLOAD_CERTS:-1}"
         cat <<'REMOTE'
 set -eu
 td=$UPLOAD_DIR
@@ -855,8 +936,51 @@ check_sha() { # $1=文件 $2=期望值 $3=名称
 }
 check_sha "$td/aiformly" "$APP_SHA" "aiformly"
 check_sha "$td/app.yaml" "$APPYAML_SHA" "app.yaml"
-check_sha "$td/server.crt" "$CRT_SHA" "server.crt"
-check_sha "$td/server.key" "$KEY_SHA" "server.key"
+if [ "$UPLOAD_CERTS" = "1" ]; then
+    check_sha "$td/server.crt" "$CRT_SHA" "server.crt"
+    check_sha "$td/server.key" "$KEY_SHA" "server.key"
+fi
+
+# 读取服务器侧 app.yaml 的顶层块键值（服务用户视角，CONF_DIR 部署账号进不去）
+yaml_get() { # $1=顶层块 $2=键
+    sudo runuser -u "$SVC_USER" -- awk -v block="$1" -v key="$2" '
+        /^[^[:space:]#]/ { cur = $0; sub(/:.*/, "", cur); next }
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (cur != block) next
+            n = index(line, ":")
+            if (n == 0) next
+            k = substr(line, 1, n - 1); v = substr(line, n + 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            gsub(/"/, "", v)
+            if (k == key) { print v; exit }
+        }' "$CONF_DIR/app.yaml" 2>/dev/null || true
+}
+
+health() {
+    curl -sk "$HEALTH_URL" 2>/dev/null \
+        || wget --no-check-certificate -qO- "$HEALTH_URL" 2>/dev/null
+}
+# 启动 + 迁移可能超过 2 秒：单次探测会把正常部署误判为失败并触发自动回滚
+wait_active() { # $1=最大次数（每次 1s）；进入 failed 状态立即返回失败
+    i=0
+    while [ "$i" -lt "$1" ]; do
+        if sudo systemctl is-active --quiet "$SVC_NAME"; then return 0; fi
+        if sudo systemctl is-failed --quiet "$SVC_NAME"; then return 1; fi
+        i=$((i + 1)); sleep 1
+    done
+    return 1
+}
+wait_healthy() { # $1=最大次数（每次 2s）
+    i=0
+    while [ "$i" -lt "$1" ]; do
+        if health | grep -q '"status":"ok"'; then return 0; fi
+        i=$((i + 1)); sleep 2
+    done
+    return 1
+}
 
 version=$(tr -d ' \t\n' < "$td/VERSION")
 rel_dir="$APP_DIR/releases/$version"
@@ -872,19 +996,33 @@ rollback() {
         return
     fi
     echo "-- 自动回滚 --"
-    if [ -n "$prev" ]; then
-        sudo ln -sfn "$prev" "$APP_DIR/.current.rollback"
-        # -T 必须：current 是指向目录的软链，无 -T 时 GNU mv 会把新链移入目标目录
-        sudo mv -fT "$APP_DIR/.current.rollback" "$APP_DIR/current"
-        sudo systemctl restart "$SVC_NAME" && echo "  [set] 已回滚到 $prev"
-    else
+    if [ -z "$prev" ]; then
         echo "  首次部署失败，无回滚目标（现场保留排查）" >&2
+        return
+    fi
+    sudo ln -sfn "$prev" "$APP_DIR/.current.rollback"
+    # -T 必须：current 是指向目录的软链，无 -T 时 GNU mv 会把新链移入目标目录
+    sudo mv -fT "$APP_DIR/.current.rollback" "$APP_DIR/current"
+    echo "  [set] current -> $prev"
+    # 数据库不回滚（迁移 forward-only）：新版本已写入的 schema 仍在库中，
+    # 旧二进制能启动不代表数据层兼容——必须让运维看见，而不是静默"回滚成功"
+    echo "  !! 数据库仍是新版本 schema（迁移 forward-only），旧二进制可能在运行时才报错" >&2
+    echo "  !! 需要回退数据库时：用升级前快照走 系统管理 → 数据库备份 → 恢复（恢复会关闭数据库连接，须立即重启）" >&2
+    if ! sudo systemctl restart "$SVC_NAME"; then
+        echo "  [fail] 回滚后重启失败，请人工介入（现场已保留）" >&2
+        return
+    fi
+    if wait_active 15 && wait_healthy 15; then
+        echo "  [ok] 已回滚到 $prev 且 health 通过"
+    else
+        echo "  [fail] 回滚到 $prev 后服务未恢复健康，请人工介入（数据库可能与旧二进制不兼容）" >&2
     fi
 }
 
 echo "-- DB 升级前快照 --"
 if [ -x "$APP_DIR/current/aiformly" ]; then
-    if sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/app.yaml" -backup; then
+    # -snapshot 忽略 backup.enabled：日常备份关闭的站点同样必须留下回退点
+    if sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/app.yaml" -snapshot; then
         echo "  [ok] 快照完成（见 app.yaml backup.directory）"
     else
         echo "错误: 升级前快照失败，中止部署" >&2
@@ -914,12 +1052,17 @@ echo "-- 证书就位（缺失时） --"
 # CERTS_DIR 是 aiformly:aiformly 0750 —— 部署账号无法直接 stat 里面的文件，
 # 普通 [ -f ] 恒为假，会误把 Bundle 证书覆盖到站点证书上（演练在假 RHEL 目标机
 # 实测踩中）。用白名单内的 runuser 以服务用户视角检查。
-if ! sudo runuser -u "$SVC_USER" -- test -f "$CERTS_DIR/server.crt"; then
+# UPLOAD_CERTS=0 时本地根本没有上传证书（已有证书的站点不再每次部署都传私钥），
+# 此时只能是「已存在」，缺失即报错而不是去 install 不存在的文件。
+if sudo runuser -u "$SVC_USER" -- test -f "$CERTS_DIR/server.crt"; then
+    echo "  [ok] 证书已存在（由 certs 阶段管理）"
+elif [ "$UPLOAD_CERTS" = "1" ]; then
     sudo install -m 0600 -o "$SVC_USER" -g "$SVC_GROUP" "$td/server.crt" "$CERTS_DIR/server.crt"
     sudo install -m 0600 -o "$SVC_USER" -g "$SVC_GROUP" "$td/server.key" "$CERTS_DIR/server.key"
     echo "  [set] 首次部署，证书已从 Bundle 安装"
 else
-    echo "  [ok] 证书已存在（由 certs 阶段管理）"
+    echo "错误: 服务器缺少 $CERTS_DIR/server.crt，且本次未上传证书（请先执行 deploy:certs）" >&2
+    exit 1
 fi
 
 echo "-- 运行配置 app.yaml --"
@@ -943,33 +1086,39 @@ sudo mv -fT "$APP_DIR/.current.new" "$APP_DIR/current"
 echo "  [set] current -> $rel_dir"
 
 echo "-- 重启服务 --"
+# 健康检查地址必须按服务器侧配置推导：硬编码 443 会让非默认端口的站点每次
+# 部署都误判 health 失败并触发自动回滚。此处推导（而非脚本开头）是首次部署时
+# $CONF_DIR/app.yaml 尚未安装，开头读不到端口会退化成 http/443。
+APP_PORT=$(yaml_get server port)
+TLS_ENABLED=$(yaml_get tls enabled)
+[ -n "$APP_PORT" ] || APP_PORT=443
+case "$TLS_ENABLED" in
+    true|True|TRUE|yes|1) SCHEME=https ;;
+    *) SCHEME=http ;;
+esac
+HEALTH_URL="$SCHEME://127.0.0.1:$APP_PORT/api/health"
 sudo systemctl restart "$SVC_NAME"
-sleep 2
-if ! sudo systemctl is-active --quiet "$SVC_NAME"; then
+if ! wait_active 15; then
     echo "错误: $SVC_NAME 启动失败" >&2
     rollback
     exit 1
 fi
 echo "  [ok] $SVC_NAME 运行中"
 
-echo "-- 在线校验 --"
-health() {
-    curl -sk https://127.0.0.1/api/health 2>/dev/null \
-        || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null
-}
-if ! health | grep -q '"status":"ok"'; then
+echo "-- 在线校验（$HEALTH_URL）--"
+if ! wait_healthy 15; then
     echo "错误: health 校验失败: $(health)" >&2
     rollback
     exit 1
 fi
 echo "  [ok] health: $(health)"
 if [ "$VERIFY_FLAG" = "true" ]; then
-    served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null \
+    served_fp=$(echo | openssl s_client -connect "127.0.0.1:$APP_PORT" 2>/dev/null \
         | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
     if [ -n "$served_fp" ]; then
         echo "  [ok] HTTPS 证书在线可读: $served_fp"
     else
-        echo "  [warn] 无法读取在线证书指纹（服务可能仍在启动）"
+        echo "  [warn] 无法读取在线证书指纹（服务可能仍在启动，或未启用 TLS）"
     fi
 fi
 
@@ -1066,8 +1215,25 @@ run_app() {
         fi
         APP_SHA=$("$SHA256" "$bundle/aiformly-linux-$garch" | cut -d' ' -f1)
         APPYAML_SHA=$("$SHA256" "$bundle/app.yaml" | cut -d' ' -f1)
-        CRT_SHA=$("$SHA256" "$bundle/certs/server.crt" | cut -d' ' -f1)
-        KEY_SHA=$("$SHA256" "$bundle/certs/server.key" | cut -d' ' -f1)
+        # 证书私钥只在服务器缺失时才上传：已有证书的站点由 deploy:certs 管理，
+        # 每次 app 部署都把私钥推到远端临时目录属于不必要的暴露面。
+        # 探测失败（首次部署/sudo 未就绪）按「需要上传」处理，绝不漏装。
+        UPLOAD_CERTS=1
+        if [ "$DRY_RUN" != 1 ] && ssh $SSH_OPTS "$REMOTE" \
+            "sudo runuser -u '$SVC_USER' -- test -f '$CERTS_DIR/server.crt'" >/dev/null 2>&1; then
+            UPLOAD_CERTS=0
+            echo "  服务器已有证书，本次不上传证书私钥（证书变更走 deploy:certs）"
+        fi
+        CRT_SHA=""
+        KEY_SHA=""
+        if [ "$UPLOAD_CERTS" = "1" ]; then
+            if [ ! -f "$bundle/certs/server.crt" ] || [ ! -f "$bundle/certs/server.key" ]; then
+                echo "错误: 服务器缺少证书且 Bundle 无 certs/server.crt|server.key（请先执行 deploy:certs）" >&2
+                exit 1
+            fi
+            CRT_SHA=$("$SHA256" "$bundle/certs/server.crt" | cut -d' ' -f1)
+            KEY_SHA=$("$SHA256" "$bundle/certs/server.key" | cut -d' ' -f1)
+        fi
         APP_UPLOAD_DIR=""
         script=$(build_app_script)
         LOCAL_SCRIPT=$script
@@ -1085,8 +1251,12 @@ run_app() {
         script=$(build_app_script)
         LOCAL_SCRIPT=$script
         scp $SCP_OPTS "$bundle/aiformly-linux-$garch" "$REMOTE:$APP_UPLOAD_DIR/aiformly"
-        scp $SCP_OPTS "$bundle/app.yaml" "$bundle/VERSION" \
-            "$bundle/certs/server.crt" "$bundle/certs/server.key" "$REMOTE:$APP_UPLOAD_DIR/"
+        if [ "$UPLOAD_CERTS" = "1" ]; then
+            scp $SCP_OPTS "$bundle/app.yaml" "$bundle/VERSION" \
+                "$bundle/certs/server.crt" "$bundle/certs/server.key" "$REMOTE:$APP_UPLOAD_DIR/"
+        else
+            scp $SCP_OPTS "$bundle/app.yaml" "$bundle/VERSION" "$REMOTE:$APP_UPLOAD_DIR/"
+        fi
         # 主题预设目录（Bundle themes/*.css；服务端缺目录时 fail-open）
         if [ -d "$bundle/themes" ]; then
             scp $SCP_OPTS -r "$bundle/themes" "$REMOTE:$APP_UPLOAD_DIR/"
@@ -1142,22 +1312,79 @@ echo "-- 安装新配置 --"
 sudo install -m 0640 -o root -g "$SVC_GROUP" "$td/app.yaml" "$CONF_DIR/app.yaml"
 echo "  [set] $CONF_DIR/app.yaml"
 
-echo "-- 重启服务 --"
-sudo systemctl restart "$SVC_NAME"
-sleep 2
-if ! sudo systemctl is-active --quiet "$SVC_NAME"; then
-    echo "错误: $SVC_NAME 启动失败，恢复旧配置" >&2
+# 读取服务器侧 app.yaml 的顶层块键值（服务用户视角，CONF_DIR 部署账号进不去）
+yaml_get() { # $1=顶层块 $2=键
+    sudo runuser -u "$SVC_USER" -- awk -v block="$1" -v key="$2" '
+        /^[^[:space:]#]/ { cur = $0; sub(/:.*/, "", cur); next }
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (cur != block) next
+            n = index(line, ":")
+            if (n == 0) next
+            k = substr(line, 1, n - 1); v = substr(line, n + 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            gsub(/"/, "", v)
+            if (k == key) { print v; exit }
+        }' "$CONF_DIR/app.yaml" 2>/dev/null || true
+}
+
+# 健康检查地址按刚装上的新配置推导：端口/协议可能正是本次变更的内容，
+# 硬编码 443 会让「改了端口」的正常变更被误判为失败。
+APP_PORT=$(yaml_get server port)
+TLS_ENABLED=$(yaml_get tls enabled)
+[ -n "$APP_PORT" ] || APP_PORT=443
+case "$TLS_ENABLED" in
+    true|True|TRUE|yes|1) SCHEME=https ;;
+    *) SCHEME=http ;;
+esac
+HEALTH_URL="$SCHEME://127.0.0.1:$APP_PORT/api/health"
+health() {
+    curl -sk "$HEALTH_URL" 2>/dev/null \
+        || wget --no-check-certificate -qO- "$HEALTH_URL" 2>/dev/null
+}
+wait_active() { # $1=最大次数（每次 1s）；进入 failed 状态立即返回失败
+    i=0
+    while [ "$i" -lt "$1" ]; do
+        if sudo systemctl is-active --quiet "$SVC_NAME"; then return 0; fi
+        if sudo systemctl is-failed --quiet "$SVC_NAME"; then return 1; fi
+        i=$((i + 1)); sleep 1
+    done
+    return 1
+}
+wait_healthy() { # $1=最大次数（每次 2s）
+    i=0
+    while [ "$i" -lt "$1" ]; do
+        if health | grep -q '"status":"ok"'; then return 0; fi
+        i=$((i + 1)); sleep 2
+    done
+    return 1
+}
+
+restore_old() { # 启动或健康校验失败都回退旧配置（健康失败同样回退，否则坏配置会留在服务器上）
+    echo "-- 恢复旧配置 --" >&2
     sudo install -m 0640 -o root -g "$SVC_GROUP" "$bak" "$CONF_DIR/app.yaml"
     sudo systemctl restart "$SVC_NAME" || true
+    echo "  已恢复 $bak（请人工确认服务状态）" >&2
+}
+
+echo "-- 重启服务 --"
+sudo systemctl restart "$SVC_NAME"
+if ! wait_active 15; then
+    echo "错误: $SVC_NAME 启动失败，恢复旧配置" >&2
+    restore_old
     exit 1
 fi
 echo "  [ok] $SVC_NAME 运行中"
 
-echo "-- 在线校验 --"
-health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null \
-    || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
-echo "  health: $health"
-echo "$health" | grep -q '"status":"ok"' || { echo "错误: health 校验失败" >&2; exit 1; }
+echo "-- 在线校验（$HEALTH_URL）--"
+if ! wait_healthy 15; then
+    echo "错误: health 校验失败: $(health)" >&2
+    restore_old
+    exit 1
+fi
+echo "  [ok] health: $(health)"
 echo "config 更新完成（旧配置备份: ${bak}）"
 REMOTE
     } > "$script"
@@ -1201,13 +1428,15 @@ run_config() {
 
 run_backup() {
         run_preflight
+        # 显式快照用 -snapshot（忽略 backup.enabled）：运维手动触发却静默无产物
+        # 比直接报错更难排查
         if [ "$DRY_RUN" = 1 ]; then
             echo "-- DRY-RUN: 将执行远端快照 --"
-            echo "  sudo runuser -u $SVC_USER -- $APP_DIR/current/aiformly -config $CONF_DIR/app.yaml -backup"
+            echo "  sudo runuser -u $SVC_USER -- $APP_DIR/current/aiformly -config $CONF_DIR/app.yaml -snapshot"
             return 0
         fi
         echo "== backup（${REMOTE}）=="
-        ssh $SSH_OPTS "$REMOTE" "sudo runuser -u '$SVC_USER' -- '$APP_DIR/current/aiformly' -config '$CONF_DIR/app.yaml' -backup"
+        ssh $SSH_OPTS "$REMOTE" "sudo runuser -u '$SVC_USER' -- '$APP_DIR/current/aiformly' -config '$CONF_DIR/app.yaml' -snapshot"
         echo "快照完成（目标目录见站点 app.yaml 的 backup.directory）"
 }
 
@@ -1219,6 +1448,7 @@ build_status_script() {
     script=$(mktemp)
     {
         printf 'APP_DIR=%q\n' "$APP_DIR"
+        printf 'CONF_DIR=%q\n' "$CONF_DIR"
         printf 'BACKUP_DIR=%q\n' "$BACKUP_DIR"
         printf 'SVC_NAME=%q\n' "$SVC_NAME"
         printf 'SVC_USER=%q\n' "$SVC_USER"
@@ -1232,14 +1462,38 @@ else
 fi
 echo "已安装版本:"
 ls -1 "$APP_DIR/releases" 2>/dev/null | sed 's/^/  /' || echo "  （无）"
-echo "HTTPS 证书（在线读取）:"
-served=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -dates -fingerprint -sha256 2>/dev/null || true)
+# 读取服务器侧 app.yaml 的顶层块键值（服务用户视角）
+yaml_get() { # $1=顶层块 $2=键
+    sudo runuser -u "$SVC_USER" -- awk -v block="$1" -v key="$2" '
+        /^[^[:space:]#]/ { cur = $0; sub(/:.*/, "", cur); next }
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (cur != block) next
+            n = index(line, ":")
+            if (n == 0) next
+            k = substr(line, 1, n - 1); v = substr(line, n + 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            gsub(/"/, "", v)
+            if (k == key) { print v; exit }
+        }' "$CONF_DIR/app.yaml" 2>/dev/null || true
+}
+APP_PORT=$(yaml_get server port)
+TLS_ENABLED=$(yaml_get tls enabled)
+[ -n "$APP_PORT" ] || APP_PORT=443
+case "$TLS_ENABLED" in
+    true|True|TRUE|yes|1) SCHEME=https ;;
+    *) SCHEME=http ;;
+esac
+echo "HTTPS 证书（在线读取，端口 $APP_PORT）:"
+served=$(echo | openssl s_client -connect "127.0.0.1:$APP_PORT" 2>/dev/null | openssl x509 -noout -dates -fingerprint -sha256 2>/dev/null || true)
 if [ -n "$served" ]; then
     echo "$served" | sed 's/^/  /'
 else
     echo "  （无法读取）"
 fi
-echo "健康检查: $(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)"
+echo "健康检查（$SCHEME://127.0.0.1:$APP_PORT/api/health）: $(curl -sk "$SCHEME://127.0.0.1:$APP_PORT/api/health" 2>/dev/null || wget --no-check-certificate -qO- "$SCHEME://127.0.0.1:$APP_PORT/api/health" 2>/dev/null || echo 失败)"
 echo "最近备份:"
 sudo runuser -u "$SVC_USER" -- sh -c "ls -lt '$BACKUP_DIR' 2>/dev/null | head -6" || echo "  （无）"
 REMOTE
@@ -1286,22 +1540,49 @@ check "服务运行状态" active "$svc"
 # 用白名单内的 visudo 读+校验一举两得（present = 存在且语法合法）。
 check "sudoers 白名单" present "$(sudo visudo -cf /etc/sudoers.d/aiformly-deploy >/dev/null 2>&1 && echo present || echo missing)"
 
-health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
+# 读取服务器侧 app.yaml 的顶层块键值（服务用户视角）
+yaml_get() { # $1=顶层块 $2=键
+    sudo runuser -u "$SVC_USER" -- awk -v block="$1" -v key="$2" '
+        /^[^[:space:]#]/ { cur = $0; sub(/:.*/, "", cur); next }
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (cur != block) next
+            n = index(line, ":")
+            if (n == 0) next
+            k = substr(line, 1, n - 1); v = substr(line, n + 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            gsub(/"/, "", v)
+            if (k == key) { print v; exit }
+        }' "$CONF_DIR/app.yaml" 2>/dev/null || true
+}
+# 端口/协议取服务器侧配置：硬编码 443 会让非默认端口的站点 verify 恒 FAIL
+APP_PORT=$(yaml_get server port)
+TLS_ENABLED=$(yaml_get tls enabled)
+[ -n "$APP_PORT" ] || APP_PORT=443
+case "$TLS_ENABLED" in
+    true|True|TRUE|yes|1) SCHEME=https ;;
+    *) SCHEME=http ;;
+esac
+HEALTH_URL="$SCHEME://127.0.0.1:$APP_PORT/api/health"
+
+health=$(curl -sk "$HEALTH_URL" 2>/dev/null || wget --no-check-certificate -qO- "$HEALTH_URL" 2>/dev/null || echo 失败)
 if echo "$health" | grep -q '"status":"ok"'; then
     echo "  [pass] health 接口"
 else
-    echo "  [FAIL] health 接口（${health}）"
+    echo "  [FAIL] health 接口（$HEALTH_URL: ${health}）"
     fail=$((fail+1))
 fi
 
-served_fp=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
+served_fp=$(echo | openssl s_client -connect "127.0.0.1:$APP_PORT" 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)
 if [ -n "$served_fp" ]; then
     echo "  [pass] HTTPS 在线证书可读（${served_fp}）"
 else
-    echo "  [FAIL] HTTPS 在线证书不可读"
+    echo "  [FAIL] HTTPS 在线证书不可读（端口 $APP_PORT）"
     fail=$((fail+1))
 fi
-expiry=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -noout -checkend 2592000 2>/dev/null || true)
+expiry=$(echo | openssl s_client -connect "127.0.0.1:$APP_PORT" 2>/dev/null | openssl x509 -noout -checkend 2592000 2>/dev/null || true)
 case "$expiry" in
     *not\ expire*) echo "  [pass] 证书有效期 > 30 天" ;;
     *) echo "  [FAIL] 证书 30 天内到期或不可判定"; fail=$((fail+1)) ;;
@@ -1393,7 +1674,23 @@ fi
 if [ -n "$TARGET_VERSION" ]; then
     target="$APP_DIR/releases/$TARGET_VERSION"
 else
-    target=$(ls -1d "$APP_DIR/releases"/*/ 2>/dev/null | grep -v "^$cur/\$" | sort | tail -1 | sed 's:/$::')
+    # 自动回滚目标 = current 的上一个版本，必须按版本号排序（sort -V）：
+    # 字典序会把 v1.10.0 排在 v1.9.0 之前，"排除 current 后取最后一个"就会选到
+    # 更旧的版本——回滚到一个既不是当前也不是上一版的二进制上。
+    target=""
+    prev=""
+    for d in $(ls -1d "$APP_DIR/releases"/*/ 2>/dev/null | sed 's:/$::' | sort -V); do
+        if [ "$d" = "$cur" ]; then
+            target=$prev
+            break
+        fi
+        prev=$d
+    done
+    if [ -z "$target" ]; then
+        echo "错误: 未找到 $cur 的上一个版本（current 已是最旧版本），请用 --version 显式指定" >&2
+        echo "可用版本:"; ls -1 "$APP_DIR/releases" 2>/dev/null | sed 's/^/  /'
+        exit 1
+    fi
 fi
 if [ -z "${target:-}" ] || [ ! -x "$target/aiformly" ]; then
     echo "错误: 回滚目标不存在或不可执行: ${target:-未找到}" >&2
@@ -1406,18 +1703,74 @@ echo "回滚: $curver -> $tgtver"
 echo "注意: 本次只切换 releases/current 软链，数据库不回滚（迁移 forward-only）。"
 
 echo "-- 回滚前快照（当前库副本，不是数据库回滚） --"
-sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/app.yaml" -backup \
+# -snapshot 忽略 backup.enabled：回滚操作本身也必须留兜底点
+sudo runuser -u "$SVC_USER" -- "$APP_DIR/current/aiformly" -config "$CONF_DIR/app.yaml" -snapshot \
     && echo "  [ok] 快照完成（当前新 schema 库的副本，用于回滚操作本身出错时兜底）" \
     || { echo "错误: 快照失败，中止回滚" >&2; exit 1; }
+
+# 读取服务器侧 app.yaml 的顶层块键值（服务用户视角，CONF_DIR 部署账号进不去）
+yaml_get() { # $1=顶层块 $2=键
+    sudo runuser -u "$SVC_USER" -- awk -v block="$1" -v key="$2" '
+        /^[^[:space:]#]/ { cur = $0; sub(/:.*/, "", cur); next }
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            if (cur != block) next
+            n = index(line, ":")
+            if (n == 0) next
+            k = substr(line, 1, n - 1); v = substr(line, n + 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            gsub(/"/, "", v)
+            if (k == key) { print v; exit }
+        }' "$CONF_DIR/app.yaml" 2>/dev/null || true
+}
+APP_PORT=$(yaml_get server port)
+TLS_ENABLED=$(yaml_get tls enabled)
+[ -n "$APP_PORT" ] || APP_PORT=443
+case "$TLS_ENABLED" in
+    true|True|TRUE|yes|1) SCHEME=https ;;
+    *) SCHEME=http ;;
+esac
+HEALTH_URL="$SCHEME://127.0.0.1:$APP_PORT/api/health"
+health() {
+    curl -sk "$HEALTH_URL" 2>/dev/null \
+        || wget --no-check-certificate -qO- "$HEALTH_URL" 2>/dev/null
+}
+wait_active() { # $1=最大次数（每次 1s）；进入 failed 状态立即返回失败
+    i=0
+    while [ "$i" -lt "$1" ]; do
+        if sudo systemctl is-active --quiet "$SVC_NAME"; then return 0; fi
+        if sudo systemctl is-failed --quiet "$SVC_NAME"; then return 1; fi
+        i=$((i + 1)); sleep 1
+    done
+    return 1
+}
+wait_healthy() { # $1=最大次数（每次 2s）
+    i=0
+    while [ "$i" -lt "$1" ]; do
+        if health | grep -q '"status":"ok"'; then return 0; fi
+        i=$((i + 1)); sleep 2
+    done
+    return 1
+}
 
 sudo ln -sfn "$target" "$APP_DIR/.rollback.new"
 sudo mv -fT "$APP_DIR/.rollback.new" "$APP_DIR/current"
 echo "  [set] current -> $target"
 sudo systemctl restart "$SVC_NAME"
-sleep 2
-sudo systemctl is-active --quiet "$SVC_NAME" || { echo "错误: 服务启动失败" >&2; exit 1; }
-health=$(curl -sk https://127.0.0.1/api/health 2>/dev/null || wget --no-check-certificate -qO- https://127.0.0.1/api/health 2>/dev/null || echo 失败)
-echo "  [ok] health: $health"
+# 健康失败不立刻退出：下面「数据库未回滚」的说明才是回滚后最该读的内容，
+# 读完后以非零码收尾（rb_failed），让 CI/运维能感知回滚并未真正成功。
+rb_failed=0
+if ! wait_active 15; then
+    echo "错误: 回滚后服务启动失败（数据库仍是新版本 schema，可能与旧二进制不兼容）" >&2
+    rb_failed=1
+elif ! wait_healthy 15; then
+    echo "错误: 回滚后 health 未通过（$HEALTH_URL）: $(health)" >&2
+    rb_failed=1
+else
+    echo "  [ok] health: $(health)"
+fi
 echo "回滚完成: $tgtver"
 
 # ---------- 数据库未回滚：必须让运维看见 ----------
@@ -1477,6 +1830,11 @@ else
 fi
 echo "6) 恢复会丢失该快照之后的所有写入——必须由运维显式决定，本脚本不会自动恢复数据库。"
 echo "=========================================================="
+# 回滚后服务未恢复健康：说明已全部打印，仍以非零码收尾
+if [ "$rb_failed" = 1 ]; then
+    echo "回滚未成功：服务未恢复健康，请按上面的说明人工处理" >&2
+    exit 1
+fi
 REMOTE
     } > "$script"
     printf '%s' "$script"

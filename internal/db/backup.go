@@ -355,7 +355,18 @@ func uniqueBackupTarget(dir, stem string) string {
 // 产物为 directory/backup-<时间戳>.db，启用加密时为 .db.enc（nonce||密文）。
 // 完成后按 retention_days（缺省 30 天）清理过期备份。
 func RunBackup(handle *sql.DB, cfg config.BackupConfig) error {
-	if !cfg.Enabled {
+	return runBackup(handle, cfg, false)
+}
+
+// RunSnapshot 强制执行一次备份快照，忽略 cfg.Enabled：升级/回滚前的快照是
+// 数据库回退的唯一手段，不能被「日常备份关闭」的配置静默跳过（部署脚本曾
+// 因此在 backup.enabled=false 的站点上拿到「快照完成」却没有任何产物）。
+func RunSnapshot(handle *sql.DB, cfg config.BackupConfig) error {
+	return runBackup(handle, cfg, true)
+}
+
+func runBackup(handle *sql.DB, cfg config.BackupConfig, force bool) error {
+	if !cfg.Enabled && !force {
 		return nil
 	}
 	if err := os.MkdirAll(cfg.Directory, 0o700); err != nil {
