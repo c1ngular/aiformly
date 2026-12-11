@@ -3,6 +3,7 @@
 # ==========================================
 # 由 config/site.intake.yaml 模板实例化（2026-12-09）。
 # 仅剩 3 处 TODO 必填：deploy.host / cert.common_name / cert.ip_san
+# ↑ 已全部补齐（2026-12-09 展开为站点文件）；2026-12-11 补记 theme 键。后续流程见 docs/ops_manual.md §1
 # 补齐后执行：
 #   task license:init SITE=site-lijiang-cac TEMPLATE=ops/sites/site-lijiang-cac/intake.yaml
 # 红线：本文件会入库（私有 repo）——只放非密钥项；口令/私钥永远不填在这里。
@@ -18,6 +19,9 @@ brand:                               # → app.yaml（运行配置）
   app_name: "舆情值班登记管理系统"   # 必填，应用内显示名（登录页/侧栏/浏览器标题）
   company: "丽江网信办"              # 页脚版权；留空显示通用文案
   # logo_file: "/etc/aiformly/branding/logo.svg"   # 可选，服务器上的 Logo 路径；填写后取消注释即启用
+  # favicon_file: "/etc/aiformly/branding/favicon.svg"   # 可选，服务器上的 favicon 路径（svg/png/ico）
+  theme: "tencent-blue"              # 界面主题预设（themes/ 下 CSS 文件名，不含扩展名）；当前生效值
+                                     # 注：intake 仅建档审计，之后改主题直接改站点 app.yaml（重启生效）
 
 license:                             # → license.yaml（licensegen 签发源）
   id: "LIC-2026-001"                 # 必填，习惯 LIC-<签发年份>-<序号>；先 task license:due 查占用
@@ -28,16 +32,16 @@ license:                             # → license.yaml（licensegen 签发源�
   # expires: "2027-12-31"            # 显式到期日（填写则优先于 years）
 
 deploy:                              # → cert.yaml deploy 段（SSH 连接）
-  host: ""                           # TODO 必填：服务器地址（公网 IP 或域名）
+  host: "172.30.2.100"               # 局域网测试机（真机接入时改为公网 IP/域名）
   port: 22                           # SSH 端口
   user: "aiformly-admin"             # 服务器上具备 sudo 的部署账号（需先建号并装入公钥）
   ssh_key: "~/.ssh/site-lijiang-cac" # ops 机上的私钥路径（先生成：ssh-keygen -t ed25519 -f ~/.ssh/site-lijiang-cac）
 
 cert:                                # → cert.yaml certificate 段
   organization: "丽江网信办"         # 证书组织名
-  common_name: ""                    # TODO 必填：服务端证书 CN，与访问入口一致（纯 IP 部署填同一 IP）
+  common_name: "172.30.2.100"        # 与访问入口一致（纯 IP 部署填同一 IP）
   ip_san:                            # 服务器 IP SAN（浏览器按这个校验证书）
-    - ""                             # TODO 必填：服务器 IP
+    - "172.30.2.100"
   ca_validity_years: 10              # 政策默认：CA 10 年
   https_validity_years: 1            # 政策默认：服务端证书 1 年（年度例行换证 cert:rotate）
 

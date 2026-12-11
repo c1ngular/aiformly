@@ -1,0 +1,22 @@
+# 站点台账（task license:due / ops:status 汇总；license/certs/deployed 域由 ops_writeback.sh 自动回写）
+# 由接入单展开生成（ops/sites/site-lijiang-cac/intake.yaml）
+client: "丽江网信办"
+app_name: "舆情值班登记管理系统"
+stage: prod
+tier: pro
+seats: 0
+license_id: LIC-2026-001
+license_expires: 2027-12-10
+
+deployed:
+  version: ""
+  date: ""
+  host: ""
+
+certs:
+  ca_expires: 2036-12-10
+  https_expires: 2027-12-10
+
+contact:
+  name: "Sine"
+  email: "306881449@qq.com"

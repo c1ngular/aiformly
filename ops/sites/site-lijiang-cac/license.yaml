@@ -1,0 +1,7 @@
+# 签发 claims 源（licensegen 输入；签名后的产物在 keys/license.json）
+# 由接入单展开生成（ops/sites/site-lijiang-cac/intake.yaml）；续期改 expires 后重跑 task license:issue
+id: "LIC-2026-001"
+licensee: "丽江网信办"
+tier: "pro"
+seats: 0               # 0 = 不限
+expires: "2027-12-10"
