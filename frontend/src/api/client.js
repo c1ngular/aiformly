@@ -1,5 +1,6 @@
 // API 客户端：统一封装 fetch 请求、CSRF 头与用户会话标记
 import { clearPermissions, setPermissions } from '../composables/usePermissions'
+import { setRoles } from '../utils/roles'
 
 const USER_KEY = 'aiformly_user'
 
@@ -181,6 +182,9 @@ export const api = {
     const user = await request('POST', '/api/auth/login', { username, password })
     localStorage.setItem(USER_KEY, JSON.stringify(user))
     setPermissions(user.permissions)
+    // 角色表缓存必须随账号切换清空：上一位登录者的可见集/grantable 标记
+    // 属于那个账号（读侧收口），残留会让新登录者的角色下拉按旧账号过滤
+    setRoles([])
     try {
       const cfg = await request('GET', '/api/app-config')
       setAppName(cfg.name)
@@ -194,12 +198,13 @@ export const api = {
     return user
   },
 
-  // 登出：调用后端接口并清除本地用户标记与权限快照（应用名称缓存保留，
-  // 下次登录刷新）
+  // 登出：调用后端接口并清除本地用户标记、权限快照与角色表缓存（应用名称
+  // 缓存保留，下次登录刷新）；角色可见集属于该账号，登出即失效
   async logout() {
     await request('POST', '/api/auth/logout')
     localStorage.removeItem(USER_KEY)
     clearPermissions()
+    setRoles([])
   },
 
   // 简单会话判断：localStorage 有用户标记即视为已登录
